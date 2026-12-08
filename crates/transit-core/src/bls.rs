@@ -1,5 +1,26 @@
-//! Period grid and box search.
+//! Period grid and box search (box least squares against the median level).
+//!
+//! - Points: those with finite time and flux and a finite weight
+//!   `w = 1 / flux_err^2 > 0`. `y = flux - median(flux)`.
+//! - Grid ([`period_grid`]): frequencies `1/period_min - k * df`,
+//!   `df = d_min / baseline^2`, `d_min = duration_bins[0] * bin width`,
+//!   while the period is at most half the baseline; periods ascending.
+//! - Each period `P` is folded into `nb = floor(P / bin width)` phase bins
+//!   (point bin `floor((t - t_first).rem_euclid(P) / P * nb)`, clamped to
+//!   `nb - 1`), accumulating `w` and `w * y` per bin in point order.
+//! - Boxes: every duration `m` of `duration_bins` with
+//!   `m <= max_duty_cycle * nb`, every start bin `s`, wrapping past the last
+//!   bin. `depth = -h_in / w_in`, `depth_err = sqrt(1 / w_in)`,
+//!   `snr = depth / depth_err`; boxes with `w_in <= 0` are skipped.
+//! - A period's score is its best `snr`; periods with no valid box have no
+//!   score. The peak is the best score, ties to the lowest
+//!   (period, duration, start) index. `sde` compares the peak with the mean
+//!   and population standard deviation of all scores.
+//! - Sums run in a fixed order and only `+ - * /`, `sqrt`, `floor`,
+//!   `rem_euclid` and comparisons are used, so results are bit-identical
+//!   across platforms.
 
+use crate::prepare::median;
 use crate::{LightCurve, Params};
 
 /// Best box found by [`search`].
@@ -21,8 +42,8 @@ const MAX_PERIODS: usize = 10_000_000;
 /// Periods that would need more phase bins than this are skipped.
 const MAX_BINS: usize = 1 << 22;
 
-/// `(depth, depth_err)` reported by [`box_stats`] when the box is empty,
-/// covers every point, or the input is unusable.
+/// `(depth, depth_err)` reported by [`box_stats`] when the box is empty or
+/// the input is unusable.
 const NO_BOX: (f64, f64) = (0.0, f64::INFINITY);
 
 /// Trial periods, ascending: frequencies `1/period_min - k * df` with
@@ -62,21 +83,17 @@ pub fn period_grid(baseline_days: f64, p: &Params) -> Vec<f64> {
     grid
 }
 
-/// Usable points of a light curve, centred on their weighted mean.
+/// Usable points of a light curve, centred on their median flux.
 struct Weighted {
     time: Vec<f64>,
     /// `1 / flux_err^2`
     w: Vec<f64>,
-    /// `w * y`, with `y = flux - weighted mean flux`
+    /// `w * y`, with `y = flux - median flux`
     wy: Vec<f64>,
-    /// sum of `w`
-    w_sum: f64,
-    /// sum of `w * y` (about 0)
-    h_sum: f64,
 }
 
 /// Keeps points with finite time and flux and a finite positive weight;
-/// `None` if no point is left. Sums run in index order.
+/// `None` if no point is left. The median is over the kept points.
 fn weighted(lc: &LightCurve) -> Option<Weighted> {
     let n = lc.time.len().min(lc.flux.len()).min(lc.flux_err.len());
     let mut time = Vec::with_capacity(n);
@@ -93,42 +110,26 @@ fn weighted(lc: &LightCurve) -> Option<Weighted> {
     if time.is_empty() {
         return None;
     }
-    let mut w_sum = 0.0;
-    let mut wf_sum = 0.0;
-    for (&wi, &f) in w.iter().zip(&flux) {
-        w_sum += wi;
-        wf_sum += wi * f;
-    }
-    let mean = wf_sum / w_sum;
-    if !mean.is_finite() {
+    let level = median(&mut flux.clone());
+    if !level.is_finite() {
         return None;
     }
-    let mut wy = Vec::with_capacity(w.len());
-    let mut h_sum = 0.0;
-    for (&wi, &f) in w.iter().zip(&flux) {
-        let v = wi * (f - mean);
-        wy.push(v);
-        h_sum += v;
-    }
-    Some(Weighted {
-        time,
-        w,
-        wy,
-        w_sum,
-        h_sum,
-    })
+    let wy = w
+        .iter()
+        .zip(&flux)
+        .map(|(&wi, &f)| wi * (f - level))
+        .collect();
+    Some(Weighted { time, w, wy })
 }
 
-/// Depth and its error for a box holding weight `w_in` and `h_in = sum w*y`;
-/// `None` if the box or its complement has no weight.
-fn box_fit(w_in: f64, h_in: f64, w_sum: f64, h_sum: f64) -> Option<(f64, f64)> {
-    let w_out = w_sum - w_in;
-    if !(w_in > 0.0 && w_out > 0.0) {
-        return None;
+/// Depth below the median level and its error, for a box holding weight
+/// `w_in` and `h_in = sum w*y`; `None` if the box has no weight.
+fn box_fit(w_in: f64, h_in: f64) -> Option<(f64, f64)> {
+    if w_in > 0.0 {
+        Some((-h_in / w_in, (1.0 / w_in).sqrt()))
+    } else {
+        None
     }
-    let y_in = h_in / w_in;
-    let y_out = (h_sum - h_in) / w_out;
-    Some((y_out - y_in, (1.0 / w_in + 1.0 / w_out).sqrt()))
 }
 
 /// Best box of one period.
@@ -203,7 +204,7 @@ impl Folder<'_> {
                     w_in += w;
                     h_in += h;
                 }
-                let Some((depth, depth_err)) = box_fit(w_in, h_in, d.w_sum, d.h_sum) else {
+                let Some((depth, depth_err)) = box_fit(w_in, h_in) else {
                     continue;
                 };
                 let snr = depth / depth_err;
@@ -286,8 +287,8 @@ pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
 /// `(depth, depth_err)` of a fixed box: a point is inside when
 /// `(t - t0 + duration / 2).rem_euclid(period) < duration`, as in
 /// [`crate::synth::inject_box`]. Weights and centring as in [`search`].
-/// Returns `(0.0, f64::INFINITY)` when the box or the rest of the curve has
-/// no usable point, or the box parameters are not finite and positive.
+/// Returns `(0.0, f64::INFINITY)` when the box has no usable point, or the
+/// box parameters are not finite and positive.
 pub fn box_stats(lc: &LightCurve, period: f64, t0: f64, duration: f64) -> (f64, f64) {
     let valid = period > 0.0
         && period.is_finite()
@@ -309,7 +310,7 @@ pub fn box_stats(lc: &LightCurve, period: f64, t0: f64, duration: f64) -> (f64, 
             h_in += wy;
         }
     }
-    box_fit(w_in, h_in, d.w_sum, d.h_sum).unwrap_or(NO_BOX)
+    box_fit(w_in, h_in).unwrap_or(NO_BOX)
 }
 
 #[cfg(test)]
@@ -421,6 +422,32 @@ mod tests {
     fn short_curve_has_no_grid() {
         let lc = flat_curve(START, 0.9, 2.0, 5e-4, 11);
         assert_eq!(search(&lc, &Params::default()), None);
+    }
+
+    #[test]
+    fn depth_is_measured_against_the_median() {
+        // Ten points at 1.0, three in the box at 0.997, one bright outlier.
+        let time: Vec<f64> = (0..14).map(|i| i as f64).collect();
+        let mut flux = vec![1.0; 14];
+        flux[2] = 0.997;
+        flux[3] = 0.997;
+        flux[4] = 0.997;
+        flux[10] = 1.5;
+        let lc = LightCurve {
+            time,
+            flux,
+            flux_err: vec![0.01; 14],
+        };
+        // Box over t in [1.5, 4.5): points 2, 3, 4. Median level is 1.0.
+        let (depth, depth_err) = box_stats(&lc, 100.0, 3.0, 3.0);
+        assert!((depth - 0.003).abs() < 1e-12, "depth {depth}");
+        assert!(
+            (depth_err - (1.0f64 / 30000.0).sqrt()).abs() < 1e-15,
+            "err {depth_err}"
+        );
+        // A box holding every point is valid now: no out-of-box level needed.
+        let (all, _) = box_stats(&lc, 100.0, 49.0, 99.0);
+        assert!(all.is_finite());
     }
 
     #[test]
