@@ -6,3 +6,7 @@ members = ["crates/transit-core", "crates/naturae-transits"]
 edition = "2024"
 license = "MIT"
 version = "0.1.0"
+
+# The BLS tests run full period searches; unoptimised they take about a minute.
+[profile.test]
+opt-level = 3
