@@ -222,11 +222,11 @@ pub fn vet_periodic(sector: u16, lc: &LightCurve, peak: &BlsPeak, p: &Params) ->
 pub fn has_gap_near(lc: &LightCurve, t_center: f64, half_width: f64, p: &Params) -> bool   // also used by Task 6
 ```
 
-Definitions. Epoch number of a point: `round((t - t0) / period)`. In transit: `|t - t0 - epoch * period| <= duration / 2`.
+Definitions. All depths are measured against the median of the curve, with the formulas of Task 4 (`depth = median - weighted mean of the selected points`, `depth_err = sqrt(1 / sum of their weights)`). In transit: `(t - t0 + duration/2).rem_euclid(period) < duration`, the same membership as `bls::box_stats`. Epoch number of a point: `floor((t - t0 + duration/2) / period)`.
 - `n_transits`: epochs with at least 3 in-transit points.
-- `odd_depth`, `even_depth`: weighted mean out-of-transit flux minus weighted mean in-transit flux, over odd and over even epochs. `odd_even_sigma = |odd - even| / sqrt(odd_err^2 + even_err^2)` with errors as in Task 4; `0.0` if either side has no points.
+- `odd_depth`, `even_depth`: depth from the in-transit points of odd epochs and of even epochs. `odd_even_sigma = |odd - even| / sqrt(odd_err^2 + even_err^2)`; all three are `0.0` if either side has no points.
 - `secondary_depth`, `secondary_snr`: `box_stats` at `t0 + period / 2`, same duration.
-- `shape_ratio`: depth from the points with `|dt| <= duration / 4` divided by `depth`; `1.0` if there are none.
+- `shape_ratio`: depth from the in-transit points within `duration / 4` of the transit centre, divided by the depth from all in-transit points; `1.0` if there are none or the full depth is not positive.
 - `has_gap_near`: true if two consecutive points more than `gap_hours` apart exist with either of them inside `[t_center - half_width, t_center + half_width]`, or if that interval contains no point, or if it reaches outside the curve.
 - `gap_fraction`: share of epochs inside the time span for which `has_gap_near(center, duration, p)` is true.
 - Flags per the parameter table.
