@@ -128,3 +128,27 @@ pub fn dump(file: &Path, csv: &Path) -> Result<()> {
     std::fs::write(csv, out).with_context(|| format!("writing {}", csv.display()))?;
     Ok(())
 }
+
+/// `fetch --tic N --sectors 1,2 --dir D`: saves the 2-minute files into `D/<tic>/`.
+pub fn fetch(tic: u64, sectors: &[u16], dir: &Path) -> Result<()> {
+    let star_dir = dir.join(tic.to_string());
+    let mut failures = 0usize;
+    for &sector in sectors {
+        let result = crate::mast::find_light_curve(tic, sector).and_then(|key| match key {
+            Some(key) => crate::mast::download(&key, &star_dir).map(Some),
+            None => Ok(None),
+        });
+        match result {
+            Ok(Some(path)) => eprintln!("sector {sector}: {}", path.display()),
+            Ok(None) => eprintln!("sector {sector}: no 2-minute file"),
+            Err(e) => {
+                failures += 1;
+                eprintln!("error: sector {sector}: {e:#}");
+            }
+        }
+    }
+    if failures > 0 {
+        bail!("{failures} of {} sectors failed", sectors.len());
+    }
+    Ok(())
+}

@@ -22,6 +22,21 @@ enum Command {
     Analyze(AnalyzeArgs),
     /// Write the cleaned light curve of one file as CSV.
     Dump(DumpArgs),
+    /// Download 2-minute light curves of one star from the public TESS bucket.
+    Fetch(FetchArgs),
+}
+
+#[derive(Args)]
+struct FetchArgs {
+    /// TIC identifier of the star.
+    #[arg(long)]
+    tic: u64,
+    /// Sectors to fetch, comma separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    sectors: Vec<u16>,
+    /// Download directory; files go to `<DIR>/<tic>/`.
+    #[arg(long)]
+    dir: PathBuf,
 }
 
 #[derive(Args)]
@@ -59,5 +74,6 @@ fn main() -> anyhow::Result<()> {
             None => run::analyze_files(&a.files, a.out.as_deref()),
         },
         Command::Dump(d) => run::dump(&d.file, &d.csv),
+        Command::Fetch(f) => run::fetch(f.tic, &f.sectors, &f.dir),
     }
 }
