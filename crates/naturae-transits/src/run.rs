@@ -129,6 +129,13 @@ pub fn dump(file: &Path, csv: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `grid --baseline D`: the engine's trial periods, one per line.
+pub fn grid(baseline_days: f64) {
+    for period in transit_core::bls::period_grid(baseline_days, &Params::default()) {
+        println!("{period:?}");
+    }
+}
+
 /// `fetch --tic N --sectors 1,2 --dir D`: saves the 2-minute files into `D/<tic>/`.
 pub fn fetch(tic: u64, sectors: &[u16], dir: &Path) -> Result<()> {
     let star_dir = dir.join(tic.to_string());

@@ -24,6 +24,15 @@ enum Command {
     Dump(DumpArgs),
     /// Download 2-minute light curves of one star from the public TESS bucket.
     Fetch(FetchArgs),
+    /// Print the engine's period grid for a baseline, one period per line.
+    Grid(GridArgs),
+}
+
+#[derive(Args)]
+struct GridArgs {
+    /// Baseline in days (last minus first time of the cleaned curve).
+    #[arg(long)]
+    baseline: f64,
 }
 
 #[derive(Args)]
@@ -75,5 +84,9 @@ fn main() -> anyhow::Result<()> {
         },
         Command::Dump(d) => run::dump(&d.file, &d.csv),
         Command::Fetch(f) => run::fetch(f.tic, &f.sectors, &f.dir),
+        Command::Grid(g) => {
+            run::grid(g.baseline);
+            Ok(())
+        }
     }
 }

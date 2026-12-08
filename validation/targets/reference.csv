@@ -1,0 +1,25 @@
+# Reference stars for the astropy agreement test (Task 9). How the list was built:
+# Planet hosts: NASA Exoplanet Archive TAP, table `toi`, query
+#   select tid,toi,tfopwg_disp,pl_orbper,pl_trandep,st_tmag,sectors from toi
+#   where tfopwg_disp in ('CP','KP') and pl_trandep>=1000 and pl_orbper>=0.6 and pl_orbper<=10
+#   order by tid,toi
+# (retrieved 2026-12-09). Distinct tid in ascending order; the first five that have a
+# 2-minute light curve in some sector, using the lowest sector with a file (found with
+# `naturae-transits fetch --tic N --sectors S`, S counted up from 1). 1333933 has files
+# only from sector 98 (none in 1-97).
+# Stars without a TOI: TIC ids of the 2-minute files (*-s_lc.fits, no fast-lc) in the
+# bucket listing https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0001/&max-keys=1000
+# in listing (key) order, skipping any tid present in the `toi` table (select tid from toi);
+# the first five, all sector 1.
+# Rows 1-5 planet hosts, rows 6-10 no TOI.
+tic,sector
+1003831,8
+1129033,4
+1333933,98
+1528696,5
+4070275,5
+8195886,1
+8196058,1
+8196173,1
+8196285,1
+8196324,1
