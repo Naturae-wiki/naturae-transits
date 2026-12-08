@@ -4,13 +4,60 @@ mod mast;
 mod run;
 mod validate;
 
-use clap::Parser;
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
 
 /// Transit search for TESS light curves.
 #[derive(Parser)]
 #[command(version, about)]
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
 
-fn main() {
-    let _cli = Cli::parse();
+#[derive(Subcommand)]
+enum Command {
+    /// Search the light curves of one star (files) or of many (--tic-dir).
+    Analyze(AnalyzeArgs),
+    /// Write the cleaned light curve of one file as CSV.
+    Dump(DumpArgs),
+}
+
+#[derive(Args)]
+struct AnalyzeArgs {
+    /// SPOC light-curve files of one star, any order.
+    #[arg(required_unless_present = "tic_dir", conflicts_with = "tic_dir")]
+    files: Vec<PathBuf>,
+    /// Directory with one sub-directory of FITS files per star.
+    #[arg(long, conflicts_with_all = ["files", "out"])]
+    tic_dir: Option<PathBuf>,
+    /// Write the report here instead of standard output (files mode).
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Directory for the `<tic>.json` reports (--tic-dir mode).
+    #[arg(long, requires = "tic_dir", default_value = ".")]
+    out_dir: PathBuf,
+    /// Stars analysed in parallel (--tic-dir mode); default is half the cores.
+    #[arg(long, requires = "tic_dir")]
+    jobs: Option<usize>,
+}
+
+#[derive(Args)]
+struct DumpArgs {
+    /// SPOC light-curve file.
+    file: PathBuf,
+    /// Output CSV path.
+    #[arg(long)]
+    csv: PathBuf,
+}
+
+fn main() -> anyhow::Result<()> {
+    match Cli::parse().command {
+        Command::Analyze(a) => match a.tic_dir {
+            Some(dir) => run::analyze_tic_dir(&dir, &a.out_dir, a.jobs),
+            None => run::analyze_files(&a.files, a.out.as_deref()),
+        },
+        Command::Dump(d) => run::dump(&d.file, &d.csv),
+    }
 }

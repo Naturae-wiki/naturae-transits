@@ -267,6 +267,95 @@ pub fn read_sector(bytes: &[u8]) -> Result<SectorData, FitsError> {
     Ok(out)
 }
 
+/// Test-only FITS writer shared by the tests of several modules.
+#[cfg(test)]
+pub(crate) mod testutil {
+    use crate::types::SectorData;
+
+    fn card(text: &str) -> Vec<u8> {
+        let mut c = text.as_bytes().to_vec();
+        assert!(c.len() <= 80);
+        c.resize(80, b' ');
+        c
+    }
+
+    fn pad(mut v: Vec<u8>, fill: u8) -> Vec<u8> {
+        while !v.len().is_multiple_of(2880) {
+            v.push(fill);
+        }
+        v
+    }
+
+    fn header(cards: &[String]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for c in cards {
+            v.extend(card(c));
+        }
+        v.extend(card("END"));
+        pad(v, b' ')
+    }
+
+    /// Builds a FITS file with a bintable of the given columns (name, form
+    /// letter) and already-encoded row data.
+    pub(crate) fn file(
+        tic: u64,
+        sector: u16,
+        columns: &[(&str, &str)],
+        rows: usize,
+        data: Vec<u8>,
+    ) -> Vec<u8> {
+        let mut out = header(&[
+            "SIMPLE  =                    T".into(),
+            "BITPIX  =                    8".into(),
+            "NAXIS   =                    0".into(),
+            "EXTEND  =                    T".into(),
+            format!("TICID   = {tic:>20}"),
+            format!("SECTOR  = {sector:>20}"),
+        ]);
+        let width = |f: &str| match f {
+            "D" => 8,
+            "E" | "J" => 4,
+            _ => unreachable!(),
+        };
+        let naxis1: usize = columns.iter().map(|c| width(c.1)).sum();
+        let mut cards = vec![
+            "XTENSION= 'BINTABLE'".to_string(),
+            "BITPIX  =                    8".into(),
+            "NAXIS   =                    2".into(),
+            format!("NAXIS1  = {naxis1:>20}"),
+            format!("NAXIS2  = {rows:>20}"),
+            "PCOUNT  =                    0".into(),
+            "GCOUNT  =                    1".into(),
+            format!("TFIELDS = {:>20}", columns.len()),
+        ];
+        for (i, (name, form)) in columns.iter().enumerate() {
+            cards.push(format!("{:<8}= '{}'", format!("TTYPE{}", i + 1), name));
+            cards.push(format!("{:<8}= '1{}'", format!("TFORM{}", i + 1), form));
+        }
+        out.extend(header(&cards));
+        out.extend(pad(data, 0));
+        out
+    }
+
+    /// Writes a sector back to FITS bytes (flux is stored as f32, like SPOC).
+    pub(crate) fn write_sector(d: &SectorData) -> Vec<u8> {
+        let columns = [
+            ("TIME", "D"),
+            ("PDCSAP_FLUX", "E"),
+            ("PDCSAP_FLUX_ERR", "E"),
+            ("QUALITY", "J"),
+        ];
+        let mut data = Vec::new();
+        for i in 0..d.time.len() {
+            data.extend(d.time[i].to_be_bytes());
+            data.extend((d.flux[i] as f32).to_be_bytes());
+            data.extend((d.flux_err[i] as f32).to_be_bytes());
+            data.extend(d.quality[i].to_be_bytes());
+        }
+        file(d.tic, d.sector, &columns, d.time.len(), data)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,60 +429,8 @@ mod tests {
         }
     }
 
-    fn card(text: &str) -> Vec<u8> {
-        let mut c = text.as_bytes().to_vec();
-        assert!(c.len() <= 80);
-        c.resize(80, b' ');
-        c
-    }
-
-    fn pad(mut v: Vec<u8>, fill: u8) -> Vec<u8> {
-        while !v.len().is_multiple_of(2880) {
-            v.push(fill);
-        }
-        v
-    }
-
-    fn header(cards: &[String]) -> Vec<u8> {
-        let mut v = Vec::new();
-        for c in cards {
-            v.extend(card(c));
-        }
-        v.extend(card("END"));
-        pad(v, b' ')
-    }
-
     /// Builds a FITS file with a bintable of the named D/E/E/J columns.
     fn build(columns: &[(&str, &str)], rows: usize) -> Vec<u8> {
-        let mut out = header(&[
-            "SIMPLE  =                    T".into(),
-            "BITPIX  =                    8".into(),
-            "NAXIS   =                    0".into(),
-            "EXTEND  =                    T".into(),
-            "TICID   =            261136679".into(),
-            "SECTOR  =                    1".into(),
-        ]);
-        let width = |f: &str| match f {
-            "D" => 8,
-            "E" | "J" => 4,
-            _ => unreachable!(),
-        };
-        let naxis1: usize = columns.iter().map(|c| width(c.1)).sum();
-        let mut cards = vec![
-            "XTENSION= 'BINTABLE'".to_string(),
-            "BITPIX  =                    8".into(),
-            "NAXIS   =                    2".into(),
-            format!("NAXIS1  = {naxis1:>20}"),
-            format!("NAXIS2  = {rows:>20}"),
-            "PCOUNT  =                    0".into(),
-            "GCOUNT  =                    1".into(),
-            format!("TFIELDS = {:>20}", columns.len()),
-        ];
-        for (i, (name, form)) in columns.iter().enumerate() {
-            cards.push(format!("{:<8}= '{}'", format!("TTYPE{}", i + 1), name));
-            cards.push(format!("{:<8}= '1{}'", format!("TFORM{}", i + 1), form));
-        }
-        out.extend(header(&cards));
         let mut data = Vec::new();
         for r in 0..rows {
             for (_, form) in columns {
@@ -404,8 +441,7 @@ mod tests {
                 }
             }
         }
-        out.extend(pad(data, 0));
-        out
+        testutil::file(261136679, 1, columns, rows, data)
     }
 
     const FULL: [(&str, &str); 4] = [
