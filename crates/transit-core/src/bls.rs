@@ -84,17 +84,17 @@ pub fn period_grid(baseline_days: f64, p: &Params) -> Vec<f64> {
 }
 
 /// Usable points of a light curve, centred on their median flux.
-struct Weighted {
-    time: Vec<f64>,
+pub(crate) struct Weighted {
+    pub(crate) time: Vec<f64>,
     /// `1 / flux_err^2`
-    w: Vec<f64>,
+    pub(crate) w: Vec<f64>,
     /// `w * y`, with `y = flux - median flux`
-    wy: Vec<f64>,
+    pub(crate) wy: Vec<f64>,
 }
 
 /// Keeps points with finite time and flux and a finite positive weight;
 /// `None` if no point is left. The median is over the kept points.
-fn weighted(lc: &LightCurve) -> Option<Weighted> {
+pub(crate) fn weighted(lc: &LightCurve) -> Option<Weighted> {
     let n = lc.time.len().min(lc.flux.len()).min(lc.flux_err.len());
     let mut time = Vec::with_capacity(n);
     let mut flux = Vec::with_capacity(n);
@@ -124,7 +124,7 @@ fn weighted(lc: &LightCurve) -> Option<Weighted> {
 
 /// Depth below the median level and its error, for a box holding weight
 /// `w_in` and `h_in = sum w*y`; `None` if the box has no weight.
-fn box_fit(w_in: f64, h_in: f64) -> Option<(f64, f64)> {
+pub(crate) fn box_fit(w_in: f64, h_in: f64) -> Option<(f64, f64)> {
     if w_in > 0.0 {
         Some((-h_in / w_in, (1.0 / w_in).sqrt()))
     } else {
