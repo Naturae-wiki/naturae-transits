@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["crates/transit-core", "crates/naturae-transits"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
