@@ -1,0 +1,26 @@
+{
+  "tic": 261136679,
+  "sector": 1,
+  "n_rows": 20076,
+  "n_quality_zero": 18264,
+  "rows": {
+    "0": {
+      "time": "0x1.4b52eaa54041cp+10",
+      "pdcsap_flux": "nan",
+      "pdcsap_flux_err": "nan",
+      "quality": "0x1.0000000000000p+3"
+    },
+    "1000": {
+      "time": "0x1.4babcdea14af6p+10",
+      "pdcsap_flux": "0x1.65922c0000000p+20",
+      "pdcsap_flux_err": "0x1.056bb00000000p+7",
+      "quality": "0x0.0p+0"
+    },
+    "20075": {
+      "time": "0x1.524b550c3371dp+10",
+      "pdcsap_flux": "0x1.6592620000000p+20",
+      "pdcsap_flux_err": "0x1.04cf7e0000000p+7",
+      "quality": "0x0.0p+0"
+    }
+  }
+}
