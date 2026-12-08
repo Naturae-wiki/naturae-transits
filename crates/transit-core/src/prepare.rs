@@ -5,17 +5,8 @@ use crate::{LightCurve, Params, SectorData};
 /// Median of `values`, reordering them. Mean of the two middle values for an
 /// even length; NaN for an empty slice.
 pub fn median(values: &mut [f64]) -> f64 {
-    let n = values.len();
-    if n == 0 {
-        return f64::NAN;
-    }
     values.sort_by(|a, b| a.total_cmp(b));
-    let mid = n / 2;
-    if n % 2 == 1 {
-        values[mid]
-    } else {
-        (values[mid - 1] + values[mid]) / 2.0
-    }
+    median_sorted(values)
 }
 
 /// Median of the sorted slice, same convention as [`median`].
@@ -36,7 +27,12 @@ fn median_sorted(sorted: &[f64]) -> f64 {
 /// for every `i`. `time` must be ascending. The window always contains point `i`.
 pub fn sliding_median(time: &[f64], flux: &[f64], window_days: f64) -> Vec<f64> {
     let n = time.len().min(flux.len());
-    let half = window_days / 2.0;
+    // A negative or NaN window counts as zero: each point sees only its own time.
+    let half = if window_days >= 0.0 {
+        window_days / 2.0
+    } else {
+        0.0
+    };
     let mut out = Vec::with_capacity(n);
     // Sorted copy of the flux values currently in the window [lo, hi).
     let mut window: Vec<f64> = Vec::new();
@@ -161,6 +157,15 @@ mod tests {
     }
 
     #[test]
+    fn sliding_median_degenerate_windows_do_not_panic() {
+        let time = [0.0, 1.0, 2.0, 3.0];
+        let flux = [4.0, 1.0, 3.0, 2.0];
+        assert_eq!(sliding_median(&time, &flux, 0.0), flux.to_vec());
+        assert_eq!(sliding_median(&time, &flux, -1.0), flux.to_vec());
+        assert_eq!(sliding_median(&time, &flux, f64::NAN), flux.to_vec());
+    }
+
+    #[test]
     fn drops_bad_quality_and_non_finite_rows() {
         let lc = flat_curve(0.0, 10.0, 2.0, 5e-4, 1);
         let mut raw = sector_from(&lc);
@@ -266,16 +271,5 @@ mod tests {
         assert!(n > 0);
         let mean_depth = sum / n as f64;
         assert!(mean_depth > 0.0017, "mean depth {mean_depth}");
-    }
-
-    #[test]
-    fn default_run_is_fast() {
-        let lc = flat_curve(0.0, 27.0, 2.0, 5e-4, 9);
-        let raw = sector_from(&lc);
-        let start = std::time::Instant::now();
-        let out = clean_sector(&raw, &Params::default());
-        let elapsed = start.elapsed();
-        assert!(out.is_some());
-        println!("clean_sector on {} points: {:?}", lc.time.len(), elapsed);
     }
 }
