@@ -14,7 +14,7 @@
 
 - Repository root: `/Users/marchica/Progetti/naturae-transits`. Local git only: do not create a GitHub repository and do not push.
 - Licence MIT, copyright "Naturae contributors". Code, comments, commit messages and docs in English.
-- `transit-core` does no I/O and spawns no threads. Its arithmetic on `f64` uses only `+ - * /`, `sqrt`, `floor`, `abs`, `rem_euclid`, comparisons and integer conversions. No `sin`, `exp`, `ln`, `powf`, `mul_add`, no SIMD intrinsics, no `-C target-cpu`. This is what makes results bit-identical across platforms.
+- `transit-core` does no I/O and spawns no threads. Its arithmetic on `f64` uses only `+ - * /`, `sqrt`, `floor`, `round`, `abs`, `rem_euclid`, comparisons and integer conversions. No `sin`, `exp`, `ln`, `powf`, `mul_add`, no SIMD intrinsics, no `-C target-cpu`. This is what makes results bit-identical across platforms.
 - Sums over samples run in index order. Sorting floats uses `f64::total_cmp`.
 - No `unsafe`, no `unwrap`/`expect`/indexing that can panic on input data in non-test code of `transit-core`. Bad input is an `Err` or a sector status, never a panic.
 - Input: SPOC 2-minute light curves (`*_lc.fits`), PDCSAP flux, rows with `QUALITY == 0` only.
@@ -32,6 +32,7 @@
 | `period_min_days` | `0.5` | |
 | `bin_minutes` | `20.0` | phase bin width for BLS |
 | `duration_bins` | `[3, 4, 6, 9, 12, 18]` | trial durations in bins (1 h to 6 h) |
+| `max_duty_cycle` | `0.15` | a trial duration longer than this share of the period is skipped |
 | `periodic_snr_min` | `7.1` | below this no periodic signal is reported |
 | `single_durations_hours` | `[1.0, 2.0, 3.0, 4.0, 6.0, 8.0]` | |
 | `single_snr_min` | `8.0` | |
@@ -192,9 +193,9 @@ Algorithm (this is the part the signature does not determine):
 
 - `bw = bin_minutes / 1440`, `d_min = duration_bins[0] * bw`, `baseline = t_last - t_first`.
 - Grid: frequencies `f_k = 1/period_min - k * df` with `df = d_min / baseline^2`, for `k = 0, 1, ...` while `1/f_k <= baseline / 2`. Periods are `1/f_k`, so ascending.
-- Weights `w_i = 1 / flux_err_i^2`. `y_i = flux_i - (sum w_i flux_i) / (sum w_i)`. `W = sum w_i`, `H = sum w_i y_i` (about 0).
+- Weights `w_i = 1 / flux_err_i^2`. `y_i = flux_i - median(flux)`: the level outside transit is the median of the cleaned curve, not the mean of the points outside the box, so that a periodic brightening is not read as a dip everywhere else.
 - For each period `P`: `nb = floor(P / bw)` as an integer, at least `duration_bins.last() + 1`, otherwise skip the period. Bin index of a point: `floor(((t_i - t_first).rem_euclid(P)) / P * nb)`, clamped to `nb - 1`. Accumulate `w` and `w*y` per bin.
-- For each `m` in `duration_bins` and each start bin `s` in `0..nb`: sum the `m` bins from `s`, wrapping. `w_in`, `h_in`. Skip if `w_in <= 0` or `W - w_in <= 0`. `y_in = h_in / w_in`, `y_out = (H - h_in) / (W - w_in)`, `depth = y_out - y_in`, `depth_err = sqrt(1/w_in + 1/(W - w_in))`, `snr = depth / depth_err`.
+- For each `m` in `duration_bins` with `m <= max_duty_cycle * nb` and each start bin `s` in `0..nb`: sum the `m` bins from `s`, wrapping. `w_in`, `h_in`. Skip if `w_in <= 0`. `depth = -h_in / w_in`, `depth_err = sqrt(1/w_in)`, `snr = depth / depth_err`.
 - The score of a period is its largest `snr`. The peak is the period with the largest score; ties go to the lower index (period, then `m`, then `s`). `t0 = t_first + (s + m/2) * P / nb`, `duration = m * P / nb`.
 - `sde = (best_score - mean(scores)) / population_std(scores)`; `0.0` if the standard deviation is 0.
 
