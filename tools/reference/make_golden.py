@@ -13,7 +13,7 @@ import numpy as np
 from astropy.io import fits
 
 FIXTURE = "crates/transit-core/tests/fixtures/pimen_s0001_lc.fits"
-OUT = "tests/golden/pimen_s0001.json"
+OUT = "crates/transit-core/tests/golden/pimen_s0001.json"
 
 
 def hx(value):

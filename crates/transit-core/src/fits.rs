@@ -272,7 +272,7 @@ mod tests {
     use super::*;
 
     const FIXTURE: &[u8] = include_bytes!("../tests/fixtures/pimen_s0001_lc.fits");
-    const GOLDEN: &str = include_str!("../../../tests/golden/pimen_s0001.json");
+    const GOLDEN: &str = include_str!("../tests/golden/pimen_s0001.json");
 
     /// Parses a Python `float.hex()` string (or "nan") into an f64.
     fn parse_hex(s: &str) -> f64 {
