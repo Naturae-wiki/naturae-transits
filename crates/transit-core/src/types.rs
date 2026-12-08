@@ -30,6 +30,7 @@ pub struct Params {
     pub period_min_days: f64,
     pub bin_minutes: f64,
     pub duration_bins: Vec<u32>,
+    pub max_duty_cycle: f64,
     pub periodic_snr_min: f64,
     pub single_durations_hours: Vec<f64>,
     pub single_snr_min: f64,
@@ -52,6 +53,7 @@ impl Default for Params {
             period_min_days: 0.5,
             bin_minutes: 20.0,
             duration_bins: vec![3, 4, 6, 9, 12, 18],
+            max_duty_cycle: 0.15,
             periodic_snr_min: 7.1,
             single_durations_hours: vec![1.0, 2.0, 3.0, 4.0, 6.0, 8.0],
             single_snr_min: 8.0,
@@ -184,6 +186,7 @@ mod tests {
         assert_eq!(p.period_min_days, 0.5);
         assert_eq!(p.bin_minutes, 20.0);
         assert_eq!(p.duration_bins, vec![3, 4, 6, 9, 12, 18]);
+        assert_eq!(p.max_duty_cycle, 0.15);
         assert_eq!(p.periodic_snr_min, 7.1);
         assert_eq!(p.single_durations_hours, vec![1.0, 2.0, 3.0, 4.0, 6.0, 8.0]);
         assert_eq!(p.single_snr_min, 8.0);

@@ -141,35 +141,42 @@ struct Candidate {
     s: usize,
 }
 
-/// Box least squares over [`period_grid`] of the curve's baseline.
-/// `None` if the grid is empty or no period has a valid box.
-pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
-    let d = weighted(lc)?;
-    let t_first = *d.time.first()?;
-    let t_last = *d.time.last()?;
-    let grid = period_grid(t_last - t_first, p);
-    let bw = p.bin_minutes / 1440.0;
-    let min_bins = *p.duration_bins.last()? as f64 + 1.0;
-    let dt: Vec<f64> = d.time.iter().map(|t| t - t_first).collect();
+/// Phase-folding state shared by all trial periods of one search.
+struct Folder<'a> {
+    /// `t - t_first` of each usable point
+    dt: Vec<f64>,
+    d: &'a Weighted,
+    /// bin width in days
+    bw: f64,
+    max_duty: f64,
+    /// Per-bin sums of w and w*y, doubled (bins 0..nb then 0..nb again) so
+    /// that a box wrapping past the last bin is a contiguous slice.
+    bin_w: Vec<f64>,
+    bin_h: Vec<f64>,
+}
 
-    // Per-bin sums of w and w*y, doubled (bins 0..nb then 0..nb again) so
-    // that a box wrapping past the last bin is a contiguous slice.
-    let mut bin_w: Vec<f64> = Vec::new();
-    let mut bin_h: Vec<f64> = Vec::new();
-    let mut scores: Vec<f64> = Vec::with_capacity(grid.len());
-    let mut best: Option<(f64, f64, Candidate)> = None; // (period, nb, box)
-
-    for &period in &grid {
-        let nb_f = (period / bw).floor();
-        if !(nb_f >= min_bins && nb_f <= MAX_BINS as f64) {
-            continue;
+impl Folder<'_> {
+    /// Best box at one period, with the period's bin count as `f64`; `None`
+    /// if the period is skipped or has no valid box.
+    fn best_box(&mut self, period: f64, duration_bins: &[u32]) -> Option<(f64, Candidate)> {
+        let nb_f = (period / self.bw).floor();
+        if !(nb_f >= 1.0 && nb_f <= MAX_BINS as f64) {
+            return None;
         }
         let nb = nb_f as usize;
+        // A trial duration of m bins is used only if it spans at most
+        // `max_duty_cycle` of the period (and fewer than all the bins).
+        let max_m = self.max_duty * nb_f;
+        let qualifies = |m: usize| m > 0 && m < nb && m as f64 <= max_m;
+        if !duration_bins.iter().any(|&m| qualifies(m as usize)) {
+            return None;
+        }
+        let (bin_w, bin_h, d) = (&mut self.bin_w, &mut self.bin_h, self.d);
         bin_w.clear();
         bin_w.resize(nb, 0.0);
         bin_h.clear();
         bin_h.resize(nb, 0.0);
-        for ((&x, &w), &wy) in dt.iter().zip(&d.w).zip(&d.wy) {
+        for ((&x, &w), &wy) in self.dt.iter().zip(&d.w).zip(&d.wy) {
             let idx = ((x.rem_euclid(period) / period * nb_f).floor() as usize).min(nb - 1);
             if let (Some(bin_wi), Some(bin_hi)) = (bin_w.get_mut(idx), bin_h.get_mut(idx)) {
                 *bin_wi += w;
@@ -181,9 +188,9 @@ pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
 
         let mut period_best: Option<Candidate> = None;
         let mut top = f64::NEG_INFINITY;
-        for &m in &p.duration_bins {
+        for &m in duration_bins {
             let m = m as usize;
-            if m == 0 || m >= nb {
+            if !qualifies(m) {
                 continue;
             }
             for s in 0..nb {
@@ -213,7 +220,35 @@ pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
                 }
             }
         }
-        let Some(c) = period_best else {
+        period_best.map(|c| (nb_f, c))
+    }
+}
+
+/// Box least squares over [`period_grid`] of the curve's baseline.
+/// Trial durations longer than `max_duty_cycle` of the period are skipped.
+/// `None` if the grid is empty, `max_duty_cycle` is not finite and positive,
+/// or no period has a valid box.
+pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
+    let d = weighted(lc)?;
+    let t_first = *d.time.first()?;
+    let t_last = *d.time.last()?;
+    let grid = period_grid(t_last - t_first, p);
+    let max_duty = p.max_duty_cycle;
+    if !(max_duty > 0.0 && max_duty.is_finite()) {
+        return None;
+    }
+    let mut folder = Folder {
+        dt: d.time.iter().map(|t| t - t_first).collect(),
+        d: &d,
+        bw: p.bin_minutes / 1440.0,
+        max_duty,
+        bin_w: Vec::new(),
+        bin_h: Vec::new(),
+    };
+    let mut scores: Vec<f64> = Vec::with_capacity(grid.len());
+    let mut best: Option<(f64, f64, Candidate)> = None; // (period, nb, box)
+    for &period in &grid {
+        let Some((nb_f, c)) = folder.best_box(period, &p.duration_bins) else {
             continue;
         };
         scores.push(c.snr);
@@ -365,6 +400,24 @@ mod tests {
     }
 
     #[test]
+    fn peak_duration_respects_duty_cycle() {
+        let curves = [
+            ("box", injected(1326.3, DEPTH)),
+            ("box at phase 0", injected(1325.01, DEPTH)),
+            ("seed 1", curve(1)),
+            ("seed 2", curve(2)),
+            ("seed 3", curve(3)),
+            ("brightening", injected(1326.3, -DEPTH)),
+        ];
+        for (name, lc) in &curves {
+            let peak = search(lc, &Params::default()).unwrap();
+            let ratio = peak.duration / peak.period;
+            println!("{name}: duration/period {ratio}");
+            assert!(ratio <= 0.15 * (1.0 + 1e-12), "{name}: {peak:?}");
+        }
+    }
+
+    #[test]
     fn short_curve_has_no_grid() {
         let lc = flat_curve(START, 0.9, 2.0, 5e-4, 11);
         assert_eq!(search(&lc, &Params::default()), None);
@@ -439,6 +492,13 @@ mod tests {
         }
         for baseline in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(period_grid(baseline, &Params::default()).is_empty());
+        }
+        for q in [0.0, -0.15, f64::NAN, f64::INFINITY] {
+            let p = Params {
+                max_duty_cycle: q,
+                ..Params::default()
+            };
+            assert_eq!(search(&lc, &p), None, "max_duty_cycle {q}");
         }
 
         // Unsorted durations, one longer than some periods have bins: no panic.
