@@ -248,10 +248,6 @@ mod tests {
         let mut lc = curve(11);
         inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
         let s = vet(&lc, &peak(PERIOD, T0, 0.003));
-        println!(
-            "box: n={} oe={} sec_snr={} shape={} gap={}",
-            s.n_transits, s.odd_even_sigma, s.secondary_snr, s.shape_ratio, s.gap_fraction
-        );
         assert_eq!(s.sector, 7);
         assert_eq!(s.period_days, PERIOD);
         assert_eq!(s.snr, 20.0);
@@ -268,10 +264,6 @@ mod tests {
         inject_box(&mut lc, 2.0 * PERIOD, T0, DURATION, 0.004);
         inject_box(&mut lc, 2.0 * PERIOD, T0 + PERIOD, DURATION, 0.002);
         let s = vet(&lc, &peak(PERIOD, T0, 0.003));
-        println!(
-            "oe: odd={} even={} sigma={}",
-            s.odd_depth, s.even_depth, s.odd_even_sigma
-        );
         assert!(s.flags.contains(&Flag::OddEvenMismatch));
         assert!(s.odd_depth < s.even_depth);
         assert!(s.likely_eclipsing_binary());
@@ -283,7 +275,6 @@ mod tests {
         inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
         inject_box(&mut lc, PERIOD, T0 + PERIOD / 2.0, DURATION, 0.001);
         let s = vet(&lc, &peak(PERIOD, T0, 0.003));
-        println!("sec: depth={} snr={}", s.secondary_depth, s.secondary_snr);
         assert!(s.flags.contains(&Flag::SecondaryEclipse));
         assert!(s.likely_eclipsing_binary());
     }
@@ -299,7 +290,6 @@ mod tests {
             }
         }
         let s = vet(&lc, &peak(PERIOD, T0, 0.002));
-        println!("tri: shape={}", s.shape_ratio);
         assert!(s.shape_ratio > 1.3);
         assert!(s.flags.contains(&Flag::VShaped));
         assert!(s.likely_eclipsing_binary());
@@ -330,7 +320,6 @@ mod tests {
             flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
         };
         let s = vet(&gapped, &peak(PERIOD, T0, 0.003));
-        println!("gaps: fraction={}", s.gap_fraction);
         assert!(s.gap_fraction >= 0.5);
         assert!(s.flags.contains(&Flag::NearGaps));
     }
