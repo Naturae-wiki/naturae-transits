@@ -1,0 +1,34 @@
+# Quiet stars for the injection test, sector 14. Built by `naturae-transits validate field` on 2026-12-09 (UTC), transit-core 0.2.0.
+# Candidates: TIC ids with a 2-minute light curve (*-s_lc.fits, no fast-lc) in sector 14, in key (= TIC)
+#   order of the paginated bucket listing https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0014/;
+# Rejected, in this order, when:
+#   the tid is in the NASA Exoplanet Archive `toi` table (select tid from toi: 8175 rows, 7835 distinct tid);
+#   TESSMAG (primary header keyword of the file) is missing or > 10.
+# No filter on the engine's result: every other candidate is analysed (`analyze`, Params::default()).
+#   Too few points, or a file that fails to download or read: recorded, not counted.
+# The run stops once 100 stars are analysed.
+# Examined: 226. Rejected: in TOI table 1, TESSMAG > 10 125, no TESSMAG 0. Not counted: insufficient data 0, failed 0.
+# Analysed: 100 stars, 17 with a periodic signal, 66 dips on 20 stars, 73 with neither.
+# Rows: the first 20 analysed stars, in listing order, on which the engine reports no periodic
+#   signal and no dip (20 found). Per-candidate records: validation/results/field-s14.json. The list is fixed once built.
+tic,sector,tmag
+7582594,14,8.57048988
+7582633,14,9.91674042
+7584049,14,8.49559975
+7584971,14,8.09259987
+7585322,14,8.90172005
+7618785,14,5.99310017
+7619197,14,8.08438969
+7622188,14,9.8011198
+7677372,14,9.88920975
+7679229,14,9.70040035
+7684333,14,9.92302036
+7694175,14,8.24862957
+7694545,14,8.72084045
+7694690,14,8.64365005
+7718560,14,8.14770031
+7719424,14,9.73293018
+7772691,14,9.49160004
+7773413,14,8.53028011
+7775012,14,9.83950043
+7778483,14,9.96823978
