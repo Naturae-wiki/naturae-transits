@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::fits::FitsError;
 use crate::types::{
-    Params, PeriodicSignal, Report, SectorData, SectorStatus, SectorSummary, SingleDip,
+    LightCurve, Params, PeriodicSignal, Report, SectorData, SectorStatus, SectorSummary, SingleDip,
 };
 use crate::{bls, dips, fits, prepare, vet};
 
@@ -24,6 +24,48 @@ pub enum AnalyzeError {
     MixedStars,
     #[error("sector {0} appears more than once")]
     DuplicateSector(u16),
+}
+
+/// What the engine found in one sector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectorAnalysis {
+    pub status: SectorStatus,
+    pub n_points: usize,
+    pub baseline_days: f64,
+    pub signal: Option<PeriodicSignal>,
+    pub dips: Vec<SingleDip>,
+    /// The cleaned curve; `None` when the sector has insufficient data.
+    pub clean: Option<LightCurve>,
+}
+
+/// The per-sector pipeline: clean, box search, threshold, vetting, dips.
+pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
+    let Some(lc) = prepare::clean_sector(raw, p) else {
+        return SectorAnalysis {
+            status: SectorStatus::InsufficientData,
+            n_points: 0,
+            baseline_days: 0.0,
+            signal: None,
+            dips: Vec::new(),
+            clean: None,
+        };
+    };
+    let baseline_days = match (lc.time.first(), lc.time.last()) {
+        (Some(first), Some(last)) => last - first,
+        _ => 0.0,
+    };
+    let signal = bls::search(&lc, p)
+        .filter(|peak| peak.snr >= p.periodic_snr_min)
+        .map(|peak| vet::vet_periodic(raw.sector, &lc, &peak, p));
+    let dips = dips::search(raw.sector, &lc, signal.as_ref(), p);
+    SectorAnalysis {
+        status: SectorStatus::Analysed,
+        n_points: lc.time.len(),
+        baseline_days,
+        signal,
+        dips,
+        clean: Some(lc),
+    }
 }
 
 /// Analyses every sector file of one star and builds the report.
@@ -59,32 +101,16 @@ pub fn analyze(files: &[&[u8]], p: &Params) -> Result<Report, AnalyzeError> {
     let mut dips: Vec<SingleDip> = Vec::new();
     for (raw, bytes) in &sectors {
         let sha256 = hex(&Sha256::digest(bytes));
-        let Some(lc) = prepare::clean_sector(raw, p) else {
-            summaries.push(SectorSummary {
-                sector: raw.sector,
-                sha256,
-                status: SectorStatus::InsufficientData,
-                n_points: 0,
-                baseline_days: 0.0,
-            });
-            continue;
-        };
-        let baseline_days = match (lc.time.first(), lc.time.last()) {
-            (Some(first), Some(last)) => last - first,
-            _ => 0.0,
-        };
+        let a = analyze_sector(raw, p);
         summaries.push(SectorSummary {
             sector: raw.sector,
             sha256,
-            status: SectorStatus::Analysed,
-            n_points: lc.time.len(),
-            baseline_days,
+            status: a.status,
+            n_points: a.n_points,
+            baseline_days: a.baseline_days,
         });
-        let signal = bls::search(&lc, p)
-            .filter(|peak| peak.snr >= p.periodic_snr_min)
-            .map(|peak| vet::vet_periodic(raw.sector, &lc, &peak, p));
-        dips.extend(dips::search(raw.sector, &lc, signal.as_ref(), p));
-        periodic.extend(signal);
+        dips.extend(a.dips);
+        periodic.extend(a.signal);
     }
 
     Ok(Report {
@@ -130,6 +156,13 @@ mod tests {
     use crate::types::{LightCurve, SectorData};
 
     const FIXTURE: &[u8] = include_bytes!("../tests/fixtures/pimen_s0001_lc.fits");
+
+    // A change to either digest below means the engine's output changed,
+    // which requires bumping `ALGORITHM` in `lib.rs`. These values must be
+    // identical on Linux, macOS and Windows.
+    const FIXTURE_DIGEST: &str = "584c7b7a6628f8e34c2fa5e580f8987548b1b0b5d3f518a2452195b7f8c6ff39";
+    const SYNTHETIC_DIGEST: &str =
+        "5dbf3d9c92a3f0a4faf5b3f9e4a960d52480c7256f35b505ac8a9635b107add8";
 
     fn sector_file(tic: u64, sector: u16, start: f64, seed: u64, inject: bool) -> Vec<u8> {
         let mut lc: LightCurve = flat_curve(start, 27.0, 2.0, 5e-4, seed);
@@ -204,6 +237,7 @@ mod tests {
         assert_eq!(fwd.canonical_json(), rev.canonical_json());
         assert_eq!(fwd.digest(), rev.digest());
         assert_eq!(fwd.digest().len(), 64);
+        assert_eq!(fwd.digest(), SYNTHETIC_DIGEST);
         assert!(
             fwd.digest()
                 .bytes()
@@ -252,5 +286,6 @@ mod tests {
         assert_eq!(r.sectors.len(), 1);
         assert_eq!(r.sectors[0].status, SectorStatus::Analysed);
         assert!(r.sectors[0].n_points > 15000, "{}", r.sectors[0].n_points);
+        assert_eq!(r.digest(), FIXTURE_DIGEST);
     }
 }

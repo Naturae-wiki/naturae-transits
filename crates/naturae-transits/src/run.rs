@@ -159,3 +159,29 @@ pub fn fetch(tic: u64, sectors: &[u16], dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_file_error_names_the_path() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../transit-core/tests/fixtures/pimen_s0001_lc.fits");
+        let bytes = std::fs::read(&fixture).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "naturae-transits-run-test-{}-truncated",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("truncated_lc.fits");
+        std::fs::write(&path, &bytes[..5000]).unwrap();
+
+        let result = analyze_paths(std::slice::from_ref(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let e = result.unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.contains(&path.display().to_string()), "{text}");
+    }
+}

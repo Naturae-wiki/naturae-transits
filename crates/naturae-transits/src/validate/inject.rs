@@ -13,11 +13,9 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use serde::Serialize;
+use transit_core::analyze::analyze_sector;
 use transit_core::synth::Rng;
-use transit_core::{
-    ALGORITHM, LightCurve, Params, SectorData, SectorStatus, SingleDip, bls, dips, fits, prepare,
-    vet,
-};
+use transit_core::{ALGORITHM, LightCurve, Params, SectorData, SectorStatus, SingleDip, fits};
 
 use super::quiet::{QuietTarget, parse_quiet};
 use super::{PlanetClass, SignalOut, classify_planet, ensure_file, read_targets, write_output};
@@ -224,40 +222,21 @@ pub struct SectorRun {
     pub dips: Vec<SingleDip>,
 }
 
-/// The per-sector steps of `analyze`, from `clean_sector` on. Also returns
-/// the cleaned curve.
+/// `transit_core::analyze::analyze_sector` in the shape of the report.
+/// Also returns the cleaned curve.
 pub fn run_sector(raw: &SectorData, p: &Params) -> (SectorRun, Option<LightCurve>) {
-    let Some(lc) = prepare::clean_sector(raw, p) else {
-        return (
-            SectorRun {
-                sector_status: SectorStatus::InsufficientData,
-                n_points: 0,
-                baseline_days: 0.0,
-                signal: None,
-                dips: Vec::new(),
-            },
-            None,
-        );
-    };
-    let baseline_days = match (lc.time.first(), lc.time.last()) {
-        (Some(first), Some(last)) => last - first,
-        _ => 0.0,
-    };
-    let signal = bls::search(&lc, p)
-        .filter(|peak| peak.snr >= p.periodic_snr_min)
-        .map(|peak| vet::vet_periodic(raw.sector, &lc, &peak, p));
-    let found = dips::search(raw.sector, &lc, signal.as_ref(), p);
+    let a = analyze_sector(raw, p);
     let run = SectorRun {
-        sector_status: SectorStatus::Analysed,
-        n_points: lc.time.len(),
-        baseline_days,
-        signal: signal.map(|s| SignalOut {
+        sector_status: a.status,
+        n_points: a.n_points,
+        baseline_days: a.baseline_days,
+        signal: a.signal.map(|s| SignalOut {
             likely_eclipsing_binary: s.likely_eclipsing_binary(),
             signal: s,
         }),
-        dips: found,
+        dips: a.dips,
     };
-    (run, Some(lc))
+    (run, a.clean)
 }
 
 /// Outcome of a single-dip trial.
