@@ -1,0 +1,791 @@
+{
+ "periodic": [
+  {
+   "tic": 7849727,
+   "label": "eclipsing_binary",
+   "reason": "Continuous deep (22%) V/U eclipses every ~1 d, equal depths; contact/near-contact EB (true period possibly 2x, odd/even equal)."
+  },
+  {
+   "tic": 7902438,
+   "label": "variable",
+   "reason": "Smooth ~0.5% multi-periodic modulation (pulsator-like) folded; no eclipses."
+  },
+  {
+   "tic": 10236432,
+   "label": "spurious",
+   "reason": "Only one 0.1% dip visible (1702.7); other epochs fall in gaps or at the 1697.4 systematic; fold is noise."
+  },
+  {
+   "tic": 10891640,
+   "label": "eclipsing_binary",
+   "reason": "Three clear ~8% eclipses ~0.4 d wide at 1685.1, 1703.5, 1709.7 (spacing 3x/1x 6.17 d) plus a partial at the 1697.4 orbit edge, on top of ~2% pulsation; moderate confidence."
+  },
+  {
+   "tic": 11145790,
+   "label": "spurious",
+   "reason": "Raw has a strong trend and ramps; cleaned fold is flat, signal driven by edges/outliers."
+  },
+  {
+   "tic": 12029932,
+   "label": "eclipsing_binary",
+   "reason": "Repeated 6-20% eclipses every 5.28 d with strong out-of-eclipse (ellipsoidal/spot) modulation; engine raised NO flag."
+  },
+  {
+   "tic": 12339621,
+   "label": "spurious",
+   "reason": "Bright star, 0.05% dip not visible in the cleaned curve; fold is noise."
+  },
+  {
+   "tic": 12494582,
+   "label": "eclipsing_binary",
+   "reason": "Deep (26%) eclipses every 0.83 d with flat secondary level (alternate eclipses), classic EB."
+  },
+  {
+   "tic": 12672792,
+   "label": "eclipsing_binary",
+   "reason": "Deep alternating primary/secondary eclipses (true P ~4.2 d), clear in raw curve."
+  },
+  {
+   "tic": 13017011,
+   "label": "variable",
+   "reason": "Smooth sinusoidal 1% modulation at ~0.64 d (unequal minima = ellipsoidal/rotation/pulsation); no eclipses, bright star."
+  },
+  {
+   "tic": 13118768,
+   "label": "spurious",
+   "reason": "Raw ramp and wiggles of 0.5%; n=2 transits near gaps, fold driven by one event."
+  },
+  {
+   "tic": 13123877,
+   "label": "variable",
+   "reason": "Smooth 5% rotational/pulsation modulation (P~2.5 d); the \"transits\" are residuals of the 1-d median filter."
+  },
+  {
+   "tic": 13252446,
+   "label": "spurious",
+   "reason": "Slow variability residuals of the filter at orbit edges; n=2, NearGaps."
+  },
+  {
+   "tic": 13325866,
+   "label": "spurious",
+   "reason": "Bright star; noisy start of orbit 2 (1697.4-1699), fold is noise at 0.1%."
+  },
+  {
+   "tic": 13869331,
+   "label": "spurious",
+   "reason": "Dips are at orbit edges (1697.4, 1710.1) where the median filter bends; fold is noise."
+  },
+  {
+   "tic": 13968858,
+   "label": "eclipsing_binary",
+   "reason": "Deep (40%) alternating eclipses every 1.74 d, secondary at different depth."
+  },
+  {
+   "tic": 14207118,
+   "label": "eclipsing_binary",
+   "reason": "Deep narrow eclipses every 2.7 d with flat-bottomed secondary and ellipsoidal modulation."
+  }
+ ],
+ "dips": [
+  {
+   "tic": 7620704,
+   "t0_btjd": 1710.058,
+   "label": "instrumental",
+   "edge_dist_d": 0.147
+  },
+  {
+   "tic": 7620704,
+   "t0_btjd": 1710.1427,
+   "label": "instrumental",
+   "edge_dist_d": 0.062
+  },
+  {
+   "tic": 7720786,
+   "t0_btjd": 1710.1997,
+   "label": "instrumental",
+   "edge_dist_d": 0.006
+  },
+  {
+   "tic": 9867665,
+   "t0_btjd": 1697.3774,
+   "label": "instrumental",
+   "edge_dist_d": 0.029
+  },
+  {
+   "tic": 9867665,
+   "t0_btjd": 1697.4204,
+   "label": "instrumental",
+   "edge_dist_d": 0.072
+  },
+  {
+   "tic": 10891640,
+   "t0_btjd": 1685.0926,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.735
+  },
+  {
+   "tic": 10891640,
+   "t0_btjd": 1697.5566,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.208
+  },
+  {
+   "tic": 10891640,
+   "t0_btjd": 1703.544,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.45
+  },
+  {
+   "tic": 10891640,
+   "t0_btjd": 1709.712,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.496
+  },
+  {
+   "tic": 11627579,
+   "t0_btjd": 1683.4357,
+   "label": "instrumental",
+   "edge_dist_d": 0.078
+  },
+  {
+   "tic": 11627579,
+   "t0_btjd": 1697.3691,
+   "label": "instrumental",
+   "edge_dist_d": 0.021
+  },
+  {
+   "tic": 11627579,
+   "t0_btjd": 1697.4122,
+   "label": "instrumental",
+   "edge_dist_d": 0.064
+  },
+  {
+   "tic": 11627579,
+   "t0_btjd": 1697.4552,
+   "label": "instrumental",
+   "edge_dist_d": 0.107
+  },
+  {
+   "tic": 11627579,
+   "t0_btjd": 1698.1858,
+   "label": "stellar_variability",
+   "edge_dist_d": 0.837
+  },
+  {
+   "tic": 11910626,
+   "t0_btjd": 1690.7165,
+   "label": "instrumental",
+   "edge_dist_d": 0.061
+  },
+  {
+   "tic": 12029932,
+   "t0_btjd": 1687.046,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.688
+  },
+  {
+   "tic": 12029932,
+   "t0_btjd": 1687.1293,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.632
+  },
+  {
+   "tic": 12029932,
+   "t0_btjd": 1687.2127,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.549
+  },
+  {
+   "tic": 12029932,
+   "t0_btjd": 1708.2587,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.06
+  },
+  {
+   "tic": 12029932,
+   "t0_btjd": 1708.342,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.143
+  },
+  {
+   "tic": 12149245,
+   "t0_btjd": 1683.411,
+   "label": "instrumental",
+   "edge_dist_d": 0.054
+  },
+  {
+   "tic": 12149245,
+   "t0_btjd": 1683.4527,
+   "label": "instrumental",
+   "edge_dist_d": 0.096
+  },
+  {
+   "tic": 12149245,
+   "t0_btjd": 1690.7584,
+   "label": "instrumental",
+   "edge_dist_d": 0.019
+  },
+  {
+   "tic": 12494582,
+   "t0_btjd": 1684.0249,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.668
+  },
+  {
+   "tic": 12494582,
+   "t0_btjd": 1685.6874,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 2.331
+  },
+  {
+   "tic": 12494582,
+   "t0_btjd": 1698.1474,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.8
+  },
+  {
+   "tic": 12494582,
+   "t0_btjd": 1698.9821,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.635
+  },
+  {
+   "tic": 12494582,
+   "t0_btjd": 1700.6446,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.297
+  },
+  {
+   "tic": 12672792,
+   "t0_btjd": 1684.0318,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.675
+  },
+  {
+   "tic": 12672792,
+   "t0_btjd": 1684.0777,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.721
+  },
+  {
+   "tic": 12672792,
+   "t0_btjd": 1700.9182,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.571
+  },
+  {
+   "tic": 12672792,
+   "t0_btjd": 1709.3377,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.869
+  },
+  {
+   "tic": 12672792,
+   "t0_btjd": 1709.3794,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.828
+  },
+  {
+   "tic": 13123877,
+   "t0_btjd": 1708.2183,
+   "label": "instrumental",
+   "edge_dist_d": 0.019
+  },
+  {
+   "tic": 13123877,
+   "t0_btjd": 1708.26,
+   "label": "instrumental",
+   "edge_dist_d": 0.061
+  },
+  {
+   "tic": 13123877,
+   "t0_btjd": 1708.3016,
+   "label": "instrumental",
+   "edge_dist_d": 0.103
+  },
+  {
+   "tic": 13123877,
+   "t0_btjd": 1708.3433,
+   "label": "instrumental",
+   "edge_dist_d": 0.144
+  },
+  {
+   "tic": 13249363,
+   "t0_btjd": 1696.2683,
+   "label": "instrumental",
+   "edge_dist_d": 0.124
+  },
+  {
+   "tic": 13249363,
+   "t0_btjd": 1696.3516,
+   "label": "instrumental",
+   "edge_dist_d": 0.04
+  },
+  {
+   "tic": 13252446,
+   "t0_btjd": 1708.2184,
+   "label": "instrumental",
+   "edge_dist_d": 0.019
+  },
+  {
+   "tic": 13252446,
+   "t0_btjd": 1708.26,
+   "label": "instrumental",
+   "edge_dist_d": 0.061
+  },
+  {
+   "tic": 13252446,
+   "t0_btjd": 1708.3017,
+   "label": "instrumental",
+   "edge_dist_d": 0.103
+  },
+  {
+   "tic": 13252446,
+   "t0_btjd": 1708.3489,
+   "label": "instrumental",
+   "edge_dist_d": 0.15
+  },
+  {
+   "tic": 13252446,
+   "t0_btjd": 1709.7031,
+   "label": "stellar_variability",
+   "edge_dist_d": 0.34
+  },
+  {
+   "tic": 13325866,
+   "t0_btjd": 1697.7655,
+   "label": "unclear",
+   "edge_dist_d": 0.418
+  },
+  {
+   "tic": 13415581,
+   "t0_btjd": 1690.654,
+   "label": "instrumental",
+   "edge_dist_d": 0.124
+  },
+  {
+   "tic": 13415581,
+   "t0_btjd": 1690.7374,
+   "label": "instrumental",
+   "edge_dist_d": 0.04
+  },
+  {
+   "tic": 13415581,
+   "t0_btjd": 1694.1069,
+   "label": "instrumental",
+   "edge_dist_d": 0.019
+  },
+  {
+   "tic": 13415581,
+   "t0_btjd": 1696.3097,
+   "label": "instrumental",
+   "edge_dist_d": 0.082
+  },
+  {
+   "tic": 13549299,
+   "t0_btjd": 1690.6958,
+   "label": "instrumental",
+   "edge_dist_d": 0.082
+  },
+  {
+   "tic": 13869331,
+   "t0_btjd": 1697.386,
+   "label": "instrumental",
+   "edge_dist_d": 0.039
+  },
+  {
+   "tic": 13877074,
+   "t0_btjd": 1688.1109,
+   "label": "stellar_variability",
+   "edge_dist_d": 2.41
+  },
+  {
+   "tic": 13877074,
+   "t0_btjd": 1696.1847,
+   "label": "instrumental",
+   "edge_dist_d": 0.207
+  },
+  {
+   "tic": 13877074,
+   "t0_btjd": 1696.268,
+   "label": "instrumental",
+   "edge_dist_d": 0.124
+  },
+  {
+   "tic": 13877074,
+   "t0_btjd": 1696.3513,
+   "label": "instrumental",
+   "edge_dist_d": 0.04
+  },
+  {
+   "tic": 13877074,
+   "t0_btjd": 1708.325,
+   "label": "instrumental",
+   "edge_dist_d": 0.126
+  },
+  {
+   "tic": 13968858,
+   "t0_btjd": 1695.2153,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.128
+  },
+  {
+   "tic": 13968858,
+   "t0_btjd": 1698.6779,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.331
+  },
+  {
+   "tic": 13968858,
+   "t0_btjd": 1698.7196,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.372
+  },
+  {
+   "tic": 13968858,
+   "t0_btjd": 1698.7612,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.414
+  },
+  {
+   "tic": 13968858,
+   "t0_btjd": 1702.2224,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 2.789
+  },
+  {
+   "tic": 14207118,
+   "t0_btjd": 1684.7166,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.36
+  },
+  {
+   "tic": 14207118,
+   "t0_btjd": 1687.4236,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.354
+  },
+  {
+   "tic": 14207118,
+   "t0_btjd": 1695.5307,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.861
+  },
+  {
+   "tic": 14207118,
+   "t0_btjd": 1698.2446,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 0.897
+  },
+  {
+   "tic": 14207118,
+   "t0_btjd": 1700.9391,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.592
+  }
+ ],
+ "clusters": [
+  {
+   "t_center": 1683.433,
+   "t_min": 1683.411,
+   "t_max": 1683.453,
+   "n_dips": 3,
+   "n_stars": 2,
+   "stars": [
+    11627579,
+    12149245
+   ],
+   "info": [
+    {
+     "tic": 11627579,
+     "edge_dist_d": 0.075,
+     "bkg_ratio": 1.0
+    },
+    {
+     "tic": 12149245,
+     "edge_dist_d": 0.076,
+     "bkg_ratio": 1.0
+    }
+   ],
+   "verdict": "instrumental",
+   "note": "orbit start (0.07 d from edge); filter edge effect, no BKG rise"
+  },
+  {
+   "t_center": 1684.045,
+   "t_min": 1684.025,
+   "t_max": 1684.078,
+   "n_dips": 3,
+   "n_stars": 2,
+   "stars": [
+    12494582,
+    12672792
+   ],
+   "info": [
+    {
+     "tic": 12494582,
+     "edge_dist_d": 0.688,
+     "bkg_ratio": 0.92
+    },
+    {
+     "tic": 12672792,
+     "edge_dist_d": 0.688,
+     "bkg_ratio": 0.91
+    }
+   ],
+   "verdict": "coincident_eclipses",
+   "note": "two EBs (12494582, 12672792) both have real eclipses here; chance coincidence, not instrumental"
+  },
+  {
+   "t_center": 1690.712,
+   "t_min": 1690.654,
+   "t_max": 1690.758,
+   "n_dips": 5,
+   "n_stars": 4,
+   "stars": [
+    11910626,
+    12149245,
+    13415581,
+    13549299
+   ],
+   "info": [
+    {
+     "tic": 11910626,
+     "edge_dist_d": 0.065,
+     "bkg_ratio": 1.48
+    },
+    {
+     "tic": 12149245,
+     "edge_dist_d": 0.065,
+     "bkg_ratio": 1.31
+    },
+    {
+     "tic": 13415581,
+     "edge_dist_d": 0.065,
+     "bkg_ratio": 1.5
+    },
+    {
+     "tic": 13549299,
+     "edge_dist_d": 0.065,
+     "bkg_ratio": 1.4
+    }
+   ],
+   "verdict": "instrumental",
+   "note": "orbit end (0.065 d from edge); SAP_BKG at 1.3-1.5x median and rising"
+  },
+  {
+   "t_center": 1696.289,
+   "t_min": 1696.185,
+   "t_max": 1696.352,
+   "n_dips": 6,
+   "n_stars": 3,
+   "stars": [
+    13249363,
+    13415581,
+    13877074
+   ],
+   "info": [
+    {
+     "tic": 13249363,
+     "edge_dist_d": 0.103,
+     "bkg_ratio": 0.69
+    },
+    {
+     "tic": 13415581,
+     "edge_dist_d": 0.103,
+     "bkg_ratio": 0.69
+    },
+    {
+     "tic": 13877074,
+     "edge_dist_d": 0.103,
+     "bkg_ratio": 0.76
+    }
+   ],
+   "verdict": "instrumental",
+   "note": "orbit end (0.10 d from edge), SAP_BKG falling to floor"
+  },
+  {
+   "t_center": 1697.403,
+   "t_min": 1697.369,
+   "t_max": 1697.455,
+   "n_dips": 6,
+   "n_stars": 3,
+   "stars": [
+    9867665,
+    11627579,
+    13869331
+   ],
+   "info": [
+    {
+     "tic": 9867665,
+     "edge_dist_d": 0.055,
+     "bkg_ratio": 1.0
+    },
+    {
+     "tic": 11627579,
+     "edge_dist_d": 0.055,
+     "bkg_ratio": 1.0
+    },
+    {
+     "tic": 13869331,
+     "edge_dist_d": 0.056,
+     "bkg_ratio": 1.01
+    }
+   ],
+   "verdict": "instrumental",
+   "note": "orbit start (0.055 d from edge)"
+  },
+  {
+   "t_center": 1698.193,
+   "t_min": 1698.147,
+   "t_max": 1698.245,
+   "n_dips": 3,
+   "n_stars": 3,
+   "stars": [
+    11627579,
+    12494582,
+    14207118
+   ],
+   "info": [
+    {
+     "tic": 11627579,
+     "edge_dist_d": 0.844,
+     "bkg_ratio": 0.96
+    },
+    {
+     "tic": 12494582,
+     "edge_dist_d": 0.845,
+     "bkg_ratio": 0.94
+    },
+    {
+     "tic": 14207118,
+     "edge_dist_d": 0.845,
+     "bkg_ratio": 0.96
+    }
+   ],
+   "verdict": "coincident_eclipses",
+   "note": "two EBs (12494582, 14207118) have real eclipses here; 11627579 small mid-orbit dip"
+  },
+  {
+   "t_center": 1700.929,
+   "t_min": 1700.918,
+   "t_max": 1700.939,
+   "n_dips": 2,
+   "n_stars": 2,
+   "stars": [
+    12672792,
+    14207118
+   ],
+   "info": [
+    {
+     "tic": 12672792,
+     "edge_dist_d": 3.581,
+     "bkg_ratio": 1.01
+    },
+    {
+     "tic": 14207118,
+     "edge_dist_d": 3.581,
+     "bkg_ratio": 1.04
+    }
+   ],
+   "verdict": "coincident_eclipses",
+   "note": "two EBs (12672792, 14207118) have real eclipses here; mid-orbit, no BKG feature"
+  },
+  {
+   "t_center": 1708.289,
+   "t_min": 1708.218,
+   "t_max": 1708.349,
+   "n_dips": 11,
+   "n_stars": 4,
+   "stars": [
+    12029932,
+    13123877,
+    13252446,
+    13877074
+   ],
+   "info": [
+    {
+     "tic": 12029932,
+     "edge_dist_d": 0.09,
+     "bkg_ratio": 1.32
+    },
+    {
+     "tic": 13123877,
+     "edge_dist_d": 0.09,
+     "bkg_ratio": 1.37
+    },
+    {
+     "tic": 13252446,
+     "edge_dist_d": 0.09,
+     "bkg_ratio": 1.37
+    },
+    {
+     "tic": 13877074,
+     "edge_dist_d": 0.09,
+     "bkg_ratio": 1.27
+    }
+   ],
+   "verdict": "instrumental",
+   "note": "orbit start (0.09 d from edge); SAP_BKG 1.3x median and falling"
+  },
+  {
+   "t_center": 1709.708,
+   "t_min": 1709.703,
+   "t_max": 1709.712,
+   "n_dips": 2,
+   "n_stars": 2,
+   "stars": [
+    10891640,
+    13252446
+   ],
+   "info": [
+    {
+     "tic": 10891640,
+     "edge_dist_d": 0.5,
+     "bkg_ratio": 0.84
+    },
+    {
+     "tic": 13252446,
+     "edge_dist_d": 0.336,
+     "bkg_ratio": 0.85
+    }
+   ],
+   "verdict": "mixed",
+   "note": "10891640 = real eclipse (EB), 13252446 = variability minimum; not instrumental"
+  },
+  {
+   "t_center": 1710.133,
+   "t_min": 1710.058,
+   "t_max": 1710.2,
+   "n_dips": 3,
+   "n_stars": 2,
+   "stars": [
+    7620704,
+    7720786
+   ],
+   "info": [
+    {
+     "tic": 7620704,
+     "edge_dist_d": 0.072,
+     "bkg_ratio": 0.61
+    },
+    {
+     "tic": 7720786,
+     "edge_dist_d": 0.072,
+     "bkg_ratio": 0.59
+    }
+   ],
+   "verdict": "instrumental",
+   "note": "end of sector/orbit (0.07 d from edge); BKG ratio 0.6"
+  }
+ ],
+ "extra_stars": {
+  "7584049": {
+   "kind": "pulsator (gamma Dor-like, beating multi-frequency)",
+   "note": "Quasi-sinusoidal ~0.5% semi-amplitude at ~0.89 d with strong amplitude modulation (beating of two close frequencies); folding at 2P shows no alternating eclipses, so not a contact binary. Not box-shaped, coherent at hour timescales."
+  },
+  "7694175": {
+   "kind": "pulsator (gamma Dor-like, beating multi-frequency)",
+   "note": "Same kind of multi-periodic ~0.5-1% modulation with periods ~0.8-1 d; SAP_BKG is the usual orbit-shaped scattered light, not the origin."
+  }
+ }
+}

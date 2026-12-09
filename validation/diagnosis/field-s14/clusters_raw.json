@@ -1,0 +1,274 @@
+[
+ {
+  "t_center": 1683.433,
+  "t_min": 1683.411,
+  "t_max": 1683.453,
+  "n_dips": 3,
+  "n_stars": 2,
+  "stars": [
+   11627579,
+   12149245
+  ],
+  "info": [
+   {
+    "tic": 11627579,
+    "edge_dist_d": 0.075,
+    "bkg_ratio": 1.0
+   },
+   {
+    "tic": 12149245,
+    "edge_dist_d": 0.076,
+    "bkg_ratio": 1.0
+   }
+  ]
+ },
+ {
+  "t_center": 1684.045,
+  "t_min": 1684.025,
+  "t_max": 1684.078,
+  "n_dips": 3,
+  "n_stars": 2,
+  "stars": [
+   12494582,
+   12672792
+  ],
+  "info": [
+   {
+    "tic": 12494582,
+    "edge_dist_d": 0.688,
+    "bkg_ratio": 0.92
+   },
+   {
+    "tic": 12672792,
+    "edge_dist_d": 0.688,
+    "bkg_ratio": 0.91
+   }
+  ]
+ },
+ {
+  "t_center": 1690.712,
+  "t_min": 1690.654,
+  "t_max": 1690.758,
+  "n_dips": 5,
+  "n_stars": 4,
+  "stars": [
+   11910626,
+   12149245,
+   13415581,
+   13549299
+  ],
+  "info": [
+   {
+    "tic": 11910626,
+    "edge_dist_d": 0.065,
+    "bkg_ratio": 1.48
+   },
+   {
+    "tic": 12149245,
+    "edge_dist_d": 0.065,
+    "bkg_ratio": 1.31
+   },
+   {
+    "tic": 13415581,
+    "edge_dist_d": 0.065,
+    "bkg_ratio": 1.5
+   },
+   {
+    "tic": 13549299,
+    "edge_dist_d": 0.065,
+    "bkg_ratio": 1.4
+   }
+  ]
+ },
+ {
+  "t_center": 1696.289,
+  "t_min": 1696.185,
+  "t_max": 1696.352,
+  "n_dips": 6,
+  "n_stars": 3,
+  "stars": [
+   13249363,
+   13415581,
+   13877074
+  ],
+  "info": [
+   {
+    "tic": 13249363,
+    "edge_dist_d": 0.103,
+    "bkg_ratio": 0.69
+   },
+   {
+    "tic": 13415581,
+    "edge_dist_d": 0.103,
+    "bkg_ratio": 0.69
+   },
+   {
+    "tic": 13877074,
+    "edge_dist_d": 0.103,
+    "bkg_ratio": 0.76
+   }
+  ]
+ },
+ {
+  "t_center": 1697.403,
+  "t_min": 1697.369,
+  "t_max": 1697.455,
+  "n_dips": 6,
+  "n_stars": 3,
+  "stars": [
+   9867665,
+   11627579,
+   13869331
+  ],
+  "info": [
+   {
+    "tic": 9867665,
+    "edge_dist_d": 0.055,
+    "bkg_ratio": 1.0
+   },
+   {
+    "tic": 11627579,
+    "edge_dist_d": 0.055,
+    "bkg_ratio": 1.0
+   },
+   {
+    "tic": 13869331,
+    "edge_dist_d": 0.056,
+    "bkg_ratio": 1.01
+   }
+  ]
+ },
+ {
+  "t_center": 1698.193,
+  "t_min": 1698.147,
+  "t_max": 1698.245,
+  "n_dips": 3,
+  "n_stars": 3,
+  "stars": [
+   11627579,
+   12494582,
+   14207118
+  ],
+  "info": [
+   {
+    "tic": 11627579,
+    "edge_dist_d": 0.844,
+    "bkg_ratio": 0.96
+   },
+   {
+    "tic": 12494582,
+    "edge_dist_d": 0.845,
+    "bkg_ratio": 0.94
+   },
+   {
+    "tic": 14207118,
+    "edge_dist_d": 0.845,
+    "bkg_ratio": 0.96
+   }
+  ]
+ },
+ {
+  "t_center": 1700.929,
+  "t_min": 1700.918,
+  "t_max": 1700.939,
+  "n_dips": 2,
+  "n_stars": 2,
+  "stars": [
+   12672792,
+   14207118
+  ],
+  "info": [
+   {
+    "tic": 12672792,
+    "edge_dist_d": 3.581,
+    "bkg_ratio": 1.01
+   },
+   {
+    "tic": 14207118,
+    "edge_dist_d": 3.581,
+    "bkg_ratio": 1.04
+   }
+  ]
+ },
+ {
+  "t_center": 1708.289,
+  "t_min": 1708.218,
+  "t_max": 1708.349,
+  "n_dips": 11,
+  "n_stars": 4,
+  "stars": [
+   12029932,
+   13123877,
+   13252446,
+   13877074
+  ],
+  "info": [
+   {
+    "tic": 12029932,
+    "edge_dist_d": 0.09,
+    "bkg_ratio": 1.32
+   },
+   {
+    "tic": 13123877,
+    "edge_dist_d": 0.09,
+    "bkg_ratio": 1.37
+   },
+   {
+    "tic": 13252446,
+    "edge_dist_d": 0.09,
+    "bkg_ratio": 1.37
+   },
+   {
+    "tic": 13877074,
+    "edge_dist_d": 0.09,
+    "bkg_ratio": 1.27
+   }
+  ]
+ },
+ {
+  "t_center": 1709.708,
+  "t_min": 1709.703,
+  "t_max": 1709.712,
+  "n_dips": 2,
+  "n_stars": 2,
+  "stars": [
+   10891640,
+   13252446
+  ],
+  "info": [
+   {
+    "tic": 10891640,
+    "edge_dist_d": 0.5,
+    "bkg_ratio": 0.84
+   },
+   {
+    "tic": 13252446,
+    "edge_dist_d": 0.336,
+    "bkg_ratio": 0.85
+   }
+  ]
+ },
+ {
+  "t_center": 1710.133,
+  "t_min": 1710.058,
+  "t_max": 1710.2,
+  "n_dips": 3,
+  "n_stars": 2,
+  "stars": [
+   7620704,
+   7720786
+  ],
+  "info": [
+   {
+    "tic": 7620704,
+    "edge_dist_d": 0.072,
+    "bkg_ratio": 0.61
+   },
+   {
+    "tic": 7720786,
+    "edge_dist_d": 0.072,
+    "bkg_ratio": 0.59
+   }
+  ]
+ }
+]
