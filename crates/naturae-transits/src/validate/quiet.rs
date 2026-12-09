@@ -247,7 +247,7 @@ const RULE: &str = "TIC ids with a 2-minute light curve (*-s_lc.fits) in sector 
      https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0001/; sector 2 \
      only if sector 1 does not yield 20. Rejected, in this order: tid in the NASA Exoplanet \
      Archive toi table (select tid from toi); TESSMAG of the primary header missing or > 10; \
-     `analyze` on the unmodified file with Params::default() reports any periodic signal or \
+     `analyze` on the unmodified file with the parameters recorded in `params` reports any periodic signal or \
      any dip, or the sector has too few points. The first 20 that pass are kept.";
 
 fn csv_text(
@@ -289,7 +289,7 @@ fn csv_text(
     );
     let _ = writeln!(
         s,
-        "#   `analyze` on the unmodified file (Params::default()) reports any periodic signal or any dip,"
+        "#   `analyze` on the unmodified file (with the parameters recorded in `params`) reports any periodic signal or any dip,"
     );
     let _ = writeln!(s, "#   or the sector has too few points.");
     let _ = writeln!(

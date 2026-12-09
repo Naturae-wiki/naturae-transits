@@ -290,10 +290,10 @@ mod tests {
 
     #[test]
     fn dips_at_orbit_edges_are_dropped() {
-        // Orbits [0, 12) and [13.2, 27): a dip 0.1 d after the second
-        // starts, two well inside.
+        // Orbits [0, 12) and [13.2, 27): a dip 0.1 d before the first
+        // ends, one 0.1 d after the second starts, two well inside.
         let mut lc = curve(5);
-        for t in [13.3, 15.0, 20.0] {
+        for t in [11.9, 13.3, 15.0, 20.0] {
             inject_box(&mut lc, 1000.0, t, DURATION, DEPTH);
         }
         let lc = cut(&lc, 12.0, 13.2);
@@ -309,10 +309,12 @@ mod tests {
         };
         let all = at(0.0);
         assert!(near(&all, 13.3).is_some(), "{all:?}");
+        assert!(near(&all, 11.9).is_some(), "{all:?}");
         for edge_days in [0.25, 0.5] {
             let some = at(edge_days);
             assert!(
-                some.iter().all(|d| d.t0_btjd - 13.2 >= edge_days),
+                some.iter()
+                    .all(|d| d.t0_btjd <= 12.0 - edge_days || d.t0_btjd >= 13.2 + edge_days),
                 "{edge_days}: {some:?}"
             );
             // The dips inside are the same records: F unchanged.
@@ -333,16 +335,25 @@ mod tests {
         // one overlapping it further in: with the rule the second is kept.
         let mut lc = curve(6);
         inject_box(&mut lc, 1000.0, 13.25, DURATION, 3.0 * DEPTH);
-        inject_box(&mut lc, 1000.0, 13.45, DURATION, DEPTH);
+        inject_box(&mut lc, 1000.0, 13.32, DURATION, DEPTH);
         let lc = cut(&lc, 12.0, 13.2);
-        let p = Params {
-            edge_days: 0.2,
-            ..Params::default()
+        let at = |edge_days: f64| {
+            let p = Params {
+                edge_days,
+                ..Params::default()
+            };
+            search(3, &lc, None, &p)
         };
-        let dips = search(3, &lc, None, &p);
-        assert!(dips.iter().all(|d| d.t0_btjd - 13.2 >= 0.2), "{dips:?}");
+        // Without the rule the stronger edge candidate wins the overlap.
+        let off = at(0.0);
         assert!(
-            dips.iter().any(|d| (d.t0_btjd - 13.45).abs() < 0.1),
+            off.iter().all(|d| (d.t0_btjd - 13.32).abs() >= 0.05),
+            "{off:?}"
+        );
+        let dips = at(0.1);
+        assert!(dips.iter().all(|d| d.t0_btjd - 13.2 >= 0.1), "{dips:?}");
+        assert!(
+            dips.iter().any(|d| (d.t0_btjd - 13.32).abs() < 0.05),
             "{dips:?}"
         );
     }
