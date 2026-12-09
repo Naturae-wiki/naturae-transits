@@ -95,7 +95,7 @@ naturae-transits validate [--params <FILE>] <KIND> [OPTIONS]
 naturae-transits validate planets --targets <CSV> --dir <DIR> --out <JSON> [--jobs <N>]
 ```
 
-Known planets. List columns: `tic,sector,period_days,depth_ppm,tmag`. Each star's listed sector is analysed. A planet is recovered if the periodic signal has a period within 1 % of the catalogue period. Criteria printed: planets recovered (at least 85) and recovered planets flagged as likely binaries (at most 10 %).
+Known planets. List columns: `tic,sector,period_days,depth_ppm,tmag`. Each star's listed sector is analysed. A planet is recovered if the periodic signal has a period within 1 % of the catalogue period. Criteria printed: planets recovered (at least 85), recovered planets flagged as likely binaries (at most 10 %) and, since engine 0.4, planets with a periodic-variable label instead of a recovered signal (at most 3 per 100 listed, and at most 3).
 
 ### `validate binaries`
 
@@ -103,7 +103,7 @@ Known planets. List columns: `tic,sector,period_days,depth_ppm,tmag`. Each star'
 naturae-transits validate binaries --targets <CSV> --dir <DIR> --out <JSON> [--jobs <N>]
 ```
 
-Known eclipsing binaries. List columns: `tic,sector,period_days`. A binary is recognised when the signal is at the catalogue period or half of it (within 1 %) and carries a binary flag. The source also records a second classification, "identified as a non-planet" (a binary-flagged signal or a periodic-variable label at the catalogue period or half of it), which belongs to the 0.4 work and is not a printed criterion. Criterion printed: binaries recognised (at least 40).
+Known eclipsing binaries. List columns: `tic,sector,period_days`. Since engine 0.4 the criterion is "identified as a non-planet at the catalogue period": a binary-flagged signal or a periodic-variable label at the catalogue period or half of it (within 1 %), at least 40. The old count, "recognised" (a binary-flagged signal at the period or half of it), is printed and recorded as information.
 
 ### `validate field`
 
@@ -120,9 +120,9 @@ Unfiltered bright stars. The candidates are the TIC ids with a 2-minute light cu
 | `--count` | Number of stars to analyse. |
 | `--out` | JSON with every examined candidate, the summary and the criteria. |
 | `--targets-out` | The analysed stars as `tic,sector,tmag`. |
-| `--quiet-out` | The first 20 analysed stars with no periodic signal, no dip and a sector noise factor of 2 or less, in the format `inject --targets` reads. |
+| `--quiet-out` | The first 20 analysed stars with no periodic signal, no dip, no periodic-variable label (engine 0.4) and a sector noise factor of 2 or less, in the format `inject --targets` reads. |
 
-Criteria printed, per 100 stars: periodic signals (at most 15), periodic signals without a binary flag (at most 5), dips not matching a periodic signal (at most 25).
+Criteria printed, per 100 stars: periodic signals (at most 15), periodic signals without a binary flag (at most 5), dips not matching a periodic signal (at most 25). Since engine 0.4 the number of stars with a periodic-variable label is printed as information; labels are not periodic signals and do not enter the criteria.
 
 ### `validate quiet`
 
@@ -130,7 +130,7 @@ Criteria printed, per 100 stars: periodic signals (at most 15), periodic signals
 naturae-transits validate quiet --dir <DIR> --out <CSV> --candidates <JSON> [--jobs <N>]
 ```
 
-The first way of building quiet stars: sectors 1 and 2, filtered by what the engine reports. Superseded by `validate field`; kept for the version 0.1 validation. `--out` is the list (`tic,sector,tmag`); `--candidates` is a JSON file with every examined candidate.
+The first way of building quiet stars: sectors 1 and 2, filtered by what the engine reports. Superseded by `validate field`; kept for the version 0.1 validation. Since engine 0.4 it applies the same quiet-star rule as `validate field` (no signal, no dip, no variable label, sector noise factor 2 or less), so it no longer reproduces the 0.1 list. `--out` is the list (`tic,sector,tmag`); `--candidates` is a JSON file with every examined candidate.
 
 ### `validate inject`
 
