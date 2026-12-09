@@ -1,5 +1,6 @@
 //! Command-line front end for the transit-core engine.
 
+mod fetch;
 mod mast;
 mod run;
 mod validate;

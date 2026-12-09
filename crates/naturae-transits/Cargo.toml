@@ -10,5 +10,10 @@ clap = { version = "4.6.10", features = ["derive"] }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 ureq = "3.6.0"
+
+[features]
+# Exposes `fetch::Bucket::local` to the end-to-end harness.
+e2e = []

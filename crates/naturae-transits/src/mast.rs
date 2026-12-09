@@ -1,12 +1,19 @@
 //! File lookup and download from the public bucket.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 use transit_core::fits;
 
-const BUCKET: &str = "https://stpubdata.s3.amazonaws.com/";
+// The bucket address and the key rules below are local copies of those in
+// the `transit-protocol` crate; replace them with its re-exports once that
+// crate is merged.
+
+/// The public TESS bucket.
+pub const BUCKET: &str = "https://stpubdata.s3.amazonaws.com/";
 
 /// Bucket prefix holding the files of one star in one sector.
 pub fn sector_prefix(tic: u64, sector: u16) -> String {
@@ -20,20 +27,83 @@ pub fn sector_prefix(tic: u64, sector: u16) -> String {
     )
 }
 
-fn agent() -> ureq::Agent {
+/// Whether `key` is the 2-minute light curve of `tic` in `sector`: the
+/// star-sector prefix followed by exactly
+/// `tess<13 digits>-s<sector:04>-<tic:016>-<4 digits>-s_lc.fits`.
+/// No other character is allowed anywhere, so no `/`, `..`, `%` or `?`.
+pub fn valid_light_curve_key(key: &str, tic: u64, sector: u16) -> bool {
+    let Some(name) = key.strip_prefix(&sector_prefix(tic, sector)) else {
+        return false;
+    };
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(rest) = name.strip_prefix("tess") else {
+        return false;
+    };
+    let Some((stamp, rest)) = rest.split_at_checked(13) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(&format!("-s{sector:04}-{tic:016}-")) else {
+        return false;
+    };
+    let Some(camera) = rest.strip_suffix("-s_lc.fits") else {
+        return false;
+    };
+    digits(stamp, 13) && digits(camera, 4)
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Settings shared by every agent: no redirects, fixed timeouts, and every
+/// status returned as a response so that callers check it explicitly (with
+/// no redirects a 3xx is a normal response, never followed).
+fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(300)))
-        .build()
-        .into()
+}
+
+/// The agent for public hosts: HTTPS only, the system proxy if any.
+pub fn public_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| agent_config().https_only(true).build().into())
+}
+
+/// The agent for a local test server: plain HTTP, never through a proxy.
+#[cfg(any(test, feature = "e2e"))]
+pub fn local_agent() -> ureq::Agent {
+    agent_config().proxy(None).build().into()
+}
+
+/// GET `url` and refuse any status not in `ok`.
+pub fn get(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(&str, &str)],
+    ok: &[u16],
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut request = agent.get(url);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.call().map_err(|e| anyhow!("{url}: {e}"))?;
+    let status = response.status().as_u16();
+    if !ok.contains(&status) {
+        bail!("{url}: unexpected HTTP status {status}");
+    }
+    Ok(response)
 }
 
 /// Body of a GET request as text.
 pub fn get_text(url: &str) -> Result<String> {
-    agent()
-        .get(url)
-        .call()
-        .map_err(|e| anyhow!("{url}: {e}"))?
+    get(public_agent(), url, &[], &[200])?
         .body_mut()
         .with_config()
         .limit(64 << 20)
@@ -67,7 +137,7 @@ fn next_continuation_token(listing: &str) -> Option<String> {
 }
 
 /// Percent-encodes everything except RFC 3986 unreserved characters.
-fn query_escape(s: &str) -> String {
+pub fn query_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -87,10 +157,8 @@ pub fn list_page(prefix: &str, token: Option<&str>) -> Result<(Vec<String>, Opti
         url.push_str("&continuation-token=");
         url.push_str(&query_escape(t));
     }
-    let listing = agent()
-        .get(&url)
-        .call()
-        .map_err(|e| anyhow!("listing {url}: {e}"))?
+    let listing = get(public_agent(), &url, &[], &[200])
+        .with_context(|| format!("listing {url}"))?
         .body_mut()
         .read_to_string()
         .with_context(|| format!("reading listing {url}"))?;
@@ -109,11 +177,9 @@ const HEADER_BYTES: usize = 28_800;
 /// The first [`HEADER_BYTES`] of `key` (an HTTP range request).
 pub fn header_bytes(key: &str) -> Result<Vec<u8>> {
     let url = format!("{BUCKET}{key}");
-    agent()
-        .get(&url)
-        .header("Range", format!("bytes=0-{}", HEADER_BYTES - 1))
-        .call()
-        .map_err(|e| anyhow!("reading header of {key}: {e}"))?
+    let range = format!("bytes=0-{}", HEADER_BYTES - 1);
+    get(public_agent(), &url, &[("Range", &range)], &[200, 206])
+        .with_context(|| format!("reading header of {key}"))?
         .body_mut()
         .with_config()
         .limit(HEADER_BYTES as u64 * 2)
@@ -155,6 +221,14 @@ pub fn header_value(bytes: &[u8], keyword: &str) -> Option<String> {
 
 /// The 2-minute light-curve keys of one listing page, truncated or not.
 fn page_light_curve_keys(listing: &str) -> Vec<String> {
+    listing_keys(listing)
+        .into_iter()
+        .filter(|key| key.ends_with("-s_lc.fits") && !key.contains("fast-lc"))
+        .collect()
+}
+
+/// Every `<Key>` of a listing page, in order, as written.
+pub fn listing_keys(listing: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut rest = listing;
     while let Some(start) = rest.find("<Key>") {
@@ -162,23 +236,21 @@ fn page_light_curve_keys(listing: &str) -> Vec<String> {
         let Some(end) = after.find("</Key>") else {
             break;
         };
-        let key = &after[..end];
-        if key.ends_with("-s_lc.fits") && !key.contains("fast-lc") {
-            keys.push(key.to_string());
-        }
+        keys.push(after[..end].to_string());
         rest = &after[end + "</Key>".len()..];
     }
     keys
 }
 
+/// Largest light-curve file read by the phase-1 commands.
+const MAX_FILE_BYTES: u64 = 64 << 20;
+
 /// Key of the 2-minute light curve of a star in a sector, if there is one.
 pub fn find_light_curve(tic: u64, sector: u16) -> Result<Option<String>> {
     let prefix = sector_prefix(tic, sector);
     let url = format!("{BUCKET}?list-type=2&prefix={prefix}");
-    let listing = agent()
-        .get(&url)
-        .call()
-        .map_err(|e| anyhow!("listing {url}: {e}"))?
+    let listing = get(public_agent(), &url, &[], &[200])
+        .with_context(|| format!("listing {url}"))?
         .body_mut()
         .read_to_string()
         .with_context(|| format!("reading listing {url}"))?;
@@ -198,13 +270,11 @@ pub fn download(key: &str, dir: &Path) -> Result<PathBuf> {
     }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let url = format!("{BUCKET}{key}");
-    let bytes = agent()
-        .get(&url)
-        .call()
-        .map_err(|e| anyhow!("downloading {key}: {e}"))?
+    let bytes = get(public_agent(), &url, &[], &[200])
+        .with_context(|| format!("downloading {key}"))?
         .body_mut()
         .with_config()
-        .limit(1 << 30)
+        .limit(MAX_FILE_BYTES)
         .read_to_vec()
         .with_context(|| format!("downloading {key}"))?;
     let part = dir.join(format!("{name}.part"));
@@ -230,6 +300,40 @@ mod tests {
         assert_eq!(
             sector_prefix(25155310, 12),
             "tess/public/tid/s0012/0000/0000/2515/5310/"
+        );
+    }
+
+    #[test]
+    fn light_curve_key_rules() {
+        let p = "tess/public/tid/s0001/0000/0002/6113/6679/";
+        let name = "tess2018206045859-s0001-0000000261136679-0120-s_lc.fits";
+        let key = format!("{p}{name}");
+        assert!(valid_light_curve_key(&key, 261136679, 1));
+        let refused = [
+            key.replace("-s0001-", "-s0002-"),
+            key.replace("0000000261136679", "0000000261136670"),
+            key.replace("-s_lc.fits", "-s_dvt.fits"),
+            key.replace("-s_lc.fits", "-a_fast-lc.fits"),
+            format!("{p}../{name}"),
+            format!("{p}%2F{name}"),
+            format!("{key}?x=1"),
+            format!("/{key}"),
+            format!("tess/public/tid/s0002/0000/0002/6113/6679/{name}"),
+            format!("{p}tess201820604585-s0001-0000000261136679-0120-s_lc.fits"),
+            format!("{p}tess2018206045859-s0001-0000000261136679-012a-s_lc.fits"),
+        ];
+        for bad in &refused {
+            assert!(!valid_light_curve_key(bad, 261136679, 1), "{bad}");
+        }
+        assert!(!valid_light_curve_key(&key, 261136679, 2));
+        assert!(!valid_light_curve_key(&key, 1, 1));
+    }
+
+    #[test]
+    fn sha256_is_lowercase_hex() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 
