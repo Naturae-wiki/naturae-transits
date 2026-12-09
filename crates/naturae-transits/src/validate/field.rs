@@ -601,7 +601,7 @@ fn collect(
         if !seen.insert(tic) {
             continue;
         }
-        let screened = screen(tic, toi, || read_tmag(&key, &local_path(dir, tic, &key)));
+        let screened = screen(tic, toi, || read_tmag(&key, &local_path(dir, tic, &key)?));
         let mut st = FieldStar::new(tic, sector, key);
         if st.apply_screen(screened) {
             pending.push(stars.len());

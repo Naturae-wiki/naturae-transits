@@ -59,17 +59,22 @@ pub fn fetch_toi() -> Result<Toi> {
     parse_toi(&mast::get_text(TOI_URL)?)
 }
 
-/// TIC id in a light-curve key such as
+/// TIC id in a valid light-curve key such as
 /// `.../tess2018206045859-s0001-0000000261136679-0120-s_lc.fits`.
 pub fn tic_of_key(key: &str) -> Option<u64> {
-    let name = key.rsplit('/').next()?;
-    name.split('-').nth(2)?.parse().ok()
+    mast::parse_light_curve_key(key).map(|(tic, _)| tic)
 }
 
-/// Where the file of `key` goes: `<dir>/<tic>/<file name>`.
-pub fn local_path(dir: &Path, tic: u64, key: &str) -> PathBuf {
-    let name = key.rsplit('/').next().unwrap_or(key);
-    dir.join(tic.to_string()).join(name)
+/// Where the file of `key` goes: `<dir>/<tic>/<file name>`. Only for a
+/// valid light-curve key of `tic`.
+pub fn local_path(dir: &Path, tic: u64, key: &str) -> Result<PathBuf> {
+    match mast::parse_light_curve_key(key) {
+        Some((t, _)) if t == tic => {
+            let name = key.rsplit('/').next().unwrap_or(key);
+            Ok(dir.join(tic.to_string()).join(name))
+        }
+        _ => bail!("{key:?} is not a light-curve key of TIC {tic}"),
+    }
 }
 
 /// Bucket prefix of the light curves of a sector.
@@ -87,6 +92,7 @@ pub fn sector_listing_url(sector: u16) -> String {
 
 /// The 2-minute light-curve keys of a sector, page by page as needed.
 pub struct Listing {
+    sector: u16,
     prefix: String,
     token: Option<String>,
     keys: VecDeque<String>,
@@ -96,6 +102,7 @@ pub struct Listing {
 impl Listing {
     pub fn new(sector: u16) -> Self {
         Self {
+            sector,
             prefix: sector_listing_prefix(sector),
             token: None,
             keys: VecDeque::new(),
@@ -113,7 +120,13 @@ impl Listing {
                 return Ok(None);
             }
             let (keys, next) = mast::list_page(&self.prefix, self.token.as_deref())?;
-            self.keys.extend(keys);
+            // Only valid light-curve keys of this sector; real listings
+            // hold no other `-s_lc.fits` key.
+            self.keys.extend(
+                keys.into_iter().filter(|k| {
+                    mast::parse_light_curve_key(k).is_some_and(|(_, s)| s == self.sector)
+                }),
+            );
             match next {
                 Some(t) => self.token = Some(t),
                 None => self.done = true,
@@ -211,7 +224,7 @@ pub fn download_and_analyse(
     let files: Vec<Result<PathBuf, String>> = items
         .iter()
         .map(|(tic, key)| {
-            mast::download(key, &dir.join(tic.to_string())).map_err(|e| format!("{e:#}"))
+            mast::download_key(key, *tic, &dir.join(tic.to_string())).map_err(|e| format!("{e:#}"))
         })
         .collect();
     pool.install(|| {
@@ -282,8 +295,17 @@ mod tests {
         assert_eq!(tic_of_key(k), Some(8195886));
         assert_eq!(tic_of_key("garbage"), None);
         assert_eq!(
-            local_path(Path::new("data"), 8195886, k),
+            local_path(Path::new("data"), 8195886, k).unwrap(),
             Path::new("data/8195886/tess2018206045859-s0001-0000000008195886-0120-s_lc.fits")
+        );
+        assert!(local_path(Path::new("data"), 8195887, k).is_err());
+        assert!(local_path(Path::new("data"), 8195886, "x/../../y-s_lc.fits").is_err());
+        assert_eq!(
+            tic_of_key(
+                "tess/public/tid/s0001/0000/0000/0819/5887/\
+                 tess2018206045859-s0001-0000000008195886-0120-s_lc.fits"
+            ),
+            None
         );
     }
 

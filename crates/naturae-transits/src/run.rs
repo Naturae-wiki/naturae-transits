@@ -142,7 +142,7 @@ pub fn fetch(tic: u64, sectors: &[u16], dir: &Path) -> Result<()> {
     let mut failures = 0usize;
     for &sector in sectors {
         let result = crate::mast::find_light_curve(tic, sector).and_then(|key| match key {
-            Some(key) => crate::mast::download(&key, &star_dir).map(Some),
+            Some(key) => crate::mast::download(&key, tic, sector, &star_dir).map(Some),
             None => Ok(None),
         });
         match result {

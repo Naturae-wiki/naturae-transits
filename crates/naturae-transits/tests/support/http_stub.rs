@@ -1,8 +1,9 @@
 //! A tiny HTTP/1.1 responder on `127.0.0.1` for client tests.
 //!
 //! It serves fixed responses keyed by the request's path and query, answers
-//! 404 to anything else, closes every connection after one response and
-//! records each request line it saw (`"GET /path?query"`).
+//! 404 to anything else, serves each connection on its own thread, closes
+//! every connection after one response and records each request line it
+//! saw (`"GET /path?query"`).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -58,9 +59,11 @@ impl Stub {
         let port = listener.local_addr().expect("stub address").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        let routes = Arc::new(routes);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                serve(stream, &routes, &log);
+                let (routes, log) = (Arc::clone(&routes), Arc::clone(&log));
+                std::thread::spawn(move || serve(stream, &routes, &log));
             }
         });
         Self { port, seen }

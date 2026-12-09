@@ -6,14 +6,20 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
-use transit_core::fits;
 
-// The bucket address and the key rules below are local copies of those in
-// the `transit-protocol` crate; replace them with its re-exports once that
-// crate is merged.
+// The bucket address, the bounds and the key rules below are local copies
+// of those in the `transit-protocol` crate; replace them with its
+// re-exports once that crate is merged.
 
 /// The public TESS bucket.
 pub const BUCKET: &str = "https://stpubdata.s3.amazonaws.com/";
+
+/// Largest TIC identifier a task may name.
+pub const MAX_TIC: u64 = 9_999_999_999;
+/// Largest sector number a task may name.
+pub const MAX_SECTOR: u16 = 999;
+/// Most sectors in one task.
+pub const MAX_SECTORS: usize = 120;
 
 /// Bucket prefix holding the files of one star in one sector.
 pub fn sector_prefix(tic: u64, sector: u16) -> String {
@@ -49,6 +55,19 @@ pub fn valid_light_curve_key(key: &str, tic: u64, sector: u16) -> bool {
         return false;
     };
     digits(stamp, 13) && digits(camera, 4)
+}
+
+/// TIC and sector of a valid light-curve key, read from its file name and
+/// then checked with [`valid_light_curve_key`]; `None` for any other key.
+pub fn parse_light_curve_key(key: &str) -> Option<(u64, u16)> {
+    let name = key.rsplit('/').next()?;
+    // tess<13 digits>-s<4 digits>-<16 digits>-<4 digits>-s_lc.fits
+    let sector: u16 = name.get(19..23)?.parse().ok()?;
+    let tic: u64 = name.get(24..40)?.parse().ok()?;
+    if !(1..=MAX_TIC).contains(&tic) || !(1..=MAX_SECTOR).contains(&sector) {
+        return None;
+    }
+    valid_light_curve_key(key, tic, sector).then_some((tic, sector))
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -176,15 +195,25 @@ const HEADER_BYTES: usize = 28_800;
 
 /// The first [`HEADER_BYTES`] of `key` (an HTTP range request).
 pub fn header_bytes(key: &str) -> Result<Vec<u8>> {
-    let url = format!("{BUCKET}{key}");
+    header_bytes_from(public_agent(), BUCKET, key)
+}
+
+/// The first [`HEADER_BYTES`] of `base` + `key`. A server that ignores the
+/// range and answers 200 with the whole file is read only that far.
+fn header_bytes_from(agent: &ureq::Agent, base: &str, key: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let url = format!("{base}{key}");
     let range = format!("bytes=0-{}", HEADER_BYTES - 1);
-    get(public_agent(), &url, &[("Range", &range)], &[200, 206])
-        .with_context(|| format!("reading header of {key}"))?
+    let mut response = get(agent, &url, &[("Range", &range)], &[200, 206])
+        .with_context(|| format!("reading header of {key}"))?;
+    let mut out = Vec::with_capacity(HEADER_BYTES);
+    response
         .body_mut()
-        .with_config()
-        .limit(HEADER_BYTES as u64 * 2)
-        .read_to_vec()
-        .with_context(|| format!("reading header of {key}"))
+        .as_reader()
+        .take(HEADER_BYTES as u64)
+        .read_to_end(&mut out)
+        .with_context(|| format!("reading header of {key}"))?;
+    Ok(out)
 }
 
 /// The first [`HEADER_BYTES`] of a local file (fewer if it is shorter).
@@ -243,48 +272,36 @@ pub fn listing_keys(listing: &str) -> Vec<String> {
 }
 
 /// Largest light-curve file read by the phase-1 commands.
-const MAX_FILE_BYTES: u64 = 64 << 20;
+pub const MAX_FILE_BYTES: u64 = 64 << 20;
 
 /// Key of the 2-minute light curve of a star in a sector, if there is one.
 pub fn find_light_curve(tic: u64, sector: u16) -> Result<Option<String>> {
     let prefix = sector_prefix(tic, sector);
-    let url = format!("{BUCKET}?list-type=2&prefix={prefix}");
+    let url = format!("{BUCKET}?list-type=2&prefix={}", query_escape(&prefix));
     let listing = get(public_agent(), &url, &[], &[200])
         .with_context(|| format!("listing {url}"))?
         .body_mut()
         .read_to_string()
         .with_context(|| format!("reading listing {url}"))?;
     let mut keys = light_curve_keys(&listing).with_context(|| format!("listing {url}"))?;
+    keys.retain(|key| valid_light_curve_key(key, tic, sector));
     keys.sort();
     Ok(keys.into_iter().next())
 }
 
-/// Downloads `key` into `dir`, unless a readable copy is already there.
-pub fn download(key: &str, dir: &Path) -> Result<PathBuf> {
-    let name = key.rsplit('/').next().unwrap_or(key);
-    let path = dir.join(name);
-    if let Ok(bytes) = std::fs::read(&path)
-        && fits::read_sector(&bytes).is_ok()
-    {
-        return Ok(path);
+/// Downloads `key`, the light curve of `tic` in `sector`, into `dir`,
+/// unless a valid copy of that star and sector is already there.
+pub fn download(key: &str, tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
+    crate::fetch::download_one(&crate::fetch::Bucket::public(), key, tic, sector, dir)
+}
+
+/// [`download`] for a caller that has only the key: the TIC and sector are
+/// read from the validated key, and the TIC must equal `tic`.
+pub fn download_key(key: &str, tic: u64, dir: &Path) -> Result<PathBuf> {
+    match parse_light_curve_key(key) {
+        Some((t, sector)) if t == tic => download(key, tic, sector, dir),
+        _ => bail!("{key:?} is not a light-curve key of TIC {tic}"),
     }
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let url = format!("{BUCKET}{key}");
-    let bytes = get(public_agent(), &url, &[], &[200])
-        .with_context(|| format!("downloading {key}"))?
-        .body_mut()
-        .with_config()
-        .limit(MAX_FILE_BYTES)
-        .read_to_vec()
-        .with_context(|| format!("downloading {key}"))?;
-    let part = dir.join(format!("{name}.part"));
-    std::fs::write(&part, &bytes).with_context(|| format!("writing {}", part.display()))?;
-    if let Err(e) = fits::read_sector(&bytes) {
-        let _ = std::fs::remove_file(&part);
-        bail!("{key}: downloaded file is not a valid light curve: {e}");
-    }
-    std::fs::rename(&part, &path).with_context(|| format!("renaming to {}", path.display()))?;
-    Ok(path)
 }
 
 #[cfg(test)]
@@ -327,6 +344,60 @@ mod tests {
         }
         assert!(!valid_light_curve_key(&key, 261136679, 2));
         assert!(!valid_light_curve_key(&key, 1, 1));
+    }
+
+    #[test]
+    fn light_curve_keys_are_parsed() {
+        let key = "tess/public/tid/s0001/0000/0002/6113/6679/\
+                   tess2018206045859-s0001-0000000261136679-0120-s_lc.fits";
+        assert_eq!(parse_light_curve_key(key), Some((261136679, 1)));
+        // The name must agree with the prefix it sits under.
+        let moved = "tess/public/tid/s0002/0000/0002/6113/6679/\
+                     tess2018206045859-s0001-0000000261136679-0120-s_lc.fits";
+        assert_eq!(parse_light_curve_key(moved), None);
+        let zero = "tess/public/tid/s0001/0000/0000/0000/0000/\
+                    tess2018206045859-s0001-0000000000000000-0120-s_lc.fits";
+        assert_eq!(parse_light_curve_key(zero), None);
+        for bad in ["", "x", "tess-s_lc.fits", "../../etc/passwd"] {
+            assert_eq!(parse_light_curve_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn header_read_takes_206_or_a_whole_200() {
+        use crate::http_stub::{Reply, Stub};
+        let file = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../transit-core/tests/fixtures/pimen_s0001_lc.fits"
+        ))
+        .unwrap();
+        let stub = Stub::start(std::collections::HashMap::from([
+            (
+                "/ranged".to_string(),
+                Reply::new(206, file[..HEADER_BYTES].to_vec()),
+            ),
+            // A server that ignores Range sends the whole file.
+            ("/whole".to_string(), Reply::ok(file.clone())),
+            (
+                "/moved".to_string(),
+                Reply::redirect("http://127.0.0.1:1/x"),
+            ),
+            ("/gone".to_string(), Reply::new(404, Vec::new())),
+        ]));
+        let agent = local_agent();
+        let base = stub.base();
+        let ranged = header_bytes_from(&agent, &base, "ranged").unwrap();
+        let whole = header_bytes_from(&agent, &base, "whole").unwrap();
+        assert_eq!(ranged, &file[..HEADER_BYTES]);
+        assert_eq!(whole, &file[..HEADER_BYTES]);
+        assert_eq!(header_value(&whole, "TICID").as_deref(), Some("261136679"));
+        for (path, status) in [("moved", "302"), ("gone", "404")] {
+            let err = format!("{:#}", header_bytes_from(&agent, &base, path).unwrap_err());
+            assert!(
+                err.contains(&format!("unexpected HTTP status {status}")),
+                "{err}"
+            );
+        }
     }
 
     #[test]

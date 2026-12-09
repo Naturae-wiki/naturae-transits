@@ -1,6 +1,9 @@
 //! Command-line front end for the transit-core engine.
 
 mod fetch;
+#[cfg(test)]
+#[path = "../tests/support/http_stub.rs"]
+mod http_stub;
 mod mast;
 mod run;
 mod validate;
