@@ -347,8 +347,10 @@ fn is_our_part(file_name: &str, tic: u64) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let sector = name.get(19..23).and_then(|s| s.parse::<u16>().ok());
-    hex && sector
-        .is_some_and(|s| valid_light_curve_key(&format!("{}{name}", sector_prefix(tic, s)), tic, s))
+    hex && sector.is_some_and(|s| {
+        sector_prefix(tic, s)
+            .is_some_and(|prefix| valid_light_curve_key(&format!("{prefix}{name}"), tic, s))
+    })
 }
 
 /// Whether a directory entry of ours should be removed as stale: a regular
@@ -438,11 +440,9 @@ impl Bucket {
     /// The light-curve key of `tic` in `sector`, if the bucket has one.
     /// The task must already have passed [`check_task`].
     pub fn find(&self, tic: u64, sector: u16) -> Result<Option<String>> {
-        let url = format!(
-            "{}?list-type=2&prefix={}",
-            self.base,
-            query_escape(&sector_prefix(tic, sector))
-        );
+        let prefix = sector_prefix(tic, sector)
+            .ok_or_else(|| anyhow!("TIC {tic} does not fit the bucket layout"))?;
+        let url = format!("{}?list-type=2&prefix={}", self.base, query_escape(&prefix));
         let listing = mast::read_listing(&self.agent, &url)
             .with_context(|| format!("listing TIC {tic} sector {sector}"))?;
         if listing.contains("<IsTruncated>true</IsTruncated>") {
@@ -653,6 +653,11 @@ pub fn download_one(
 
 #[cfg(test)]
 mod tests {
+    /// The bucket prefix of a TIC the tests know fits the layout.
+    fn prefix(tic: u64, sector: u16) -> String {
+        sector_prefix(tic, sector).unwrap()
+    }
+
     use std::collections::HashMap;
     use std::time::SystemTime;
 
@@ -676,7 +681,7 @@ mod tests {
     fn listing_path(tic: u64, sector: u16) -> String {
         format!(
             "/?list-type=2&prefix={}",
-            query_escape(&sector_prefix(tic, sector))
+            query_escape(&prefix(tic, sector))
         )
     }
 
@@ -693,13 +698,13 @@ mod tests {
     }
 
     fn pimen_key() -> String {
-        format!("{}{NAME}", sector_prefix(TIC, 1))
+        format!("{}{NAME}", prefix(TIC, 1))
     }
 
     fn other_star_key() -> String {
         format!(
             "{}tess2018206045859-s0001-0000000000000001-0120-s_lc.fits",
-            sector_prefix(1, 1)
+            prefix(1, 1)
         )
     }
 
@@ -854,15 +859,15 @@ mod tests {
             &[
                 "../../etc/passwd".to_string(),
                 other_star_key(),
-                format!("{}{NAME}", sector_prefix(1, 1)),
-                format!("{}../{NAME}", sector_prefix(TIC, 1)),
+                format!("{}{NAME}", prefix(1, 1)),
+                format!("{}../{NAME}", prefix(TIC, 1)),
             ],
         );
     }
 
     #[test]
     fn keys_with_odd_characters_are_ignored() {
-        let p = sector_prefix(TIC, 1);
+        let p = prefix(TIC, 1);
         assert_keys_ignored(
             "odd",
             &[
@@ -914,7 +919,7 @@ mod tests {
     fn task_size_is_capped() {
         // Each file is under the per-file cap; together they exceed the task cap.
         let key_1 = pimen_key();
-        let key_2 = format!("{}{NAME_2}", sector_prefix(TIC, 2));
+        let key_2 = format!("{}{NAME_2}", prefix(TIC, 2));
         let stub = Stub::start(HashMap::from([
             (
                 listing_path(TIC, 1),
@@ -1653,7 +1658,7 @@ mod tests {
         for (key, tic, sector) in [
             (pimen_key(), TIC, 2),
             (pimen_key(), 1, 1),
-            (format!("{}../{NAME}", sector_prefix(TIC, 1)), TIC, 1),
+            (format!("{}../{NAME}", prefix(TIC, 1)), TIC, 1),
             ("../../etc/passwd".to_string(), TIC, 1),
         ] {
             let err = err_text(download_one(&bucket, &key, tic, sector, &dir.0));

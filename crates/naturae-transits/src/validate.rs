@@ -488,7 +488,8 @@ struct RunOutput<S, E> {
 fn ensure_file(tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
     crate::mast::check_task(tic, &[sector])?;
     let star_dir = dir.join(tic.to_string());
-    let prefix = crate::mast::sector_prefix(tic, sector);
+    let prefix = crate::mast::sector_prefix(tic, sector)
+        .ok_or_else(|| anyhow!("TIC {tic} does not fit the bucket layout"))?;
     if let Ok(entries) = std::fs::read_dir(&star_dir) {
         let mut found: Vec<PathBuf> = entries
             .filter_map(Result::ok)

@@ -5,21 +5,14 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use sha2::{Digest, Sha256};
 
-// The bucket address, the bounds and the key rules below are local copies
-// of those in the `transit-protocol` crate; replace them with its
-// re-exports once that crate is merged.
+// The bucket address, the bounds, the bucket layout, the key rules and the
+// digest come from the `transit-protocol` crate. The byte ceilings below
+// are this client's own policy: the protocol names no value for them.
+pub use transit_protocol::{
+    BUCKET, MAX_SECTOR, MAX_SECTORS, MAX_TIC, sector_prefix, sha256_hex, valid_light_curve_key,
+};
 
-/// The public TESS bucket.
-pub const BUCKET: &str = "https://stpubdata.s3.amazonaws.com/";
-
-/// Largest TIC identifier a task may name.
-pub const MAX_TIC: u64 = 9_999_999_999;
-/// Largest sector number a task may name.
-pub const MAX_SECTOR: u16 = 999;
-/// Most sectors in one task.
-pub const MAX_SECTORS: usize = 120;
 /// Highest per-file byte cap a client may be configured with (four times
 /// the default of 64 MiB; the plan names no value).
 pub const FILE_BYTES_CEILING: u64 = 256 << 20;
@@ -27,8 +20,9 @@ pub const FILE_BYTES_CEILING: u64 = 256 << 20;
 /// the default of 1 GiB; the plan names no value).
 pub const TASK_BYTES_CEILING: u64 = 4 << 30;
 
-/// Refuses a task outside the bounds above: TIC, sector numbers, count,
-/// duplicates.
+/// Refuses a task outside the bounds of the protocol: TIC, sector numbers,
+/// count, duplicates. Unlike `Task::validate` it accepts any order and an
+/// empty list, because it also checks what a user typed on a command line.
 pub fn check_task(tic: u64, sectors: &[u16]) -> Result<()> {
     if !(1..=MAX_TIC).contains(&tic) {
         bail!("TIC {tic} is outside 1..={MAX_TIC}");
@@ -48,54 +42,6 @@ pub fn check_task(tic: u64, sectors: &[u16]) -> Result<()> {
     Ok(())
 }
 
-/// Bucket prefix holding the files of one star in one sector.
-///
-/// # Panics
-///
-/// If `tic` has more than 16 digits, which the bucket layout cannot hold;
-/// callers check tasks with [`check_task`] first.
-pub fn sector_prefix(tic: u64, sector: u16) -> String {
-    assert!(
-        tic <= 9_999_999_999_999_999,
-        "TIC {tic} does not fit the bucket layout"
-    );
-    let t = format!("{tic:016}");
-    format!(
-        "tess/public/tid/s{sector:04}/{}/{}/{}/{}/",
-        &t[0..4],
-        &t[4..8],
-        &t[8..12],
-        &t[12..16]
-    )
-}
-
-/// Whether `key` is the 2-minute light curve of `tic` in `sector`: the
-/// star-sector prefix followed by exactly
-/// `tess<13 digits>-s<sector:04>-<tic:016>-<4 digits>-s_lc.fits`.
-/// No other character is allowed anywhere, so no `/`, `..`, `%` or `?`.
-pub fn valid_light_curve_key(key: &str, tic: u64, sector: u16) -> bool {
-    if !(1..=MAX_TIC).contains(&tic) || !(1..=MAX_SECTOR).contains(&sector) {
-        return false;
-    }
-    let Some(name) = key.strip_prefix(&sector_prefix(tic, sector)) else {
-        return false;
-    };
-    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
-    let Some(rest) = name.strip_prefix("tess") else {
-        return false;
-    };
-    let Some((stamp, rest)) = rest.split_at_checked(13) else {
-        return false;
-    };
-    let Some(rest) = rest.strip_prefix(&format!("-s{sector:04}-{tic:016}-")) else {
-        return false;
-    };
-    let Some(camera) = rest.strip_suffix("-s_lc.fits") else {
-        return false;
-    };
-    digits(stamp, 13) && digits(camera, 4)
-}
-
 /// TIC and sector of a valid light-curve key, read from its file name and
 /// then checked with [`valid_light_curve_key`]; `None` for any other key.
 pub fn parse_light_curve_key(key: &str) -> Option<(u64, u16)> {
@@ -107,14 +53,6 @@ pub fn parse_light_curve_key(key: &str) -> Option<(u64, u16)> {
         return None;
     }
     valid_light_curve_key(key, tic, sector).then_some((tic, sector))
-}
-
-/// Lowercase hex SHA-256 of `bytes`.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Longest wait for any single network read, and for response headers.
@@ -371,12 +309,12 @@ mod tests {
     #[test]
     fn prefix_layout() {
         assert_eq!(
-            sector_prefix(261136679, 1),
-            "tess/public/tid/s0001/0000/0002/6113/6679/"
+            sector_prefix(261136679, 1).as_deref(),
+            Some("tess/public/tid/s0001/0000/0002/6113/6679/")
         );
         assert_eq!(
-            sector_prefix(25155310, 12),
-            "tess/public/tid/s0012/0000/0000/2515/5310/"
+            sector_prefix(25155310, 12).as_deref(),
+            Some("tess/public/tid/s0012/0000/0000/2515/5310/")
         );
     }
 
@@ -497,9 +435,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "does not fit the bucket layout")]
     fn sector_prefix_refuses_long_tics() {
-        sector_prefix(10_000_000_000_000_000, 1);
+        assert_eq!(sector_prefix(10_000_000_000_000_000, 1), None);
     }
 
     #[test]

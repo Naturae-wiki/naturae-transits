@@ -1,0 +1,5 @@
+{
+  "error": "upgrade_required",
+  "min_protocol": 2,
+  "max_protocol": 3
+}

@@ -10,11 +10,11 @@ clap = { version = "4.6.10", features = ["derive"] }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.11.3"
 transit-core = { version = "0.1.0", path = "../transit-core" }
+transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 ureq = "3.6.0"
 
-# Already in the dependency tree (through sha2); used for O_NOFOLLOW and
+# Already in the dependency tree (through other crates); used for O_NOFOLLOW and
 # O_NONBLOCK when opening local files.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

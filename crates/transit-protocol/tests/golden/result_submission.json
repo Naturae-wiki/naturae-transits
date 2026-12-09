@@ -1,0 +1,19 @@
+{
+  "client": {
+    "client": "naturae-transits 0.2.0",
+    "engine": "transit-core 0.4.0",
+    "platform": "macos-aarch64"
+  },
+  "report": "{\"algorithm\":\"transit-core 0.4.0\",\"params\":{\"min_points\":500,\"clip_sigma\":5.0},\"tic\":261136679,\"sectors\":[{\"sector\":1,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"status\":\"Analysed\",\"n_points\":10}],\"periodic\":[{\"sector\":1,\"period_days\":1.5}],\"dips\":[]}",
+  "report_sha256": "3611308ef11a096d70f34df85b992444743b7b6036f4ec3a0ddced089e3c179e",
+  "missing_sectors": [],
+  "files": [
+    {
+      "sector": 1,
+      "key": "tess/public/tid/s0001/0000/0002/6113/6679/tess2018206045859-s0001-0000000261136679-0120-s_lc.fits",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bytes": 2039040
+    }
+  ],
+  "wall_seconds": 3.1
+}

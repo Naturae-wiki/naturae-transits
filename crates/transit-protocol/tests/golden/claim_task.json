@@ -1,0 +1,16 @@
+{
+  "task": {
+    "id": "5a1e0000-0000-4000-8000-000000000001",
+    "role": "copy",
+    "campaign": "known-planets-test-1",
+    "tic": 261136679,
+    "sectors": [
+      1
+    ],
+    "engine": "transit-core 0.4.0",
+    "params": "{\"min_points\":500,\"clip_sigma\":5.0}",
+    "deadline": "2026-12-12T10:00:00Z",
+    "experimental": true
+  },
+  "retry_after": null
+}
