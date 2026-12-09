@@ -632,9 +632,12 @@ mod tests {
         let na = search_noise_aware(&lc, &p).unwrap();
         let white = search(&lc, &p).unwrap();
         println!("white {white:?}\nnoise-aware {na:?}");
-        assert!(white.snr > 7.1);
+        assert!(white.snr > p.periodic_snr_min);
         assert!(na.noise_factor > 2.0);
         assert!(na.snr < white.snr);
+        // Corrected, the peak no longer reaches the periodic threshold
+        // (`analyze_sector` applies it to this snr).
+        assert!(na.snr < p.periodic_snr_min, "{na:?}");
         for (&m, k) in p.duration_bins.iter().zip(search_by_duration(&lc, &p)) {
             let k = k.unwrap();
             let f = crate::noise::noise_factor(&lc, m as f64 * p.bin_minutes / 1440.0, &p);

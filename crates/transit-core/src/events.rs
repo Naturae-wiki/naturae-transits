@@ -4,7 +4,8 @@
 //!   `(t - t0 + d/2).rem_euclid(P) < d`; its epoch is
 //!   `floor((t - t0 + d/2) / P)`.
 //! - Every epoch with at least one point in the box is an event: `n`
-//!   points, `cover = n / (d / cadence)`, sums `w` and `h = sum w*y` in
+//!   points, `cover = n / (d / cadence)` (NaN when `cadence_minutes` is
+//!   not finite and positive, so the event never counts), sums `w` and `h = sum w*y` in
 //!   point order (weights and median level of [`crate::bls`]), `depth` and
 //!   `depth_err` from [`crate::bls::box_fit`], `snr = depth / depth_err`.
 //! - Two-event rule: of the events with `cover >= event_cover_min`, sorted
@@ -68,7 +69,14 @@ pub fn events(lc: &LightCurve, period: f64, t0: f64, duration: f64, p: &Params) 
             Err(i) => acc.insert(i, (epoch, 1, w, wy)),
         }
     }
-    let expected = duration / (p.cadence_minutes / 1440.0);
+    // A cadence that is not finite and positive gives NaN covers, which no
+    // `event_cover_min` accepts.
+    let cadence = p.cadence_minutes;
+    let expected = if cadence > 0.0 && cadence.is_finite() {
+        duration / (cadence / 1440.0)
+    } else {
+        f64::NAN
+    };
     acc.into_iter()
         .map(|(epoch, n, w, h)| {
             let (depth, depth_err) = box_fit(w, h).unwrap_or((0.0, f64::INFINITY));
@@ -248,15 +256,20 @@ mod tests {
         ] {
             assert!(events(&lc, per, t0, dur, &p).is_empty());
         }
-        // A cadence that is not positive gives covers that never pass.
-        for c in [0.0, -2.0, f64::NAN] {
-            let q = Params {
-                cadence_minutes: c,
-                ..Params::default()
-            };
-            let ev = events(&lc, 3.0, 1.0, 0.1, &q);
-            assert!(!ev.is_empty());
-            assert!(!two_event_ok(&ev, &q));
+        // A cadence that is not finite and positive gives covers that never
+        // pass, whatever the minimum cover.
+        for c in [0.0, -2.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for cover_min in [0.5, 0.0, -1.0, f64::NEG_INFINITY] {
+                let q = Params {
+                    cadence_minutes: c,
+                    event_cover_min: cover_min,
+                    ..Params::default()
+                };
+                let ev = events(&lc, 3.0, 1.0, 0.1, &q);
+                assert!(!ev.is_empty());
+                assert!(ev.iter().all(|e| e.cover.is_nan()), "{c} {ev:?}");
+                assert!(!two_event_ok(&ev, &q), "cadence {c}, cover_min {cover_min}");
+            }
         }
     }
 }

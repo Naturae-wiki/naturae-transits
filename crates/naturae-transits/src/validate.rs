@@ -242,7 +242,8 @@ pub struct WeakPeak {
     pub period_days: f64,
     pub duration_days: f64,
     pub depth: f64,
-    pub snr: f64,
+    /// White snr of the box (not divided by the noise factor).
+    pub snr_white: f64,
 }
 
 /// What the engine made of one star's listed sector.
@@ -494,7 +495,7 @@ fn weak_peak(bytes: &[u8]) -> Option<WeakPeak> {
         period_days: peak.period,
         duration_days: peak.duration,
         depth: peak.depth,
-        snr: peak.snr,
+        snr_white: peak.snr,
     })
 }
 

@@ -197,7 +197,12 @@ mod tests {
 
     #[test]
     fn snr_is_corrected_by_the_noise_factor() {
+        // A mild wiggle makes the noise correlated, so F is above 1 and the
+        // division below is not trivially exact.
         let mut lc = curve(8);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f += 0.5 * SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+        }
         inject_box(&mut lc, 1000.0, 10.0, DURATION, DEPTH);
         let p = Params::default();
         let dips = find(&lc);
@@ -205,8 +210,9 @@ mod tests {
         let d = &dips[0];
         let f = crate::noise::noise_factor(&lc, d.duration_days, &p);
         assert_eq!(d.noise_factor.to_bits(), f.to_bits());
-        assert!(d.noise_factor >= 1.0);
+        assert!(d.noise_factor > 1.2, "{d:?}");
         assert_eq!(d.snr.to_bits(), (d.snr_white / d.noise_factor).to_bits());
+        assert!(d.snr < d.snr_white);
         assert_eq!(d.depth / d.depth_err, d.snr_white);
     }
 

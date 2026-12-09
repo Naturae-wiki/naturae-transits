@@ -345,6 +345,10 @@ mod tests {
                 ..Params::default()
             },
             Params {
+                cadence_minutes: f64::INFINITY,
+                ..Params::default()
+            },
+            Params {
                 event_cover_min: f64::NAN,
                 ..Params::default()
             },
@@ -374,6 +378,66 @@ mod tests {
             let a = analyze_sector(&raw, &p);
             assert!(a.signal.is_some(), "noise_min_points {n}");
         }
+    }
+
+    /// White noise plus a sinusoid of 0.37 d: noise correlated on the box
+    /// time scales.
+    fn wiggly(seed: u64, period: f64) -> LightCurve {
+        let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, seed);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f += 5e-4 * (std::f64::consts::TAU * t / period).sin();
+        }
+        lc
+    }
+
+    #[test]
+    fn threshold_applies_to_the_corrected_snr() {
+        let p = Params::default();
+        let raw = sector(wiggly(21, 0.37));
+        let clean = prepare::clean_sector(&raw, &p).unwrap();
+        let white = bls::search(&clean, &p).unwrap();
+        let na = bls::search_noise_aware(&clean, &p).unwrap();
+        println!("white {white:?}\nnoise-aware {na:?}");
+        // The white peak, and the white snr of the chosen peak, pass 7.1;
+        // the corrected snr does not.
+        assert!(white.snr >= p.periodic_snr_min, "{white:?}");
+        assert!(na.peak.snr >= p.periodic_snr_min, "{na:?}");
+        assert!(na.snr < p.periodic_snr_min, "{na:?}");
+        // The two-event rule would accept the box: only the threshold rejects it.
+        let k = na.peak;
+        let ev = events::events(&clean, k.period, k.t0, k.duration, &p);
+        assert!(events::two_event_ok(&ev, &p), "{ev:?}");
+        assert_eq!(analyze_sector(&raw, &p).signal, None);
+        // With the threshold at the corrected snr the same box is reported.
+        let at = Params {
+            periodic_snr_min: na.snr,
+            ..Params::default()
+        };
+        let s = analyze_sector(&raw, &at)
+            .signal
+            .expect("signal at the corrected snr");
+        assert_eq!(s.snr.to_bits(), na.snr.to_bits());
+        assert_eq!(s.period_days.to_bits(), k.period.to_bits());
+    }
+
+    #[test]
+    fn noise_aware_choice_can_change_the_duration() {
+        // Correlated noise on 0.15 d inflates the short boxes most: the white
+        // peak is a short box at a period of the wiggle, the noise-aware
+        // choice a longer box at the injected period.
+        let p = Params::default();
+        let mut lc = wiggly(31, 0.15);
+        inject_box(&mut lc, 2.3, 1326.1, 1.0 / 24.0, 6e-4);
+        let clean = prepare::clean_sector(&sector(lc), &p).unwrap();
+        let white = bls::search(&clean, &p).unwrap();
+        let na = bls::search_noise_aware(&clean, &p).unwrap();
+        println!("white {white:?}\nnoise-aware {na:?}");
+        let bw = p.bin_minutes / 1440.0;
+        let bins = |k: &bls::BlsPeak| (k.duration / (k.period / (k.period / bw).floor())).round();
+        assert_ne!(bins(&white), bins(&na.peak), "{white:?} {na:?}");
+        assert!(na.peak.snr < white.snr);
+        assert!((na.peak.period - 2.3).abs() / 2.3 < 0.01, "{na:?}");
+        assert!(na.snr >= p.periodic_snr_min, "{na:?}");
     }
 
     #[test]
