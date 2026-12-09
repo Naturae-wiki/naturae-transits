@@ -442,7 +442,7 @@ mod tests {
     fn wiggly(seed: u64, period: f64) -> LightCurve {
         let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, seed);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += 5e-4 * (std::f64::consts::TAU * t / period).sin();
+            *f += 5e-4 * crate::synth::wave(t / period);
         }
         lc
     }
@@ -767,7 +767,7 @@ mod tests {
         let p = Params::default();
         let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 61);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += 0.02 * (std::f64::consts::TAU * t / 0.9).sin();
+            *f += 0.02 * crate::synth::wave(t / 0.9);
         }
         let raw = sector(lc);
         let a = analyze_sector(&raw, &p);

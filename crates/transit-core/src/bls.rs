@@ -735,7 +735,7 @@ mod tests {
         // corrected one is not, and the choice is the best corrected snr.
         let mut lc = curve(21);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += 5e-4 * (std::f64::consts::TAU * t / 0.37).sin();
+            *f += 5e-4 * crate::synth::wave(t / 0.37);
         }
         let p = Params::default();
         let na = search_noise_aware(&lc, &p).unwrap();

@@ -73,11 +73,11 @@ mod tests {
         flat_curve(1325.0, 27.0, 2.0, SIGMA, seed)
     }
 
-    /// `1 + a * sin(2 pi t / period)` on white noise.
+    /// `1 + a * sin(2 pi t / period)` on white noise ([`crate::synth::wave`]).
     fn sinusoid(seed: u64, period: f64, a: f64) -> LightCurve {
         let mut lc = quiet(seed);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += a * (std::f64::consts::TAU * t / period).sin();
+            *f += a * crate::synth::wave(t / period);
         }
         lc
     }

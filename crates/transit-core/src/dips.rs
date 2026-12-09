@@ -206,7 +206,7 @@ mod tests {
         // division below is not trivially exact.
         let mut lc = curve(8);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += 0.5 * SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+            *f += 0.5 * SIGMA * crate::synth::wave(t / 0.7);
         }
         inject_box(&mut lc, 1000.0, 10.0, DURATION, DEPTH);
         let p = Params::default();
@@ -225,7 +225,7 @@ mod tests {
     fn slow_wiggle_gives_no_dips() {
         let mut lc = curve(9);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+            *f += SIGMA * crate::synth::wave(t / 0.7);
         }
         // White, the troughs would pass the cut.
         let d = weighted(&lc).unwrap();

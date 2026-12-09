@@ -267,7 +267,7 @@ mod tests {
         let p = Params::default();
         let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, 5);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+            *f += SIGMA * crate::synth::wave(t / 0.7);
         }
         for h in [1.0, 2.0, 4.0] {
             let f = noise_factor(&lc, h / 24.0, &p);
@@ -411,7 +411,7 @@ mod tests {
         let p = Params::default();
         let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, 7);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+            *f += SIGMA * crate::synth::wave(t / 0.7);
         }
         let whole = noise_factor(&lc, 2.0 / 24.0, &p);
         // d = 0.25 of a 0.5 d period: every window is masked.
