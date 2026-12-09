@@ -696,6 +696,71 @@ mod tests {
         }
     }
 
+    /// MaskedBoth doing its job on a synthetic eclipsing binary: a 2 %
+    /// primary and a 0.012 % secondary at phase 0.5, period 2.3 d, on white
+    /// noise. The deep primary inflates the whole-curve F; leaving out the
+    /// windows around both eclipses brings the vetting factor down, so
+    /// `secondary_snr` (white snr / vetting factor) goes up by the ratio of
+    /// the two factors. Seed 42 puts the secondary near the flag threshold
+    /// (5): about 4.3 with `Whole`, about 5.5 with `MaskedBoth`, so only
+    /// `MaskedBoth` raises `SecondaryEclipse`. That flip is pinned to this
+    /// seed (seeds 41, 44 and 45 stay below 5 with both, seed 43 crosses
+    /// as well); the drop of the factor holds for every seed tried (ratio
+    /// 1.2 to 1.3). Built with box injections only (no sin/cos/exp).
+    #[test]
+    fn masked_both_lowers_the_vetting_factor_of_an_eclipsing_binary() {
+        let (period, t0, d) = (2.3, 1326.1, 0.15);
+        let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 42);
+        inject_box(&mut lc, period, t0, d, 0.02);
+        inject_box(&mut lc, period, t0 + period / 2.0, d, 0.00012);
+        let raw = sector(lc);
+        let run = |v: VettingNoise| {
+            let p = Params {
+                vetting_noise: v,
+                ..Params::default()
+            };
+            analyze_sector(&raw, &p)
+                .signal
+                .expect("the primary is found")
+        };
+        let whole = run(VettingNoise::Whole);
+        let both = run(VettingNoise::MaskedBoth);
+        println!(
+            "Whole: vF {} sec_snr {} flags {:?}; MaskedBoth: vF {} sec_snr {} flags {:?}",
+            whole.vetting_noise_factor,
+            whole.secondary_snr,
+            whole.flags,
+            both.vetting_noise_factor,
+            both.secondary_snr,
+            both.flags
+        );
+        // Same detection either way.
+        assert_eq!(whole.period_days.to_bits(), both.period_days.to_bits());
+        assert!((whole.period_days - period).abs() < 0.01);
+        assert_eq!(whole.noise_factor.to_bits(), both.noise_factor.to_bits());
+        assert_eq!(
+            whole.vetting_noise_factor.to_bits(),
+            whole.noise_factor.to_bits()
+        );
+        // The factor drops by a fifth or more.
+        assert!(
+            both.vetting_noise_factor * 1.15 < whole.vetting_noise_factor,
+            "{} vs {}",
+            both.vetting_noise_factor,
+            whole.vetting_noise_factor
+        );
+        // secondary_snr scales by the inverse ratio of the factors.
+        let scaled = whole.secondary_snr * whole.vetting_noise_factor / both.vetting_noise_factor;
+        assert!((both.secondary_snr - scaled).abs() < 1e-9 * scaled);
+        // The flag appears only with MaskedBoth (seed-pinned, see above).
+        let max = Params::default().secondary_snr_max;
+        assert_eq!(max, 5.0);
+        assert!(whole.secondary_snr < max, "{}", whole.secondary_snr);
+        assert!(both.secondary_snr > max, "{}", both.secondary_snr);
+        assert!(!whole.flags.contains(&crate::Flag::SecondaryEclipse));
+        assert!(both.flags.contains(&crate::Flag::SecondaryEclipse));
+    }
+
     /// A 3.7 d box of 0.3 % on white noise, epochs away from the ends.
     fn edge_free_box_star() -> SectorData {
         let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 31);
