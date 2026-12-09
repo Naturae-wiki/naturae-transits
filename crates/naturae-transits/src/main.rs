@@ -42,6 +42,48 @@ enum ValidateKind {
     Planets(ValidateRun),
     /// Known eclipsing binaries: `tic,sector,period_days`.
     Binaries(ValidateRun),
+    /// Build the list of quiet stars (`tic,sector,tmag`) for `inject`.
+    Quiet(QuietArgs),
+    /// Inject transits into quiet stars and measure their recovery.
+    Inject(InjectArgs),
+}
+
+#[derive(Args)]
+struct QuietArgs {
+    /// Light-curve directory, `<DIR>/<tic>/`; missing files are downloaded.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The list to write (CSV with `#` comment header).
+    #[arg(long)]
+    out: PathBuf,
+    /// JSON file with every examined candidate.
+    #[arg(long)]
+    candidates: PathBuf,
+    /// Candidates analysed in parallel; default is half the cores.
+    #[arg(long)]
+    jobs: Option<usize>,
+}
+
+#[derive(Args)]
+struct InjectArgs {
+    /// Quiet-star list: `tic,sector,tmag`.
+    #[arg(long)]
+    targets: PathBuf,
+    /// Light-curve directory, `<DIR>/<tic>/`; missing files are downloaded.
+    #[arg(long)]
+    dir: PathBuf,
+    /// Seed of the injection phases and dip times.
+    #[arg(long)]
+    seed: u64,
+    /// JSON result file.
+    #[arg(long)]
+    out: PathBuf,
+    /// Result file of `validate quiet`, copied into the output.
+    #[arg(long)]
+    selection: Option<PathBuf>,
+    /// Trials run in parallel; default is half the cores.
+    #[arg(long)]
+    jobs: Option<usize>,
 }
 
 #[derive(Args)]
@@ -119,6 +161,15 @@ fn main() -> anyhow::Result<()> {
         Command::Validate(v) => match v.kind {
             ValidateKind::Planets(r) => validate::planets(&r.targets, &r.dir, &r.out, r.jobs),
             ValidateKind::Binaries(r) => validate::binaries(&r.targets, &r.dir, &r.out, r.jobs),
+            ValidateKind::Quiet(q) => validate::quiet(&q.dir, &q.out, &q.candidates, q.jobs),
+            ValidateKind::Inject(i) => validate::inject(
+                &i.targets,
+                &i.dir,
+                i.seed,
+                &i.out,
+                i.selection.as_deref(),
+                i.jobs,
+            ),
         },
         Command::Grid(g) => {
             run::grid(g.baseline);

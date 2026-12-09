@@ -1,0 +1,35 @@
+# Quiet stars for the injection test of Task 11. Built by `naturae-transits validate quiet` on 2026-12-09 (UTC).
+# Candidates: TIC ids with a 2-minute light curve (*-s_lc.fits, no fast-lc) in sector 1, in key (= TIC)
+#   order of the paginated bucket listing https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0001/;
+#   sector 2 only if sector 1 does not yield 20.
+# Rejected, in this order, when:
+#   the tid is in the NASA Exoplanet Archive `toi` table (select tid from toi: 8175 rows, 7835 distinct tid);
+#   TESSMAG (primary header keyword of the file) is missing or > 10;
+#   `analyze` on the unmodified file (Params::default()) reports any periodic signal or any dip,
+#   or the sector has too few points.
+# The first 20 that pass are kept. The list is fixed once built.
+# Examined: 76 (sector 1: 76). Rejected: in TOI table 0, TESSMAG > 10 35, no TESSMAG 0,
+#   periodic signal 21, dips without periodic signal 0, insufficient data 0, failed 0. Kept 20.
+# Analysed (TESSMAG <= 10, no TOI, enough points): 41 star-sectors, 83 dips, 21 with a periodic signal.
+# Per-candidate records: validation/results/quiet-candidates.json. Column tmag: TESSMAG parsed as f64.
+tic,sector,tmag
+8196173,1,9.0369997
+8196402,1,9.99040031
+24693383,1,9.18999958
+24694579,1,9.32719994
+24695161,1,9.78909969
+24696180,1,7.9545002
+24704862,1,7.76469994
+24705529,1,9.74250031
+24750295,1,8.55010033
+24750548,1,8.60960007
+25063999,1,9.89630032
+25064848,1,9.91219997
+25065357,1,9.09140015
+25080867,1,9.77490044
+25081091,1,9.90849972
+25081575,1,9.96030045
+25116013,1,9.47000027
+25116119,1,9.71310043
+25117756,1,9.88370037
+25118098,1,9.64229965

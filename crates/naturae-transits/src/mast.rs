@@ -28,11 +28,133 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// Body of a GET request as text.
+pub fn get_text(url: &str) -> Result<String> {
+    agent()
+        .get(url)
+        .call()
+        .map_err(|e| anyhow!("{url}: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(64 << 20)
+        .read_to_string()
+        .with_context(|| format!("reading {url}"))
+}
+
 /// Keys of the 2-minute light-curve products in a bucket listing.
 fn light_curve_keys(listing: &str) -> Result<Vec<String>> {
     if listing.contains("<IsTruncated>true</IsTruncated>") {
         bail!("bucket listing is truncated");
     }
+    Ok(page_light_curve_keys(listing))
+}
+
+/// Text between the first `<tag>` and the following `</tag>`.
+fn xml_element<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let len = text.get(start..)?.find(&close)?;
+    text.get(start..start + len)
+}
+
+/// Continuation token of a truncated listing page; `None` on the last page.
+fn next_continuation_token(listing: &str) -> Option<String> {
+    if !listing.contains("<IsTruncated>true</IsTruncated>") {
+        return None;
+    }
+    xml_element(listing, "NextContinuationToken").map(str::to_string)
+}
+
+/// Percent-encodes everything except RFC 3986 unreserved characters.
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// One page of the bucket listing under `prefix`: the 2-minute light-curve
+/// keys in key order, and the token of the next page if there is one.
+pub fn list_page(prefix: &str, token: Option<&str>) -> Result<(Vec<String>, Option<String>)> {
+    let mut url = format!("{BUCKET}?list-type=2&prefix={}", query_escape(prefix));
+    if let Some(t) = token {
+        url.push_str("&continuation-token=");
+        url.push_str(&query_escape(t));
+    }
+    let listing = agent()
+        .get(&url)
+        .call()
+        .map_err(|e| anyhow!("listing {url}: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .with_context(|| format!("reading listing {url}"))?;
+    if !listing.contains("<ListBucketResult") {
+        bail!("listing {url}: not a bucket listing");
+    }
+    Ok((
+        page_light_curve_keys(&listing),
+        next_continuation_token(&listing),
+    ))
+}
+
+/// Bytes read for a primary header: ten FITS blocks.
+const HEADER_BYTES: usize = 28_800;
+
+/// The first [`HEADER_BYTES`] of `key` (an HTTP range request).
+pub fn header_bytes(key: &str) -> Result<Vec<u8>> {
+    let url = format!("{BUCKET}{key}");
+    agent()
+        .get(&url)
+        .header("Range", format!("bytes=0-{}", HEADER_BYTES - 1))
+        .call()
+        .map_err(|e| anyhow!("reading header of {key}: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(HEADER_BYTES as u64 * 2)
+        .read_to_vec()
+        .with_context(|| format!("reading header of {key}"))
+}
+
+/// The first [`HEADER_BYTES`] of a local file (fewer if it is shorter).
+pub fn local_header_bytes(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut out = Vec::with_capacity(HEADER_BYTES);
+    file.take(HEADER_BYTES as u64)
+        .read_to_end(&mut out)
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(out)
+}
+
+/// Value of `keyword` in the first FITS header of `bytes`: the text after
+/// `= ` up to a `/` comment, trimmed, with quotes of a string removed.
+/// Scanning stops at the `END` card. `None` if the keyword is absent.
+pub fn header_value(bytes: &[u8], keyword: &str) -> Option<String> {
+    for card in bytes.as_chunks::<80>().0 {
+        let name = std::str::from_utf8(card.get(..8)?).ok()?.trim_end();
+        if name == "END" {
+            return None;
+        }
+        if name != keyword || card.get(8..10) != Some(b"= ".as_slice()) {
+            continue;
+        }
+        let value = std::str::from_utf8(card.get(10..)?).ok()?.trim_start();
+        if let Some(quoted) = value.strip_prefix('\'') {
+            return quoted.split('\'').next().map(|s| s.trim_end().to_string());
+        }
+        return Some(value.split('/').next().unwrap_or("").trim().to_string());
+    }
+    None
+}
+
+/// The 2-minute light-curve keys of one listing page, truncated or not.
+fn page_light_curve_keys(listing: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut rest = listing;
     while let Some(start) = rest.find("<Key>") {
@@ -46,7 +168,7 @@ fn light_curve_keys(listing: &str) -> Result<Vec<String>> {
         }
         rest = &after[end + "</Key>".len()..];
     }
-    Ok(keys)
+    keys
 }
 
 /// Key of the 2-minute light curve of a star in a sector, if there is one.
@@ -139,6 +261,48 @@ mod tests {
     fn empty_listing_has_no_keys() {
         let l = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
         assert!(light_curve_keys(l).unwrap().is_empty());
+    }
+
+    #[test]
+    fn continuation_token_only_on_truncated_pages() {
+        let page = "<ListBucketResult><NextContinuationToken>a+b/c=</NextContinuationToken>\
+                    <IsTruncated>true</IsTruncated><Contents><Key>x/y-s_lc.fits</Key></Contents>\
+                    </ListBucketResult>";
+        assert_eq!(next_continuation_token(page).as_deref(), Some("a+b/c="));
+        assert_eq!(
+            page_light_curve_keys(page),
+            vec!["x/y-s_lc.fits".to_string()]
+        );
+        let last = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+        assert_eq!(next_continuation_token(last), None);
+    }
+
+    #[test]
+    fn escapes_query_values() {
+        assert_eq!(query_escape("a+b/c=d_e.f~g-h"), "a%2Bb%2Fc%3Dd_e.f~g-h");
+    }
+
+    fn card(text: &str) -> String {
+        format!("{text:<80}")
+    }
+
+    #[test]
+    fn reads_header_values_up_to_end() {
+        let header = [
+            card("SIMPLE  =                    T / conforms to FITS standard"),
+            card("TICID   =            261136679 / unique tess target identifier"),
+            card("OBJECT  = 'TIC 261136679'      / string version of target id"),
+            card("TESSMAG =           5.10540009 / [mag] TESS magnitude"),
+            card("END"),
+            card("RADIUS  =                  1.1 / after END"),
+        ]
+        .concat();
+        let b = header.as_bytes();
+        assert_eq!(header_value(b, "TESSMAG").as_deref(), Some("5.10540009"));
+        assert_eq!(header_value(b, "OBJECT").as_deref(), Some("TIC 261136679"));
+        assert_eq!(header_value(b, "TICID").as_deref(), Some("261136679"));
+        assert_eq!(header_value(b, "RADIUS"), None);
+        assert_eq!(header_value(b, "TESS"), None);
     }
 
     #[test]

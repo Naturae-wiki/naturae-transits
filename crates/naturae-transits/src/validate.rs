@@ -3,8 +3,16 @@
 //! `validate planets|binaries` reads a target list (one star and one sector
 //! per row), makes sure the 2-minute file of that sector is under `--dir`,
 //! analyses each star with `Params::default()` and classifies the engine's
-//! periodic signal against the catalogue period. The run is a measurement:
-//! it completes whatever the counts are.
+//! periodic signal against the catalogue period. `validate quiet` builds the
+//! list of quiet stars and `validate inject` measures injection and recovery
+//! on them (sub-modules). Every run is a measurement: it completes whatever
+//! the counts are.
+
+mod inject;
+mod quiet;
+
+pub use inject::inject;
+pub use quiet::quiet;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -541,7 +549,7 @@ fn run_stars(
     Ok((outcomes, timing))
 }
 
-fn write_output<S: Serialize, E: Serialize>(out: &Path, output: &RunOutput<S, E>) -> Result<()> {
+fn write_output<T: Serialize>(out: &Path, output: &T) -> Result<()> {
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
     {
