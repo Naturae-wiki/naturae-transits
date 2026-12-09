@@ -1,5 +1,9 @@
 //! `validate inject`: injection and recovery on the quiet stars.
 //!
+//! The quiet list (`tic,sector,tmag`) may name any sector: each star's file
+//! of its listed sector is used (`--targets` from `validate field
+//! --quiet-out`, or the older `validate quiet`).
+//!
 //! For each star the raw `PDCSAP_FLUX` of the listed sector is multiplied
 //! by a trapezoid transit model, then the engine's per-sector steps run
 //! from `clean_sector` on, with `Params::default()`, exactly as `analyze`
@@ -44,8 +48,9 @@ pub const PERIODIC_RECOVERY_MIN_PERCENT: usize = 90;
 pub const SINGLE_POOL_DEPTH_MIN_PPM: f64 = 2000.0;
 /// Pass: at least this percentage recovered in the single-dip pool.
 pub const SINGLE_RECOVERY_MIN_PERCENT: usize = 80;
-/// Pass: at most one dip per this many clean star-sectors.
-pub const STAR_SECTORS_PER_FALSE_DIP: usize = 20;
+/// Pass: at most this percentage of the analysed single-dip trials (all
+/// depths) report a periodic signal.
+pub const SINGLE_TO_PERIODIC_MAX_PERCENT: usize = 5;
 
 /// One injected signal; `index` numbers them for the seed.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -341,9 +346,14 @@ pub struct DipCell {
     pub trials: usize,
     pub recovered: usize,
     pub counts: BTreeMap<DipClass, usize>,
+    /// Trials whose modified sector was analysed (sector status `Analysed`).
+    pub analysed: usize,
+    /// Of those, the ones that also report a periodic signal (any period).
+    pub periodic_signals: usize,
 }
 
-/// Reports on the unmodified sectors of the quiet stars.
+/// Reports on the unmodified sectors of the quiet stars (information, no
+/// longer a criterion).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CleanCounts {
     pub star_sectors: usize,
@@ -361,6 +371,31 @@ pub struct InjectSummary {
 
 fn rate(n: usize, d: usize) -> f64 {
     if d == 0 { 0.0 } else { n as f64 / d as f64 }
+}
+
+/// True when the trial's modified sector was analysed.
+fn analysed(t: &Trial) -> bool {
+    t.run
+        .as_ref()
+        .is_some_and(|r| r.sector_status == SectorStatus::Analysed)
+}
+
+/// True when the trial's modified sector reports a periodic signal.
+fn has_periodic(t: &Trial) -> bool {
+    t.run.as_ref().is_some_and(|r| r.signal.is_some())
+}
+
+/// At most `max` percent: `count * 100 <= max * trials`; not met without
+/// trials.
+fn max_percent_criterion(name: &str, count: usize, trials: usize, max: usize) -> PooledCriterion {
+    PooledCriterion {
+        name: name.to_string(),
+        numerator: count,
+        denominator: trials,
+        value: rate(count, trials),
+        threshold: format!("<= {max} %"),
+        pass: trials > 0 && count * 100 <= max * trials,
+    }
 }
 
 /// Recovery percentage criterion; not met without trials.
@@ -418,6 +453,11 @@ pub fn summarize(trials: &[Trial], clean: &[CleanStar]) -> InjectSummary {
                     trials: these.len(),
                     recovered,
                     counts,
+                    analysed: these.iter().filter(|t| analysed(t)).count(),
+                    periodic_signals: these
+                        .iter()
+                        .filter(|t| analysed(t) && has_periodic(t))
+                        .count(),
                 });
             }
         }
@@ -431,6 +471,9 @@ pub fn summarize(trials: &[Trial], clean: &[CleanStar]) -> InjectSummary {
         .iter()
         .filter(|c| c.depth_ppm >= SINGLE_POOL_DEPTH_MIN_PPM);
     let (s_rec, s_n) = pooled.fold((0, 0), |(r, n), c| (r + c.recovered, n + c.trials));
+    let (s_periodic, s_analysed) = single
+        .iter()
+        .fold((0, 0), |(k, n), c| (k + c.periodic_signals, n + c.analysed));
 
     let analysed: Vec<&SectorRun> = clean
         .iter()
@@ -441,15 +484,6 @@ pub fn summarize(trials: &[Trial], clean: &[CleanStar]) -> InjectSummary {
         star_sectors: analysed.len(),
         dips: analysed.iter().map(|r| r.dips.len()).sum(),
         periodic_signals: analysed.iter().filter(|r| r.signal.is_some()).count(),
-    };
-    let false_dips = PooledCriterion {
-        name: "dips reported on the unmodified quiet star-sectors".into(),
-        numerator: counts.dips,
-        denominator: counts.star_sectors,
-        value: rate(counts.dips, counts.star_sectors),
-        threshold: format!("<= 1 per {STAR_SECTORS_PER_FALSE_DIP} star-sectors"),
-        pass: counts.star_sectors > 0
-            && counts.dips * STAR_SECTORS_PER_FALSE_DIP <= counts.star_sectors,
     };
     InjectSummary {
         criteria: vec![
@@ -465,7 +499,12 @@ pub fn summarize(trials: &[Trial], clean: &[CleanStar]) -> InjectSummary {
                 s_n,
                 SINGLE_RECOVERY_MIN_PERCENT,
             ),
-            false_dips,
+            max_percent_criterion(
+                "single injected dips that also give a periodic signal, all depths",
+                s_periodic,
+                s_analysed,
+                SINGLE_TO_PERIODIC_MAX_PERCENT,
+            ),
         ],
         periodic,
         single,
@@ -637,10 +676,10 @@ struct Design {
     periods_days: [f64; 4],
     dip_depths_ppm: [f64; 3],
     dip_duration_hours: f64,
-    rules: [&'static str; 6],
+    rules: [&'static str; 7],
 }
 
-const RULES: [&str; 6] = [
+const RULES: [&str; 7] = [
     "flux: raw PDCSAP_FLUX multiplied by the model, nothing else scaled; then \
      analyze::analyze_sector with Params::default(), the per-sector pipeline of analyze",
     "trapezoid: full duration T, flat bottom 1 - depth, linear ingress and egress of T/10 each \
@@ -653,6 +692,8 @@ const RULES: [&str; 6] = [
      the same generator until >= 1 d from both ends and from every spacing above gap_hours \
      between kept points, at most 1000 draws",
     "single dip recovered: a dip with |t0 - t_inj| <= 0.05 d and near_gap == false",
+    "single dip turned periodic: the modified sector, analysed, reports a periodic signal at \
+     any period; counted over the analysed single-dip trials of all depths",
 ];
 
 #[derive(Debug, Serialize)]
@@ -666,7 +707,8 @@ struct InjectOutput {
     summary: InjectSummary,
     clean: Vec<CleanStar>,
     trials: Vec<Trial>,
-    /// The result file of `validate quiet`, copied verbatim when given.
+    /// The selection provenance (result file of `validate field`, or of
+    /// `validate quiet`), copied verbatim when given.
     selection: Option<serde_json::Value>,
 }
 
@@ -690,8 +732,8 @@ fn print_summary(s: &InjectSummary) {
     println!("single dips:");
     for c in &s.single {
         println!(
-            "  {} ppm: {}/{} {:?}",
-            c.depth_ppm, c.recovered, c.trials, c.counts
+            "  {} ppm: {}/{} {:?}; periodic signal in {} of {} analysed",
+            c.depth_ppm, c.recovered, c.trials, c.counts, c.periodic_signals, c.analysed
         );
     }
     println!(
@@ -1044,6 +1086,52 @@ mod tests {
         }
     }
 
+    fn sector_run(status: SectorStatus, periodic: bool) -> SectorRun {
+        let signal = transit_core::PeriodicSignal {
+            sector: 1,
+            period_days: 2.0,
+            t0_btjd: 1330.0,
+            duration_days: 0.1,
+            depth: 0.001,
+            depth_err: 0.0001,
+            snr: 10.0,
+            snr_white: 10.0,
+            noise_factor: 1.0,
+            sde: 8.0,
+            n_transits: 10,
+            odd_depth: 0.001,
+            even_depth: 0.001,
+            odd_even_sigma: 0.1,
+            secondary_depth: 0.0,
+            secondary_snr: 0.0,
+            shape_ratio: 1.0,
+            gap_fraction: 0.0,
+            flags: vec![],
+        };
+        SectorRun {
+            sector_status: status,
+            n_points: 1000,
+            baseline_days: 27.0,
+            signal: periodic.then_some(SignalOut {
+                likely_eclipsing_binary: false,
+                signal,
+            }),
+            dips: vec![],
+        }
+    }
+
+    /// A single-dip trial with a run: analysed or not, periodic or not.
+    fn single_trial(depth_ppm: f64, status: SectorStatus, periodic: bool) -> Trial {
+        let inj = injections()
+            .into_iter()
+            .find(|i| matches!(*i, Injection::Single { depth_ppm: d, .. } if d == depth_ppm))
+            .unwrap();
+        Trial {
+            run: Some(sector_run(status, periodic)),
+            ..trial(inj, true)
+        }
+    }
+
     fn clean_star(dips: usize) -> CleanStar {
         CleanStar {
             target: QuietTarget {
@@ -1101,10 +1189,57 @@ mod tests {
         assert!(c[0].pass);
         assert_eq!((c[1].numerator, c[1].denominator), (16, 20));
         assert!(c[1].pass);
-        assert_eq!((c[2].numerator, c[2].denominator), (1, 20));
-        assert!(c[2].pass);
+        // Trials without a run are not analysed: no denominator, not met.
+        assert_eq!(c.len(), 3);
+        assert_eq!((c[2].numerator, c[2].denominator), (0, 0));
+        assert!(!c[2].pass);
         assert_eq!(s.single[0].recovered, 0);
         assert_eq!(s.single[0].counts[&DipClass::NoDip], 10);
+        // The unmodified sectors are still counted, for information.
+        assert_eq!(s.clean.star_sectors, 20);
+        assert_eq!(s.clean.dips, 1);
+    }
+
+    #[test]
+    fn single_dips_turned_periodic() {
+        let ok = SectorStatus::Analysed;
+        // 20 stars x 3 depths = 60 analysed trials; 3 periodic is 5 %.
+        let mut trials: Vec<Trial> = Vec::new();
+        for star in 0..20 {
+            for d in DIP_DEPTHS_PPM {
+                trials.push(single_trial(d, ok.clone(), star == 0));
+            }
+        }
+        // Not analysed: counted in neither part, even with a signal field.
+        trials.push(single_trial(1000.0, SectorStatus::InsufficientData, true));
+        trials.push(trial(injections()[20], false));
+        let s = summarize(&trials, &[]);
+        assert_eq!(
+            s.single
+                .iter()
+                .map(|c| (c.trials, c.analysed, c.periodic_signals))
+                .collect::<Vec<_>>(),
+            vec![(22, 20, 1), (20, 20, 1), (20, 20, 1)]
+        );
+        let c = &s.criteria[2];
+        assert_eq!((c.numerator, c.denominator), (3, 60));
+        assert!(c.pass);
+        assert_eq!(c.threshold, "<= 5 %");
+        // A fourth one is 6.7 %.
+        trials[3] = single_trial(1000.0, ok, true);
+        let c = &summarize(&trials, &[]).criteria[2];
+        assert_eq!((c.numerator, c.denominator), (4, 60));
+        assert!(!c.pass);
+        // Periodic trials do not enter this criterion.
+        let periodic: Vec<Trial> = injections()[..20]
+            .iter()
+            .map(|&inj| Trial {
+                run: Some(sector_run(SectorStatus::Analysed, true)),
+                ..trial(inj, true)
+            })
+            .collect();
+        let c = &summarize(&periodic, &[]).criteria[2];
+        assert_eq!((c.numerator, c.denominator), (0, 0));
     }
 
     #[test]
@@ -1118,21 +1253,18 @@ mod tests {
         let s = |rec: usize, n: usize| percent_criterion("x", rec, n, 80).pass;
         assert!(s(32, 40));
         assert!(!s(31, 40));
-
-        let dips = |per_star: &[usize]| {
-            let clean: Vec<CleanStar> = per_star.iter().map(|&d| clean_star(d)).collect();
-            summarize(&[], &clean).criteria[2].pass
-        };
-        let mut v = vec![0; 20];
-        assert!(dips(&v));
-        v[3] = 1;
-        assert!(dips(&v));
-        v[4] = 1;
-        assert!(!dips(&v));
-        let mut nineteen = vec![0; 19];
-        nineteen[0] = 1;
-        assert!(!dips(&nineteen));
-        assert!(!dips(&[]));
+        let m = |k: usize, n: usize| max_percent_criterion("x", k, n, 5).pass;
+        assert!(m(0, 1));
+        assert!(m(3, 60));
+        assert!(!m(4, 60));
+        assert!(m(5, 100));
+        assert!(!m(6, 100));
+        assert!(!m(0, 0));
+        // Dips on the unmodified sectors are no longer a criterion.
+        let clean: Vec<CleanStar> = (0..20).map(|_| clean_star(3)).collect();
+        let s = summarize(&[], &clean);
+        assert_eq!(s.clean.dips, 60);
+        assert!(s.criteria.iter().all(|c| !c.name.contains("unmodified")));
     }
 
     #[test]

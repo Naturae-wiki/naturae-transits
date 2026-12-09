@@ -7,30 +7,29 @@
 //! `analyze` on the unmodified file reports a periodic signal or a dip (or
 //! the sector has too few points). The first [`QUIET_STARS`] that pass are
 //! kept. Every examined candidate is recorded, so the dip counts over all
-//! bright candidates without a TOI can be reported as well.
+//! bright candidates without a TOI can be reported as well. The listing,
+//! screening and analysis steps are shared with `validate field`
+//! ([`super::listing`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow, bail};
-use rayon::prelude::*;
+use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use transit_core::analyze::analyze;
 use transit_core::{ALGORITHM, Params, PeriodicSignal, SectorStatus, SingleDip};
 
-use super::{csv_rows, field, write_output};
-use crate::mast;
+use super::listing::{
+    Listing, Screen, download_and_analyse, fetch_toi, jobs_or_default, local_path, read_tmag,
+    screen, tic_of_key, today_utc,
+};
+use super::{csv_rows, parse_field, write_output};
 
 /// Stars kept.
 pub const QUIET_STARS: usize = 20;
 /// Sectors whose listings are searched, in this order.
 pub const QUIET_SECTORS: [u16; 2] = [1, 2];
-/// Faintest magnitude kept: `TESSMAG <= TMAG_MAX`.
-pub const TMAG_MAX: f64 = 10.0;
-const TOI_URL: &str =
-    "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query=select+tid+from+toi&format=csv";
 
 /// One row of `quiet.csv`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -46,9 +45,9 @@ pub fn parse_quiet(text: &str) -> Result<Vec<QuietTarget>> {
         .into_iter()
         .map(|(n, f)| {
             Ok(QuietTarget {
-                tic: field(n, "tic", f[0])?,
-                sector: field(n, "sector", f[1])?,
-                tmag: field(n, "tmag", f[2])?,
+                tic: parse_field(n, "tic", f[0])?,
+                sector: parse_field(n, "sector", f[1])?,
+                tmag: parse_field(n, "tmag", f[2])?,
             })
         })
         .collect()
@@ -62,7 +61,7 @@ pub enum Verdict {
     Selected,
     /// The TIC id is in the TOI table.
     HasToi,
-    /// `TESSMAG` above [`TMAG_MAX`].
+    /// `TESSMAG` above [`super::listing::TMAG_MAX`].
     Faint,
     /// No readable `TESSMAG` in the primary header.
     NoMagnitude,
@@ -91,21 +90,6 @@ pub struct Candidate {
     pub periodic: Option<PeriodicSignal>,
     pub dips: Vec<SingleDip>,
     pub analysis_seconds: Option<f64>,
-}
-
-/// TIC id in a light-curve key such as
-/// `.../tess2018206045859-s0001-0000000261136679-0120-s_lc.fits`.
-pub fn tic_of_key(key: &str) -> Option<u64> {
-    let name = key.rsplit('/').next()?;
-    name.split('-').nth(2)?.parse().ok()
-}
-
-/// `None` when the magnitude passes, otherwise the rejection.
-pub fn magnitude_verdict(tmag: Option<f64>) -> Option<Verdict> {
-    match tmag {
-        Some(m) if m.is_finite() => (m > TMAG_MAX).then_some(Verdict::Faint),
-        _ => Some(Verdict::NoMagnitude),
-    }
 }
 
 /// Verdict of a clean run.
@@ -198,60 +182,6 @@ pub fn summarize_selection(candidates: &[Candidate]) -> SelectionSummary {
     }
 }
 
-/// `YYYY-MM-DD` of a day count since 1970-01-01 (proleptic Gregorian).
-pub fn civil_date(days: i64) -> String {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
-fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    civil_date(i64::try_from(secs / 86_400).unwrap_or(0))
-}
-
-/// TIC ids of the TOI table: (distinct ids, rows).
-fn fetch_toi() -> Result<(HashSet<u64>, usize)> {
-    let text = mast::get_text(TOI_URL)?;
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    if lines.next() != Some("tid") {
-        bail!("TOI table: unexpected header");
-    }
-    let mut ids = HashSet::new();
-    let mut rows = 0usize;
-    for l in lines {
-        ids.insert(
-            l.parse::<u64>()
-                .with_context(|| format!("TOI table: bad tid {l:?}"))?,
-        );
-        rows += 1;
-    }
-    if ids.is_empty() {
-        bail!("TOI table is empty");
-    }
-    Ok((ids, rows))
-}
-
-/// Magnitude from the local copy if there is one, otherwise from a range
-/// request on the bucket.
-fn read_tmag(key: &str, local: &Path) -> Result<Option<f64>> {
-    let bytes = if local.is_file() {
-        mast::local_header_bytes(local)?
-    } else {
-        mast::header_bytes(key)?
-    };
-    Ok(mast::header_value(&bytes, "TESSMAG").and_then(|v| v.parse().ok()))
-}
-
 /// Downloads the pending candidates (sequentially) and analyses them in
 /// parallel, filling in their verdicts.
 fn analyse_pending(
@@ -260,46 +190,22 @@ fn analyse_pending(
     dir: &Path,
     pool: &rayon::ThreadPool,
 ) {
-    let files: Vec<(usize, Result<std::path::PathBuf, String>)> = pending
-        .drain(..)
-        .map(|i| {
-            let c = &candidates[i];
-            let r =
-                mast::download(&c.key, &dir.join(c.tic.to_string())).map_err(|e| format!("{e:#}"));
-            (i, r)
-        })
+    let idx: Vec<usize> = std::mem::take(pending);
+    let items: Vec<(u64, String)> = idx
+        .iter()
+        .map(|&i| (candidates[i].tic, candidates[i].key.clone()))
         .collect();
-    let results: Vec<(usize, Result<Candidate, String>)> = pool.install(|| {
-        files
-            .par_iter()
-            .map(|(i, file)| {
-                let start = Instant::now();
-                let r = file.clone().and_then(|path| {
-                    let bytes = std::fs::read(&path)
-                        .map_err(|e| format!("reading {}: {e}", path.display()))?;
-                    let report = analyze(&[&bytes], &Params::default())
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    let summary = report
-                        .sectors
-                        .first()
-                        .ok_or_else(|| "report without sector".to_string())?;
-                    let mut c = candidates[*i].clone();
-                    c.verdict = clean_verdict(
-                        &summary.status,
-                        !report.periodic.is_empty(),
-                        report.dips.len(),
-                    );
-                    c.n_points = Some(summary.n_points);
-                    c.periodic = report.periodic.first().cloned();
-                    c.dips = report.dips;
-                    c.analysis_seconds = Some(start.elapsed().as_secs_f64());
-                    Ok(c)
-                });
-                (*i, r)
-            })
-            .collect()
-    });
-    for (i, r) in results {
+    let runs = download_and_analyse(&items, dir, pool);
+    for (i, r) in idx.into_iter().zip(runs) {
+        let r = r.map(|run| {
+            let mut c = candidates[i].clone();
+            c.verdict = clean_verdict(&run.status, run.periodic.is_some(), run.dips.len());
+            c.n_points = Some(run.n_points);
+            c.periodic = run.periodic;
+            c.dips = run.dips;
+            c.analysis_seconds = Some(run.seconds);
+            c
+        });
         match r {
             Ok(c) => {
                 eprintln!(
@@ -426,11 +332,10 @@ fn csv_text(
 /// `validate quiet`.
 pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>) -> Result<()> {
     let start = Instant::now();
-    let (toi, toi_rows) = fetch_toi()?;
-    eprintln!("TOI table: {toi_rows} rows, {} distinct tid", toi.len());
-    let jobs = jobs
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() / 2))
-        .max(1);
+    let toi = fetch_toi()?;
+    let toi_rows = toi.rows;
+    eprintln!("TOI table: {toi_rows} rows, {} distinct tid", toi.ids.len());
+    let jobs = jobs_or_default(jobs);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?;
     let batch = jobs * 2;
 
@@ -439,55 +344,39 @@ pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>)
     let mut seen: HashSet<u64> = HashSet::new();
     let mut end: Option<usize> = None;
     'sectors: for &sector in &QUIET_SECTORS {
-        let prefix = format!("tess/public/tid/s{sector:04}/");
-        let mut token: Option<String> = None;
-        loop {
-            let (keys, next) = mast::list_page(&prefix, token.as_deref())?;
-            for key in keys {
-                let tic = tic_of_key(&key).ok_or_else(|| anyhow!("no TIC id in key {key}"))?;
-                if !seen.insert(tic) {
-                    continue;
-                }
-                let mut c = Candidate {
-                    tic,
-                    sector,
-                    key: key.clone(),
-                    tmag: None,
-                    verdict: Verdict::Failed,
-                    error: None,
-                    n_points: None,
-                    periodic: None,
-                    dips: Vec::new(),
-                    analysis_seconds: None,
-                };
-                if toi.contains(&tic) {
-                    c.verdict = Verdict::HasToi;
-                } else {
-                    let name = key.rsplit('/').next().unwrap_or(&key);
-                    let local = dir.join(tic.to_string()).join(name);
-                    match read_tmag(&key, &local) {
-                        Ok(m) => {
-                            c.tmag = m;
-                            match magnitude_verdict(m) {
-                                Some(v) => c.verdict = v,
-                                None => pending.push(candidates.len()),
-                            }
-                        }
-                        Err(e) => c.error = Some(format!("{e:#}")),
-                    }
-                }
-                candidates.push(c);
-                if pending.len() >= batch {
-                    analyse_pending(&mut candidates, &mut pending, dir, &pool);
-                    end = quota_end(&candidates, QUIET_STARS);
-                    if end.is_some() {
-                        break 'sectors;
-                    }
-                }
+        let mut listing = Listing::new(sector);
+        while let Some(key) = listing.next_key()? {
+            let tic = tic_of_key(&key).ok_or_else(|| anyhow!("no TIC id in key {key}"))?;
+            if !seen.insert(tic) {
+                continue;
             }
-            match next {
-                Some(t) => token = Some(t),
-                None => break,
+            let screened = screen(tic, &toi, || read_tmag(&key, &local_path(dir, tic, &key)));
+            let mut c = Candidate {
+                tic,
+                sector,
+                key,
+                tmag: screened.tmag(),
+                verdict: Verdict::Failed,
+                error: None,
+                n_points: None,
+                periodic: None,
+                dips: Vec::new(),
+                analysis_seconds: None,
+            };
+            match screened {
+                Screen::Pass(_) => pending.push(candidates.len()),
+                Screen::HasToi => c.verdict = Verdict::HasToi,
+                Screen::Faint(_) => c.verdict = Verdict::Faint,
+                Screen::NoMagnitude => c.verdict = Verdict::NoMagnitude,
+                Screen::HeaderError(e) => c.error = Some(e),
+            }
+            candidates.push(c);
+            if pending.len() >= batch {
+                analyse_pending(&mut candidates, &mut pending, dir, &pool);
+                end = quota_end(&candidates, QUIET_STARS);
+                if end.is_some() {
+                    break 'sectors;
+                }
             }
         }
         analyse_pending(&mut candidates, &mut pending, dir, &pool);
@@ -513,7 +402,7 @@ pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>)
         .filter(|c| c.verdict == Verdict::Selected)
         .collect();
     let date = today_utc();
-    let csv = csv_text(&date, (toi_rows, toi.len()), &summary, &kept);
+    let csv = csv_text(&date, (toi_rows, toi.ids.len()), &summary, &kept);
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -534,7 +423,7 @@ pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>)
         date_utc: date,
         rule: RULE,
         toi_rows,
-        toi_distinct_tid: toi.len(),
+        toi_distinct_tid: toi.ids.len(),
         jobs,
         wall_seconds: start.elapsed().as_secs_f64(),
         summary,
@@ -613,25 +502,6 @@ mod tests {
     }
 
     #[test]
-    fn tic_from_key() {
-        let k = "tess/public/tid/s0001/0000/0000/0819/5886/\
-                 tess2018206045859-s0001-0000000008195886-0120-s_lc.fits";
-        assert_eq!(tic_of_key(k), Some(8195886));
-        assert_eq!(tic_of_key("garbage"), None);
-    }
-
-    #[test]
-    fn magnitude_cut_is_inclusive() {
-        assert_eq!(magnitude_verdict(Some(10.0)), None);
-        assert_eq!(magnitude_verdict(Some(10.01)), Some(Verdict::Faint));
-        assert_eq!(magnitude_verdict(None), Some(Verdict::NoMagnitude));
-        assert_eq!(
-            magnitude_verdict(Some(f64::NAN)),
-            Some(Verdict::NoMagnitude)
-        );
-    }
-
-    #[test]
     fn clean_verdicts() {
         let ok = SectorStatus::Analysed;
         assert_eq!(clean_verdict(&ok, false, 0), Verdict::Selected);
@@ -682,12 +552,5 @@ mod tests {
         assert_eq!(a.star_sectors_with_dips, 2);
         assert_eq!(a.star_sectors_with_periodic, 1);
         assert_eq!(a.periodic_share, 0.25);
-    }
-
-    #[test]
-    fn civil_dates() {
-        assert_eq!(civil_date(0), "1970-01-01");
-        assert_eq!(civil_date(11_016), "2000-02-29");
-        assert_eq!(civil_date(20_796), "2026-12-09");
     }
 }

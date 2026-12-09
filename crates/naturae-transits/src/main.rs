@@ -26,7 +26,7 @@ enum Command {
     Fetch(FetchArgs),
     /// Print the engine's period grid for a baseline, one period per line.
     Grid(GridArgs),
-    /// Measure the engine on a list of known planets or eclipsing binaries.
+    /// Measure the engine: known planets, binaries, unfiltered stars, injections.
     Validate(ValidateArgs),
 }
 
@@ -42,10 +42,40 @@ enum ValidateKind {
     Planets(ValidateRun),
     /// Known eclipsing binaries: `tic,sector,period_days`.
     Binaries(ValidateRun),
-    /// Build the list of quiet stars (`tic,sector,tmag`) for `inject`.
+    /// Analyse the first N bright stars without a TOI of a sector (no filter
+    /// on the engine's result); write them and the quiet list for `inject`.
+    Field(FieldArgs),
+    /// Build the list of quiet stars (`tic,sector,tmag`) for `inject`
+    /// (sectors 1-2, engine-filtered; superseded by `field`).
     Quiet(QuietArgs),
     /// Inject transits into quiet stars and measure their recovery.
     Inject(InjectArgs),
+}
+
+#[derive(Args)]
+struct FieldArgs {
+    /// Sector whose bucket listing gives the candidates.
+    #[arg(long)]
+    sector: u16,
+    /// Stars to analyse (N).
+    #[arg(long)]
+    count: usize,
+    /// Light-curve directory, `<DIR>/<tic>/`; missing files are downloaded.
+    #[arg(long)]
+    dir: PathBuf,
+    /// JSON file with every examined candidate, the summary and the criteria.
+    #[arg(long)]
+    out: PathBuf,
+    /// The analysed stars, `tic,sector,tmag` (CSV with `#` comment header).
+    #[arg(long)]
+    targets_out: PathBuf,
+    /// The first 20 analysed stars with no periodic signal and no dip, in
+    /// the format of `inject --targets`.
+    #[arg(long)]
+    quiet_out: PathBuf,
+    /// Candidates analysed in parallel; default is half the cores.
+    #[arg(long)]
+    jobs: Option<usize>,
 }
 
 #[derive(Args)]
@@ -66,7 +96,7 @@ struct QuietArgs {
 
 #[derive(Args)]
 struct InjectArgs {
-    /// Quiet-star list: `tic,sector,tmag`.
+    /// Quiet-star list: `tic,sector,tmag` (e.g. `field --quiet-out`).
     #[arg(long)]
     targets: PathBuf,
     /// Light-curve directory, `<DIR>/<tic>/`; missing files are downloaded.
@@ -78,7 +108,8 @@ struct InjectArgs {
     /// JSON result file.
     #[arg(long)]
     out: PathBuf,
-    /// Result file of `validate quiet`, copied into the output.
+    /// Selection provenance copied into the output: the JSON of `validate
+    /// field` (or of `validate quiet` for the older list).
     #[arg(long)]
     selection: Option<PathBuf>,
     /// Trials run in parallel; default is half the cores.
@@ -161,6 +192,15 @@ fn main() -> anyhow::Result<()> {
         Command::Validate(v) => match v.kind {
             ValidateKind::Planets(r) => validate::planets(&r.targets, &r.dir, &r.out, r.jobs),
             ValidateKind::Binaries(r) => validate::binaries(&r.targets, &r.dir, &r.out, r.jobs),
+            ValidateKind::Field(f) => validate::field(
+                f.sector,
+                f.count,
+                &f.dir,
+                &f.out,
+                &f.targets_out,
+                &f.quiet_out,
+                f.jobs,
+            ),
             ValidateKind::Quiet(q) => validate::quiet(&q.dir, &q.out, &q.candidates, q.jobs),
             ValidateKind::Inject(i) => validate::inject(
                 &i.targets,

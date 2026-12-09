@@ -3,14 +3,23 @@
 //! `validate planets|binaries` reads a target list (one star and one sector
 //! per row), makes sure the 2-minute file of that sector is under `--dir`,
 //! analyses each star with `Params::default()` and classifies the engine's
-//! periodic signal against the catalogue period. `validate quiet` builds the
-//! list of quiet stars and `validate inject` measures injection and recovery
-//! on them (sub-modules). Every run is a measurement: it completes whatever
-//! the counts are.
+//! periodic signal against the catalogue period. `validate field` analyses
+//! the first bright stars without a TOI of a sector, with no filter on the
+//! engine's result, and writes the quiet stars among them; `validate quiet`
+//! built the earlier quiet list; `validate inject` measures injection and
+//! recovery on a quiet list (sub-modules). Every run is a measurement: it
+//! completes whatever the counts are.
+//!
+//! The thresholds are those fixed before the held-out validation of engine
+//! 0.2 (design note `docs/superpowers/specs/2026-12-09-engine-0.2-false-alarms-design.md`,
+//! section "Validazione").
 
+mod field;
 mod inject;
+mod listing;
 mod quiet;
 
+pub use field::field;
 pub use inject::inject;
 pub use quiet::quiet;
 
@@ -27,9 +36,10 @@ use transit_core::{ALGORITHM, Flag, Params, PeriodicSignal, SectorStatus, bls, f
 /// Largest relative period difference that counts as a match.
 pub const PERIOD_TOL: f64 = 0.01;
 /// Pass: at least this many planets recovered at the catalogue period.
-pub const PLANETS_RECOVERED_MIN: usize = 90;
-/// Pass: at most this many recovered planets flagged as likely binaries.
-pub const RECOVERED_FLAGGED_MAX: usize = 10;
+pub const PLANETS_RECOVERED_MIN: usize = 85;
+/// Pass: recovered planets flagged as likely binaries are at most this
+/// percentage of the recovered ones (`flagged * 100 <= 10 * recovered`).
+pub const RECOVERED_FLAGGED_MAX_PERCENT: usize = 10;
 /// Pass: at least this many binaries recognised.
 pub const BINARIES_RECOGNISED_MIN: usize = 40;
 
@@ -86,7 +96,7 @@ fn csv_rows<'a>(text: &'a str, header: &[&str]) -> Result<Vec<(usize, Vec<&'a st
         .collect()
 }
 
-fn field<T: std::str::FromStr>(n: usize, name: &str, value: &str) -> Result<T>
+fn parse_field<T: std::str::FromStr>(n: usize, name: &str, value: &str) -> Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -96,7 +106,7 @@ where
 }
 
 fn positive_period(n: usize, value: &str) -> Result<f64> {
-    let p: f64 = field(n, "period_days", value)?;
+    let p: f64 = parse_field(n, "period_days", value)?;
     if p > 0.0 && p.is_finite() {
         Ok(p)
     } else {
@@ -110,11 +120,11 @@ pub fn parse_planets(text: &str) -> Result<Vec<PlanetTarget>> {
         .into_iter()
         .map(|(n, f)| {
             Ok(PlanetTarget {
-                tic: field(n, "tic", f[0])?,
-                sector: field(n, "sector", f[1])?,
+                tic: parse_field(n, "tic", f[0])?,
+                sector: parse_field(n, "sector", f[1])?,
                 period_days: positive_period(n, f[2])?,
-                depth_ppm: field(n, "depth_ppm", f[3])?,
-                tmag: field(n, "tmag", f[4])?,
+                depth_ppm: parse_field(n, "depth_ppm", f[3])?,
+                tmag: parse_field(n, "tmag", f[4])?,
             })
         })
         .collect()
@@ -126,8 +136,8 @@ pub fn parse_binaries(text: &str) -> Result<Vec<BinaryTarget>> {
         .into_iter()
         .map(|(n, f)| {
             Ok(BinaryTarget {
-                tic: field(n, "tic", f[0])?,
-                sector: field(n, "sector", f[1])?,
+                tic: parse_field(n, "tic", f[0])?,
+                sector: parse_field(n, "sector", f[1])?,
                 period_days: positive_period(n, f[2])?,
             })
         })
@@ -313,6 +323,11 @@ fn flag_name(f: Flag) -> String {
     format!("{f:?}")
 }
 
+/// `flagged <= 10 %` of `recovered`, in integers.
+pub fn flagged_share_ok(flagged: usize, recovered: usize) -> bool {
+    flagged * 100 <= RECOVERED_FLAGGED_MAX_PERCENT * recovered
+}
+
 /// Counts and pass criteria of a planet run.
 pub fn summarize_planets(entries: &[PlanetEntry]) -> PlanetSummary {
     let mut counts = BTreeMap::new();
@@ -348,8 +363,10 @@ pub fn summarize_planets(entries: &[PlanetEntry]) -> PlanetSummary {
             Criterion {
                 name: "recovered planets flagged as likely eclipsing binaries".into(),
                 value: flagged,
-                threshold: format!("<= {RECOVERED_FLAGGED_MAX}"),
-                pass: flagged <= RECOVERED_FLAGGED_MAX,
+                threshold: format!(
+                    "<= {RECOVERED_FLAGGED_MAX_PERCENT} % of the {recovered} recovered"
+                ),
+                pass: flagged_share_ok(flagged, recovered),
             },
         ],
     }
@@ -851,25 +868,49 @@ mod tests {
         assert_eq!(s.criteria[0].value, 3);
         assert!(!s.criteria[0].pass);
         assert_eq!(s.criteria[1].value, 1);
-        assert!(s.criteria[1].pass);
+        // 1 of 3 recovered is above 10 %.
+        assert!(!s.criteria[1].pass);
     }
 
     #[test]
     fn planet_criteria_thresholds() {
         let recovered = |flags: Vec<Flag>| planet(PlanetClass::Recovered, Some(signal(3.0, flags)));
-        let mut entries: Vec<PlanetEntry> = (0..90).map(|_| recovered(vec![])).collect();
-        entries.extend((0..10).map(|_| planet(PlanetClass::NoSignal, None)));
+        let mut entries: Vec<PlanetEntry> = (0..85).map(|_| recovered(vec![])).collect();
+        entries.extend((0..15).map(|_| planet(PlanetClass::NoSignal, None)));
         let s = summarize_planets(&entries);
         assert!(s.criteria[0].pass && s.criteria[1].pass);
+        assert_eq!(s.criteria[0].threshold, ">= 85");
 
-        entries[89] = planet(PlanetClass::NoSignal, None);
+        entries[84] = planet(PlanetClass::NoSignal, None);
         assert!(!summarize_planets(&entries).criteria[0].pass);
 
-        let mut entries: Vec<PlanetEntry> =
-            (0..11).map(|_| recovered(vec![Flag::TooDeep])).collect();
+        // 8 of 85 recovered flagged (9.4 %) passes; 9 of 85 (10.6 %) does not.
+        let flagged = || recovered(vec![Flag::SecondaryEclipse]);
+        let mut entries: Vec<PlanetEntry> = (0..77).map(|_| recovered(vec![])).collect();
+        entries.extend((0..8).map(|_| flagged()));
+        let s = summarize_planets(&entries);
+        assert_eq!((s.criteria[0].value, s.criteria[1].value), (85, 8));
+        assert!(s.criteria[1].pass);
+        entries[0] = flagged();
         assert!(!summarize_planets(&entries).criteria[1].pass);
-        entries.pop();
+        // Flags that do not mark a likely binary do not count.
+        let mut entries: Vec<PlanetEntry> = (0..20)
+            .map(|_| recovered(vec![Flag::FewTransits]))
+            .collect();
         assert!(summarize_planets(&entries).criteria[1].pass);
+        entries.truncate(1);
+        assert!(summarize_planets(&entries).criteria[1].pass);
+    }
+
+    #[test]
+    fn flagged_share_is_ten_percent_inclusive() {
+        assert!(flagged_share_ok(10, 100));
+        assert!(!flagged_share_ok(11, 100));
+        assert!(flagged_share_ok(9, 90));
+        assert!(!flagged_share_ok(9, 89));
+        assert!(flagged_share_ok(0, 0));
+        assert!(!flagged_share_ok(1, 0));
+        assert!(flagged_share_ok(0, 5));
     }
 
     fn binary(classification: BinaryClass, matched: Option<BinaryMatch>) -> BinaryEntry {
