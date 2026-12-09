@@ -1,1 +1,9 @@
+# Golden JSON/CSV files are compared byte for byte: keep LF on every
+# platform, whatever core.autocrlf says.
+* text=auto eol=lf
+
+# Binary files present in the repository (fixtures, plots, archives).
 *.fits binary
+*.png binary
+*.gz binary
+*.pyc binary
