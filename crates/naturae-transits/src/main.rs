@@ -75,8 +75,8 @@ struct FieldArgs {
     /// The analysed stars, `tic,sector,tmag` (CSV with `#` comment header).
     #[arg(long)]
     targets_out: PathBuf,
-    /// The first 20 analysed stars with no periodic signal and no dip, in
-    /// the format of `inject --targets`.
+    /// The first 20 analysed stars with no periodic signal, no dip and a
+    /// sector noise factor <= 2, in the format of `inject --targets`.
     #[arg(long)]
     quiet_out: PathBuf,
     /// Candidates analysed in parallel; default is half the cores.

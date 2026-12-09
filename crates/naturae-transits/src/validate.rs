@@ -980,4 +980,12 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"recovered_half\":1"), "{json}");
     }
+
+    #[test]
+    fn planet_record_carries_the_sector_noise_factor() {
+        let mut e = planet(PlanetClass::Recovered, None);
+        e.outcome.noise_factor = Some(1.75);
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains("\"noise_factor\":1.75"), "{json}");
+    }
 }

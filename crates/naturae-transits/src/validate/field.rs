@@ -11,11 +11,14 @@
 //! analysed star; the record ends there too, so it does not depend on how
 //! many candidates were analysed in parallel.
 //!
-//! Outputs: the JSON record of every examined candidate with the summary and
-//! the two criteria (periodic signals and dips per 100 analysed stars); the
-//! list of the analysed stars; and the quiet list for `validate inject`: the
-//! first [`QUIET_OUT_STARS`] analysed stars, in order, with neither a
-//! periodic signal nor a dip.
+//! Outputs: the JSON record of every examined candidate (with the sector
+//! `noise_factor`) and the summary with the three criteria (periodic signals
+//! per 100 analysed stars; periodic signals without a binary flag per 100
+//! analysed stars; dips not matching a periodic signal per 100 analysed
+//! star-sectors); the list of the analysed stars; and the quiet list for
+//! `validate inject`: the first [`QUIET_OUT_STARS`] analysed stars, in order,
+//! with neither a periodic signal nor a dip and a sector noise factor of at
+//! most [`QUIET_NOISE_FACTOR_MAX`].
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -35,8 +38,14 @@ use super::{SignalOut, write_output};
 
 /// Pass: stars with a periodic signal, at most this many per 100 analysed.
 pub const PERIODIC_MAX_PER_100: usize = 15;
-/// Pass: dips, at most this many per 100 analysed stars (star-sectors).
-pub const DIPS_MAX_PER_100: usize = 50;
+/// Pass: periodic signals without a likely-binary flag, at most this many
+/// per 100 analysed stars.
+pub const UNFLAGGED_PERIODIC_MAX_PER_100: usize = 5;
+/// Pass: dips not matching a periodic signal, at most this many per 100
+/// analysed star-sectors (one sector per star).
+pub const UNMATCHED_DIPS_MAX_PER_100: usize = 25;
+/// A quiet star has a sector noise factor of at most this.
+pub const QUIET_NOISE_FACTOR_MAX: f64 = 2.0;
 /// Length of the quiet list written for `validate inject`.
 pub const QUIET_OUT_STARS: usize = 20;
 
@@ -70,6 +79,9 @@ pub struct FieldStar {
     pub error: Option<String>,
     /// Set for analysed candidates (and those with insufficient data).
     pub n_points: Option<usize>,
+    /// Sector noise factor (F of a 2-hour box), set for analysed candidates
+    /// (and those with insufficient data, where it is 1).
+    pub noise_factor: Option<f64>,
     /// The periodic signal of the sector, if any.
     pub periodic: Option<SignalOut>,
     /// Every dip of the sector.
@@ -87,6 +99,7 @@ impl FieldStar {
             status: FieldStatus::Failed,
             error: None,
             n_points: None,
+            noise_factor: None,
             periodic: None,
             dips: Vec::new(),
             analysis_seconds: None,
@@ -120,6 +133,7 @@ impl FieldStar {
                     FieldStatus::InsufficientData
                 };
                 self.n_points = Some(run.n_points);
+                self.noise_factor = Some(run.noise_factor);
                 self.periodic = run.periodic.map(|s| SignalOut {
                     likely_eclipsing_binary: s.likely_eclipsing_binary(),
                     signal: s,
@@ -134,9 +148,28 @@ impl FieldStar {
         }
     }
 
-    /// Analysed, without a periodic signal and without dips.
-    pub fn is_quiet(&self) -> bool {
+    /// Analysed, without a periodic signal and without dips (whatever the
+    /// noise factor).
+    pub fn nothing_reported(&self) -> bool {
         self.status == FieldStatus::Analysed && self.periodic.is_none() && self.dips.is_empty()
+    }
+
+    /// Nothing reported, and a sector noise factor of at most
+    /// [`QUIET_NOISE_FACTOR_MAX`] (a missing one does not qualify).
+    pub fn is_quiet(&self) -> bool {
+        self.nothing_reported()
+            && self
+                .noise_factor
+                .is_some_and(|f| f <= QUIET_NOISE_FACTOR_MAX)
+    }
+
+    /// A periodic signal without a likely-binary flag.
+    pub fn has_unflagged_periodic(&self) -> bool {
+        self.status == FieldStatus::Analysed
+            && self
+                .periodic
+                .as_ref()
+                .is_some_and(|p| !p.signal.likely_eclipsing_binary())
     }
 }
 
@@ -192,18 +225,33 @@ pub struct FieldSummary {
     pub stars_with_periodic: usize,
     /// Stars whose periodic signal is flagged as a likely eclipsing binary.
     pub stars_with_periodic_likely_binary: usize,
+    /// Analysed stars whose periodic signal has no likely-binary flag.
+    pub stars_with_periodic_unflagged: usize,
+    /// All dips of the analysed stars.
     pub dips: usize,
     /// Dips that do not fall in a transit of their sector's periodic signal.
     pub dips_not_matching_periodic: usize,
     pub stars_with_dips: usize,
-    /// Analysed stars with neither a periodic signal nor a dip.
+    /// Analysed stars with neither a periodic signal nor a dip, whatever the
+    /// noise factor.
+    pub stars_nothing_reported: usize,
+    /// Of those, the ones excluded from the quiet list for a sector noise
+    /// factor above [`QUIET_NOISE_FACTOR_MAX`].
+    pub nothing_reported_noisy: usize,
+    /// Analysed stars with nothing reported and noise factor within the cut.
     pub quiet_stars: usize,
     pub criteria: Vec<PooledCriterion>,
 }
 
 /// At most `max` per 100 analysed stars: `count * 100 <= max * analysed`;
 /// not met without analysed stars.
-pub fn per_100_criterion(name: &str, count: usize, analysed: usize, max: usize) -> PooledCriterion {
+pub fn per_100_criterion(
+    name: &str,
+    unit: &str,
+    count: usize,
+    analysed: usize,
+    max: usize,
+) -> PooledCriterion {
     PooledCriterion {
         name: name.to_string(),
         numerator: count,
@@ -213,7 +261,7 @@ pub fn per_100_criterion(name: &str, count: usize, analysed: usize, max: usize) 
         } else {
             count as f64 / analysed as f64
         },
-        threshold: format!("<= {max} per 100 analysed stars"),
+        threshold: format!("<= {max} per 100 {unit}"),
         pass: analysed > 0 && count * 100 <= max * analysed,
     }
 }
@@ -228,6 +276,14 @@ pub fn summarize_field(stars: &[FieldStar], requested: usize) -> FieldSummary {
     let n = analysed.len();
     let with_periodic = analysed.iter().filter(|s| s.periodic.is_some()).count();
     let dips: usize = analysed.iter().map(|s| s.dips.len()).sum();
+    let unflagged = analysed
+        .iter()
+        .filter(|s| s.has_unflagged_periodic())
+        .count();
+    let unmatched: usize = analysed
+        .iter()
+        .map(|s| s.dips.iter().filter(|d| !d.matches_periodic).count())
+        .sum();
     FieldSummary {
         requested,
         complete: n >= requested,
@@ -251,21 +307,38 @@ pub fn summarize_field(stars: &[FieldStar], requested: usize) -> FieldSummary {
                     .is_some_and(|p| p.likely_eclipsing_binary)
             })
             .count(),
+        stars_with_periodic_unflagged: unflagged,
         dips,
-        dips_not_matching_periodic: analysed
-            .iter()
-            .map(|s| s.dips.iter().filter(|d| !d.matches_periodic).count())
-            .sum(),
+        dips_not_matching_periodic: unmatched,
         stars_with_dips: analysed.iter().filter(|s| !s.dips.is_empty()).count(),
+        stars_nothing_reported: analysed.iter().filter(|s| s.nothing_reported()).count(),
+        nothing_reported_noisy: analysed
+            .iter()
+            .filter(|s| s.nothing_reported() && !s.is_quiet())
+            .count(),
         quiet_stars: analysed.iter().filter(|s| s.is_quiet()).count(),
         criteria: vec![
             per_100_criterion(
                 "analysed stars with a periodic signal",
+                "analysed stars",
                 with_periodic,
                 n,
                 PERIODIC_MAX_PER_100,
             ),
-            per_100_criterion("dips on the analysed stars", dips, n, DIPS_MAX_PER_100),
+            per_100_criterion(
+                "periodic signals without a likely-binary flag",
+                "analysed stars",
+                unflagged,
+                n,
+                UNFLAGGED_PERIODIC_MAX_PER_100,
+            ),
+            per_100_criterion(
+                "dips not matching a periodic signal",
+                "analysed star-sectors",
+                unmatched,
+                n,
+                UNMATCHED_DIPS_MAX_PER_100,
+            ),
         ],
     }
 }
@@ -280,7 +353,12 @@ pub fn field_rule(sector: u16, n: usize) -> String {
          analysed with `analyze` on the unmodified file and the parameters in `params`. A candidate whose \
          sector has too few points, or whose file fails to download or read, is recorded and \
          does not count. The run stops once {n} stars are analysed. Quiet list: the first \
-         {QUIET_OUT_STARS} analysed stars, in this order, with no periodic signal and no dip.",
+         {QUIET_OUT_STARS} analysed stars, in this order, with no periodic signal, no dip, \
+         and a sector noise_factor (F of a 2-hour box, recorded per star) of at most \
+         {QUIET_NOISE_FACTOR_MAX:.1}. Criteria: stars with a periodic signal <= \
+         {PERIODIC_MAX_PER_100} per 100 analysed; periodic signals without a likely-binary flag \
+         <= {UNFLAGGED_PERIODIC_MAX_PER_100} per 100 analysed stars; dips not matching a \
+         periodic signal <= {UNMATCHED_DIPS_MAX_PER_100} per 100 analysed star-sectors.",
         sector_listing_url(sector)
     )
 }
@@ -329,8 +407,15 @@ fn csv_rule_lines(s: &mut String, sector: u16, n: usize, toi: (usize, usize), su
     );
     let _ = writeln!(
         s,
-        "# Analysed: {} stars, {} with a periodic signal, {} dips on {} stars, {} with neither.",
-        sum.stars_analysed, sum.stars_with_periodic, sum.dips, sum.stars_with_dips, sum.quiet_stars
+        "# Analysed: {} stars, {} with a periodic signal ({} without a binary flag), {} dips ({} not matching a periodic signal) on {} stars, {} with neither a signal nor a dip ({} of them with sector noise_factor > {QUIET_NOISE_FACTOR_MAX:.1}, not quiet).",
+        sum.stars_analysed,
+        sum.stars_with_periodic,
+        sum.stars_with_periodic_unflagged,
+        sum.dips,
+        sum.dips_not_matching_periodic,
+        sum.stars_with_dips,
+        sum.stars_nothing_reported,
+        sum.nothing_reported_noisy
     );
 }
 
@@ -369,7 +454,7 @@ pub fn targets_csv(h: &CsvHeader, sum: &FieldSummary, stars: &[FieldStar]) -> St
     csv_rule_lines(&mut s, h.sector, h.requested, h.toi, sum);
     let _ = writeln!(
         s,
-        "# Rows: the analysed stars, in listing order. Per-candidate records: {}. Column tmag: TESSMAG parsed as f64.",
+        "# Rows: the analysed stars, in listing order. Per-candidate records: {}. Column tmag: TESSMAG parsed as f64. Sector noise_factor of each star: field `noise_factor` of the records.",
         h.record
     );
     let analysed: Vec<&FieldStar> = stars
@@ -396,10 +481,20 @@ pub fn quiet_csv(h: &CsvHeader, sum: &FieldSummary, stars: &[FieldStar]) -> Stri
     );
     let _ = writeln!(
         s,
-        "#   signal and no dip ({} found). Per-candidate records: {}. The list is fixed once built.",
+        "#   signal and no dip and whose sector noise_factor (F of a 2-hour box) is <= {QUIET_NOISE_FACTOR_MAX:.1} ({} found). Per-candidate records: {}. The list is fixed once built.",
         quiet.len(),
         h.record
     );
+    let _ = writeln!(
+        s,
+        "# Excluded for noise_factor > {QUIET_NOISE_FACTOR_MAX:.1} although nothing was reported: {} of the analysed stars.",
+        sum.nothing_reported_noisy
+    );
+    let nf: Vec<String> = quiet
+        .iter()
+        .map(|q| format!("{}={:.3}", q.tic, q.noise_factor.unwrap_or(f64::NAN)))
+        .collect();
+    let _ = writeln!(s, "# noise_factor of the rows: {}", nf.join(" "));
     csv_rows(&mut s, &quiet);
     s
 }
@@ -570,12 +665,15 @@ pub fn field(
         summary.candidates_examined, summary.stars_analysed, summary.rejected, summary.not_counted
     );
     println!(
-        "periodic signals {} ({} likely binaries); dips {} on {} stars ({} not matching a periodic signal); quiet {}",
+        "periodic signals {} ({} likely binaries, {} without a flag); dips {} on {} stars ({} not matching a periodic signal); nothing reported {} ({} excluded for noise factor > {QUIET_NOISE_FACTOR_MAX:.1}); quiet {}",
         summary.stars_with_periodic,
         summary.stars_with_periodic_likely_binary,
+        summary.stars_with_periodic_unflagged,
         summary.dips,
         summary.stars_with_dips,
         summary.dips_not_matching_periodic,
+        summary.stars_nothing_reported,
+        summary.nothing_reported_noisy,
         summary.quiet_stars
     );
     for c in &summary.criteria {
@@ -654,6 +752,7 @@ mod tests {
         Ok(CleanRun {
             status,
             n_points: 15000,
+            noise_factor: 1.0,
             periodic: periodic.then(|| signal(vec![])),
             dips: dips.iter().map(|&m| dip(m)).collect(),
             seconds: 1.0,
@@ -665,6 +764,24 @@ mod tests {
         let mut s = FieldStar::new(tic, 14, format!("k{tic}"));
         assert!(s.apply_screen(Screen::Pass(9.5)));
         s.apply_run(run(SectorStatus::Analysed, periodic, dips));
+        s
+    }
+
+    /// An analysed star with the given sector noise factor.
+    fn analysed_nf(tic: u64, periodic: bool, dips: &[bool], noise_factor: f64) -> FieldStar {
+        let mut s = analysed(tic, periodic, dips);
+        s.noise_factor = Some(noise_factor);
+        s
+    }
+
+    /// An analysed star whose periodic signal is flagged as a binary.
+    fn analysed_flagged(tic: u64) -> FieldStar {
+        let mut s = analysed(tic, true, &[]);
+        let mut p = s.periodic.take().unwrap();
+        p.signal = signal(vec![transit_core::Flag::SecondaryEclipse]);
+        p.likely_eclipsing_binary = p.signal.likely_eclipsing_binary();
+        assert!(p.likely_eclipsing_binary);
+        s.periodic = Some(p);
         s
     }
 
@@ -698,6 +815,7 @@ mod tests {
         assert_eq!(a.status, FieldStatus::Analysed);
         assert_eq!(a.tmag, Some(9.5));
         assert_eq!(a.n_points, Some(15000));
+        assert_eq!(a.noise_factor, Some(1.0));
         assert_eq!(a.dips.len(), 2);
         assert!(!a.is_quiet());
         assert!(analysed(6, false, &[]).is_quiet());
@@ -718,6 +836,7 @@ mod tests {
         s.apply_run(Ok(CleanRun {
             status: SectorStatus::Analysed,
             n_points: 100,
+            noise_factor: 1.0,
             periodic: Some(signal(vec![transit_core::Flag::SecondaryEclipse])),
             dips: vec![],
             seconds: 0.0,
@@ -780,6 +899,39 @@ mod tests {
     }
 
     #[test]
+    fn quiet_needs_noise_factor_at_most_two() {
+        assert!(analysed_nf(1, false, &[], 2.0).is_quiet());
+        assert!(analysed_nf(1, false, &[], 1.0).is_quiet());
+        let noisy = analysed_nf(2, false, &[], 2.01);
+        assert!(!noisy.is_quiet());
+        assert!(noisy.nothing_reported());
+        // A signal or a dip excludes the star whatever the noise factor.
+        assert!(!analysed_nf(3, true, &[], 1.0).is_quiet());
+        assert!(!analysed_nf(4, false, &[true], 1.0).is_quiet());
+        // No noise factor, no quiet star.
+        let mut none = analysed(5, false, &[]);
+        none.noise_factor = None;
+        assert!(!none.is_quiet());
+        // Selection skips the noisy ones and keeps order; the count says why.
+        let stars = vec![
+            analysed_nf(10, false, &[], 1.1),
+            analysed_nf(11, false, &[], 3.5),
+            analysed_nf(12, true, &[], 1.0),
+            analysed_nf(13, false, &[], 2.0),
+            analysed_nf(14, false, &[], 2.5),
+            analysed_nf(15, false, &[], 0.9),
+        ];
+        let q: Vec<u64> = quiet_stars(&stars, 20).iter().map(|x| x.tic).collect();
+        assert_eq!(q, vec![10, 13, 15]);
+        let q: Vec<u64> = quiet_stars(&stars, 2).iter().map(|x| x.tic).collect();
+        assert_eq!(q, vec![10, 13]);
+        let sum = summarize_field(&stars, 6);
+        assert_eq!(sum.stars_nothing_reported, 5);
+        assert_eq!(sum.nothing_reported_noisy, 2);
+        assert_eq!(sum.quiet_stars, 3);
+    }
+
+    #[test]
     fn summary_counts() {
         let s = summarize_field(&mixed(), 4);
         assert!(s.complete);
@@ -802,41 +954,76 @@ mod tests {
         assert_eq!(s.stars_analysed, 4);
         assert_eq!(s.stars_with_periodic, 1);
         assert_eq!(s.stars_with_periodic_likely_binary, 0);
+        assert_eq!(s.stars_with_periodic_unflagged, 1);
+        assert_eq!((s.stars_nothing_reported, s.nothing_reported_noisy), (2, 0));
         assert_eq!(s.dips, 3);
         assert_eq!(s.dips_not_matching_periodic, 2);
         assert_eq!(s.stars_with_dips, 2);
         assert_eq!(s.quiet_stars, 2);
-        // 1 periodic in 4: 25 per 100, above 15. 3 dips in 4: 75 per 100.
+        // 1 periodic in 4: 25 per 100, above 15; 1 of them unflagged: above 5;
+        // 2 unmatched dips (of 3) in 4: 50 per 100, above 25.
+        assert_eq!(s.criteria.len(), 3);
         assert_eq!((s.criteria[0].numerator, s.criteria[0].denominator), (1, 4));
         assert!(!s.criteria[0].pass);
-        assert_eq!((s.criteria[1].numerator, s.criteria[1].denominator), (3, 4));
+        assert_eq!((s.criteria[1].numerator, s.criteria[1].denominator), (1, 4));
         assert!(!s.criteria[1].pass);
+        assert_eq!((s.criteria[2].numerator, s.criteria[2].denominator), (2, 4));
+        assert!(!s.criteria[2].pass);
         assert!(!summarize_field(&mixed(), 5).complete);
     }
 
     #[test]
     fn per_100_thresholds_are_inclusive() {
-        let p = |k: usize, n: usize| per_100_criterion("x", k, n, PERIODIC_MAX_PER_100).pass;
-        assert!(p(15, 100));
-        assert!(!p(16, 100));
-        assert!(p(0, 100));
-        assert!(p(3, 20));
-        assert!(!p(4, 20));
-        assert!(!p(0, 0));
-        let d = |k: usize, n: usize| per_100_criterion("x", k, n, DIPS_MAX_PER_100).pass;
-        assert!(d(50, 100));
-        assert!(!d(51, 100));
-        assert!(d(49, 99));
-        assert!(!d(50, 99));
-        // Run-level: 15 periodic and 50 dips in 100 stars pass.
-        let mut stars: Vec<FieldStar> = (0..100)
-            .map(|i| analysed(i, i < 15, if i < 50 { &[false] } else { &[] }))
-            .collect();
+        let c = |k: usize, n: usize, max: usize| per_100_criterion("x", "u", k, n, max).pass;
+        assert!(c(15, 100, PERIODIC_MAX_PER_100));
+        assert!(!c(16, 100, PERIODIC_MAX_PER_100));
+        assert!(c(0, 100, PERIODIC_MAX_PER_100));
+        assert!(c(3, 20, PERIODIC_MAX_PER_100));
+        assert!(!c(4, 20, PERIODIC_MAX_PER_100));
+        assert!(!c(0, 0, PERIODIC_MAX_PER_100));
+        assert!(c(5, 100, UNFLAGGED_PERIODIC_MAX_PER_100));
+        assert!(!c(6, 100, UNFLAGGED_PERIODIC_MAX_PER_100));
+        assert!(c(1, 20, UNFLAGGED_PERIODIC_MAX_PER_100));
+        assert!(!c(1, 19, UNFLAGGED_PERIODIC_MAX_PER_100));
+        assert!(c(25, 100, UNMATCHED_DIPS_MAX_PER_100));
+        assert!(!c(26, 100, UNMATCHED_DIPS_MAX_PER_100));
+        assert!(c(24, 99, UNMATCHED_DIPS_MAX_PER_100));
+        assert!(!c(25, 99, UNMATCHED_DIPS_MAX_PER_100));
+    }
+
+    /// 100 stars: 15 with a periodic signal (5 unflagged, 10 flagged), 25
+    /// unmatched dips, 40 matched dips on other stars.
+    fn boundary_run() -> Vec<FieldStar> {
+        (0..100u64)
+            .map(|i| match i {
+                0..5 => analysed(i, true, &[]),
+                5..15 => analysed_flagged(i),
+                15..40 => analysed(i, false, &[false]),
+                40..80 => analysed(i, false, &[true]),
+                _ => analysed(i, false, &[]),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn run_level_criteria_at_the_boundary() {
+        let mut stars = boundary_run();
         let s = summarize_field(&stars, 100);
+        assert_eq!(s.stars_with_periodic, 15);
+        assert_eq!(s.stars_with_periodic_unflagged, 5);
+        assert_eq!(s.stars_with_periodic_likely_binary, 10);
+        assert_eq!((s.dips, s.dips_not_matching_periodic), (65, 25));
         assert!(s.criteria.iter().all(|c| c.pass), "{:?}", s.criteria);
+        // One more unflagged signal: all three counts cross at once.
         stars[99] = analysed(99, true, &[false]);
         let s = summarize_field(&stars, 100);
         assert!(s.criteria.iter().all(|c| !c.pass), "{:?}", s.criteria);
+        // A flagged signal and a matched dip only break the first criterion.
+        let mut stars = boundary_run();
+        stars[99] = analysed_flagged(99);
+        let s = summarize_field(&stars, 100);
+        let pass: Vec<bool> = s.criteria.iter().map(|c| c.pass).collect();
+        assert_eq!(pass, vec![false, true, true]);
     }
 
     fn header() -> CsvHeader<'static> {
@@ -865,10 +1052,27 @@ mod tests {
 
         let q = quiet_csv(&header(), &sum, &stars);
         assert!(q.contains("(2 found)"));
+        assert!(q.contains("noise_factor"), "{q}");
+        assert!(q.contains("2=1.000 9=1.000"), "{q}");
         let rows = parse_quiet(&q).unwrap();
         let tics: Vec<u64> = rows.iter().map(|r| r.tic).collect();
         assert_eq!(tics, vec![2, 9]);
         assert_eq!(rows[0].sector, 14);
+    }
+
+    #[test]
+    fn quiet_csv_skips_noisy_stars_and_says_how_many() {
+        let stars = vec![
+            analysed_nf(1, false, &[], 1.5),
+            analysed_nf(2, false, &[], 2.5),
+            analysed_nf(3, false, &[], 2.0),
+        ];
+        let sum = summarize_field(&stars, 3);
+        let q = quiet_csv(&header(), &sum, &stars);
+        assert!(q.contains("<= 2.0 (2 found)"), "{q}");
+        assert!(q.contains("Excluded for noise_factor > 2.0 although nothing was reported: 1"));
+        let rows = parse_quiet(&q).unwrap();
+        assert_eq!(rows.iter().map(|r| r.tic).collect::<Vec<_>>(), vec![1, 3]);
     }
 
     #[test]
@@ -890,6 +1094,9 @@ mod tests {
             "{r}"
         );
         assert!(r.contains("No filter on the engine's result"), "{r}");
+        assert!(r.contains("noise_factor"), "{r}");
+        assert!(r.contains("at most 2.0"), "{r}");
+        assert!(r.contains("without a likely-binary flag"), "{r}");
     }
 
     #[test]
@@ -898,6 +1105,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"status\":\"analysed\""), "{json}");
         assert!(json.contains("\"likely_eclipsing_binary\":false"), "{json}");
+        assert!(json.contains("\"noise_factor\":1.0"), "{json}");
         assert!(json.contains("\"period_days\":2.0"), "{json}");
         let json = serde_json::to_string(&rejected(1, Screen::HasToi)).unwrap();
         assert!(json.contains("\"status\":\"has_toi\""), "{json}");

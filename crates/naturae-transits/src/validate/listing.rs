@@ -189,6 +189,9 @@ pub fn read_tmag(key: &str, local: &Path) -> Result<Option<f64>> {
 pub struct CleanRun {
     pub status: SectorStatus,
     pub n_points: usize,
+    /// Sector noise factor of the report (F of a 2-hour box; 1 when the
+    /// sector has insufficient data).
+    pub noise_factor: f64,
     pub periodic: Option<PeriodicSignal>,
     pub dips: Vec<SingleDip>,
     pub seconds: f64,
@@ -226,6 +229,7 @@ pub fn download_and_analyse(
                 Ok(CleanRun {
                     status: summary.status.clone(),
                     n_points: summary.n_points,
+                    noise_factor: summary.noise_factor,
                     periodic: report.periodic.first().cloned(),
                     dips: report.dips,
                     seconds: start.elapsed().as_secs_f64(),

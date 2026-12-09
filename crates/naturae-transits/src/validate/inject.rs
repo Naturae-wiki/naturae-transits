@@ -51,6 +51,9 @@ pub const SINGLE_RECOVERY_MIN_PERCENT: usize = 80;
 /// Pass: at most this percentage of the analysed single-dip trials (all
 /// depths) report a periodic signal.
 pub const SINGLE_TO_PERIODIC_MAX_PERCENT: usize = 5;
+/// Pass: recovered periodic injections flagged as likely eclipsing binaries,
+/// at most this percent of the recovered.
+pub const PERIODIC_FLAGGED_MAX_PERCENT: usize = 5;
 
 /// One injected signal; `index` numbers them for the seed.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -366,6 +369,10 @@ pub struct CleanCounts {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InjectSummary {
+    /// Periodic injections recovered, all depths and periods.
+    pub periodic_recovered: usize,
+    /// Of those, the ones whose signal is flagged as a likely eclipsing binary.
+    pub periodic_recovered_flagged_binary: usize,
     pub periodic: Vec<PeriodicCell>,
     pub single: Vec<DipCell>,
     pub clean: CleanCounts,
@@ -478,6 +485,20 @@ pub fn summarize(trials: &[Trial], clean: &[CleanStar]) -> InjectSummary {
         .iter()
         .fold((0, 0), |(k, n), c| (k + c.periodic_signals, n + c.analysed));
 
+    let recovered_periodic: Vec<&Trial> = trials
+        .iter()
+        .filter(|t| matches!(t.injection, Injection::Periodic { .. }) && t.recovered)
+        .collect();
+    let recovered_flagged = recovered_periodic
+        .iter()
+        .filter(|t| {
+            t.run
+                .as_ref()
+                .and_then(|r| r.signal.as_ref())
+                .is_some_and(|s| s.likely_eclipsing_binary)
+        })
+        .count();
+
     let analysed: Vec<&SectorRun> = clean
         .iter()
         .filter_map(|c| c.run.as_ref())
@@ -508,7 +529,15 @@ pub fn summarize(trials: &[Trial], clean: &[CleanStar]) -> InjectSummary {
                 s_analysed,
                 SINGLE_TO_PERIODIC_MAX_PERCENT,
             ),
+            max_percent_criterion(
+                "recovered periodic injections flagged as likely eclipsing binaries, all depths and periods",
+                recovered_flagged,
+                recovered_periodic.len(),
+                PERIODIC_FLAGGED_MAX_PERCENT,
+            ),
         ],
+        periodic_recovered: recovered_periodic.len(),
+        periodic_recovered_flagged_binary: recovered_flagged,
         periodic,
         single,
         clean: counts,
@@ -679,10 +708,10 @@ struct Design {
     periods_days: [f64; 4],
     dip_depths_ppm: [f64; 3],
     dip_duration_hours: f64,
-    rules: [&'static str; 7],
+    rules: [&'static str; 8],
 }
 
-const RULES: [&str; 7] = [
+const RULES: [&str; 8] = [
     "flux: raw PDCSAP_FLUX multiplied by the model, nothing else scaled; then \
      analyze::analyze_sector with the parameters in `params`, the per-sector pipeline of analyze",
     "trapezoid: full duration T, flat bottom 1 - depth, linear ingress and egress of T/10 each \
@@ -697,6 +726,8 @@ const RULES: [&str; 7] = [
     "single dip recovered: a dip with |t0 - t_inj| <= 0.05 d and near_gap == false",
     "single dip turned periodic: the modified sector, analysed, reports a periodic signal at \
      any period; counted over the analysed single-dip trials of all depths",
+    "periodic flagged: among the recovered periodic trials of all depths and periods, those whose \
+     recovered signal has likely_eclipsing_binary set; at most 5 % of the recovered",
 ];
 
 #[derive(Debug, Serialize)]
@@ -739,6 +770,10 @@ fn print_summary(s: &InjectSummary) {
             c.depth_ppm, c.recovered, c.trials, c.counts, c.periodic_signals, c.analysed
         );
     }
+    println!(
+        "recovered periodic injections: {}, flagged as likely eclipsing binaries: {}",
+        s.periodic_recovered, s.periodic_recovered_flagged_binary
+    );
     println!(
         "unmodified quiet sectors: {} star-sectors, {} dips, {} periodic signals",
         s.clean.star_sectors, s.clean.dips, s.clean.periodic_signals
@@ -1196,9 +1231,13 @@ mod tests {
         assert_eq!((c[1].numerator, c[1].denominator), (16, 20));
         assert!(c[1].pass);
         // Trials without a run are not analysed: no denominator, not met.
-        assert_eq!(c.len(), 3);
+        assert_eq!(c.len(), 4);
         assert_eq!((c[2].numerator, c[2].denominator), (0, 0));
         assert!(!c[2].pass);
+        // Recovered periodic trials without a run carry no flag.
+        assert_eq!(c[3].numerator, 0);
+        assert_eq!(c[3].denominator, s.periodic_recovered);
+        assert!(c[3].pass);
         assert_eq!(s.single[0].recovered, 0);
         assert_eq!(s.single[0].counts[&DipClass::NoDip], 10);
         // The unmodified sectors are still counted, for information.
@@ -1246,6 +1285,49 @@ mod tests {
             .collect();
         let c = &summarize(&periodic, &[]).criteria[2];
         assert_eq!((c.numerator, c.denominator), (0, 0));
+    }
+
+    /// A recovered (or missed) periodic trial whose signal is flagged or not.
+    fn periodic_trial(index: usize, recovered: bool, flagged: bool) -> Trial {
+        let inj = injections()
+            .into_iter()
+            .filter(|i| matches!(i, Injection::Periodic { .. }))
+            .nth(index % 20)
+            .unwrap();
+        let mut t = trial(inj, recovered);
+        let mut run = sector_run(SectorStatus::Analysed, true);
+        run.signal.as_mut().unwrap().likely_eclipsing_binary = flagged;
+        t.run = Some(run);
+        t
+    }
+
+    #[test]
+    fn flagged_recovered_criterion_counts_and_boundary() {
+        let flagged_idx = |k: usize, n: usize| -> InjectSummary {
+            let mut trials: Vec<Trial> = (0..n).map(|i| periodic_trial(i, true, i < k)).collect();
+            // Unrecovered flagged trials and single dips do not count.
+            trials.push(periodic_trial(0, false, true));
+            trials.push(single_trial(5000.0, SectorStatus::Analysed, true));
+            summarize(&trials, &[])
+        };
+        let s = flagged_idx(5, 100);
+        assert_eq!(
+            (s.periodic_recovered, s.periodic_recovered_flagged_binary),
+            (100, 5)
+        );
+        let c = &s.criteria[3];
+        assert_eq!((c.numerator, c.denominator), (5, 100));
+        assert!(c.pass, "{c:?}");
+        let s = flagged_idx(6, 100);
+        assert_eq!(s.periodic_recovered_flagged_binary, 6);
+        assert!(!s.criteria[3].pass);
+        // 1 of 20 is exactly 5 %; 1 of 19 is above.
+        assert!(flagged_idx(1, 20).criteria[3].pass);
+        assert!(!flagged_idx(1, 19).criteria[3].pass);
+        // Nothing recovered: not met.
+        let s = summarize(&[periodic_trial(0, false, false)], &[]);
+        assert_eq!(s.periodic_recovered, 0);
+        assert!(!s.criteria[3].pass);
     }
 
     #[test]
