@@ -6,7 +6,7 @@ use crate::fits::FitsError;
 use crate::types::{
     LightCurve, Params, PeriodicSignal, Report, SectorData, SectorStatus, SectorSummary, SingleDip,
 };
-use crate::{bls, dips, fits, prepare, vet};
+use crate::{bls, dips, events, fits, prepare, vet};
 
 /// Why a star could not be analysed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,7 +38,8 @@ pub struct SectorAnalysis {
     pub clean: Option<LightCurve>,
 }
 
-/// The per-sector pipeline: clean, box search, threshold, vetting, dips.
+/// The per-sector pipeline: clean; noise-aware box search, threshold on the
+/// corrected snr, two-event rule, vetting; dips.
 pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
     let Some(lc) = prepare::clean_sector(raw, p) else {
         return SectorAnalysis {
@@ -54,9 +55,13 @@ pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
         (Some(first), Some(last)) => last - first,
         _ => 0.0,
     };
-    let signal = bls::search(&lc, p)
-        .filter(|peak| peak.snr >= p.periodic_snr_min)
-        .map(|peak| vet::vet_periodic(raw.sector, &lc, &peak, p));
+    let signal = bls::search_noise_aware(&lc, p)
+        .filter(|na| na.snr >= p.periodic_snr_min)
+        .filter(|na| {
+            let k = &na.peak;
+            events::two_event_ok(&events::events(&lc, k.period, k.t0, k.duration, p), p)
+        })
+        .map(|na| vet::vet_periodic(raw.sector, &lc, &na.peak, na.noise_factor, p));
     let dips = dips::search(raw.sector, &lc, signal.as_ref(), p);
     SectorAnalysis {
         status: SectorStatus::Analysed,
@@ -160,9 +165,9 @@ mod tests {
     // A change to either digest below means the engine's output changed,
     // which requires bumping `ALGORITHM` in `lib.rs`. These values must be
     // identical on Linux, macOS and Windows.
-    const FIXTURE_DIGEST: &str = "d01ee0ac8e24e722e3d9f45abbdc5c1920a4eb093c19f08d74e08d2cb0881736";
+    const FIXTURE_DIGEST: &str = "faaaf6585d2a577c25f3a43b9f2cf7886042d49510d3d9799cafa6760d9c8ad9";
     const SYNTHETIC_DIGEST: &str =
-        "fc3d5dc76c40545f12ea60d562633ad9588504ccc86454320f64ad71cf92fed1";
+        "5a0ad1a989eea0c4879c621c2d2b2f7fefcad18b7bd1847c0aab953daa7e3d5b";
 
     fn sector_file(tic: u64, sector: u16, start: f64, seed: u64, inject: bool) -> Vec<u8> {
         let mut lc: LightCurve = flat_curve(start, 27.0, 2.0, 5e-4, seed);
@@ -270,6 +275,105 @@ mod tests {
         assert_eq!(sig.sector, 2);
         assert!((sig.period_days - 3.7).abs() < 0.04, "{}", sig.period_days);
         assert!(fwd.dips.iter().all(|d: &SingleDip| d.sector != 1));
+    }
+
+    fn sector(lc: LightCurve) -> SectorData {
+        SectorData {
+            tic: 9,
+            sector: 4,
+            quality: vec![0; lc.time.len()],
+            time: lc.time,
+            flux: lc.flux,
+            flux_err: lc.flux_err,
+        }
+    }
+
+    #[test]
+    fn periodic_box_is_found_with_its_noise_factor() {
+        let p = Params::default();
+        let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 31);
+        inject_box(&mut lc, 3.7, 1326.3, 0.125, 0.002);
+        let a = analyze_sector(&sector(lc), &p);
+        let s = a.signal.expect("periodic signal");
+        assert!((s.period_days - 3.7).abs() / 3.7 < 2e-3, "{s:?}");
+        // F is measured on the whole cleaned curve, transits included: the
+        // detrending lifts the flux around a deep transit, so F is above 1
+        // here even on white noise.
+        assert!(s.noise_factor >= 1.0 && s.noise_factor < 1.6, "{s:?}");
+        assert_eq!(s.snr.to_bits(), (s.snr_white / s.noise_factor).to_bits());
+        assert!(s.snr >= p.periodic_snr_min);
+        assert!(s.flags.is_empty(), "{s:?}");
+        assert!(a.dips.iter().all(|d| d.matches_periodic), "{:?}", a.dips);
+    }
+
+    #[test]
+    fn single_box_is_a_dip_not_a_periodic_signal() {
+        let p = Params::default();
+        let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 32);
+        inject_box(&mut lc, 1000.0, 1338.2, 0.15, 0.004);
+        let raw = sector(lc);
+        // The box alone pairs with another epoch, white and noise-aware;
+        // the two-event rule is what rejects it.
+        let clean = prepare::clean_sector(&raw, &p).unwrap();
+        let white = bls::search(&clean, &p).unwrap();
+        assert!(white.snr >= p.periodic_snr_min, "{white:?}");
+        let na = bls::search_noise_aware(&clean, &p).unwrap();
+        assert!(na.snr >= p.periodic_snr_min, "{na:?}");
+        let k = na.peak;
+        let ev = events::events(&clean, k.period, k.t0, k.duration, &p);
+        assert!(!events::two_event_ok(&ev, &p), "{ev:?}");
+        let a = analyze_sector(&raw, &p);
+        assert_eq!(a.signal, None);
+        assert_eq!(a.dips.len(), 1, "{:?}", a.dips);
+        let d = &a.dips[0];
+        assert!((d.t0_btjd - 1338.2).abs() < 0.05, "{d:?}");
+        assert!(!d.matches_periodic);
+    }
+
+    #[test]
+    fn odd_parameters_give_neutral_sectors() {
+        let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 33);
+        inject_box(&mut lc, 3.7, 1326.3, 0.125, 0.002);
+        let raw = sector(lc);
+        let variants = [
+            Params {
+                cadence_minutes: 0.0,
+                ..Params::default()
+            },
+            Params {
+                cadence_minutes: f64::NAN,
+                ..Params::default()
+            },
+            Params {
+                event_cover_min: f64::NAN,
+                ..Params::default()
+            },
+            Params {
+                event_depth_ratio_min: f64::INFINITY,
+                ..Params::default()
+            },
+            Params {
+                duration_bins: vec![],
+                ..Params::default()
+            },
+            Params {
+                periodic_snr_min: f64::NAN,
+                ..Params::default()
+            },
+        ];
+        for p in &variants {
+            let a = analyze_sector(&raw, p);
+            assert_eq!(a.status, SectorStatus::Analysed);
+            assert_eq!(a.signal, None, "{p:?}");
+        }
+        for n in [0, 100_000] {
+            let p = Params {
+                noise_min_points: n,
+                ..Params::default()
+            };
+            let a = analyze_sector(&raw, &p);
+            assert!(a.signal.is_some(), "noise_min_points {n}");
+        }
     }
 
     #[test]

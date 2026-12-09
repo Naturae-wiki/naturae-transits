@@ -39,8 +39,15 @@ impl Metrics {
     }
 }
 
-/// Runs the checks on the peak found by the box search.
-pub fn vet_periodic(sector: u16, lc: &LightCurve, peak: &BlsPeak, p: &Params) -> PeriodicSignal {
+/// Runs the checks on the peak found by the box search. `peak` holds the
+/// white statistics; the reported `snr` is `peak.snr / noise_factor`.
+pub fn vet_periodic(
+    sector: u16,
+    lc: &LightCurve,
+    peak: &BlsPeak,
+    noise_factor: f64,
+    p: &Params,
+) -> PeriodicSignal {
     let m = metrics(lc, peak, p);
     let mut flags = Vec::new();
     if m.odd_even_sigma > p.odd_even_sigma_max {
@@ -68,7 +75,9 @@ pub fn vet_periodic(sector: u16, lc: &LightCurve, peak: &BlsPeak, p: &Params) ->
         duration_days: peak.duration,
         depth: peak.depth,
         depth_err: peak.depth_err,
-        snr: peak.snr,
+        snr: peak.snr / noise_factor,
+        snr_white: peak.snr,
+        noise_factor,
         sde: peak.sde,
         n_transits: m.n_transits,
         odd_depth: m.odd_depth,
@@ -281,7 +290,18 @@ mod tests {
     }
 
     fn vet(lc: &LightCurve, pk: &BlsPeak) -> PeriodicSignal {
-        vet_periodic(7, lc, pk, &Params::default())
+        vet_periodic(7, lc, pk, 1.0, &Params::default())
+    }
+
+    #[test]
+    fn snr_is_divided_by_the_noise_factor() {
+        let mut lc = curve(11);
+        inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
+        let s = vet_periodic(7, &lc, &peak(PERIOD, T0, 0.003), 2.5, &Params::default());
+        assert_eq!(s.snr_white, 20.0);
+        assert_eq!(s.noise_factor, 2.5);
+        assert_eq!(s.snr, 8.0);
+        assert_eq!(s.depth_err, 1e-5);
     }
 
     #[test]

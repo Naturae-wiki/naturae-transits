@@ -234,7 +234,9 @@ pub struct SignalOut {
     pub likely_eclipsing_binary: bool,
 }
 
-/// Best box of the sector when it stayed below `periodic_snr_min`.
+/// Best box of the white search (`bls::search`), for sectors without a
+/// reported signal: below `periodic_snr_min`, or rejected by the
+/// noise-aware threshold or the two-event rule.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct WeakPeak {
     pub period_days: f64,
@@ -671,6 +673,8 @@ mod tests {
             depth: 0.01,
             depth_err: 0.001,
             snr: 20.0,
+            snr_white: 20.0,
+            noise_factor: 1.0,
             sde: 10.0,
             n_transits: 5,
             odd_depth: 0.01,

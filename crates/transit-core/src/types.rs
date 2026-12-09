@@ -116,8 +116,14 @@ pub struct PeriodicSignal {
     pub t0_btjd: f64,
     pub duration_days: f64,
     pub depth: f64,
+    /// White error: from `flux_err` alone.
     pub depth_err: f64,
+    /// `snr_white / noise_factor`; the threshold applies to this.
     pub snr: f64,
+    /// `depth / depth_err`, as if the points were independent.
+    pub snr_white: f64,
+    /// Noise factor `F` of the box duration ([`crate::noise`]).
+    pub noise_factor: f64,
     pub sde: f64,
     pub n_transits: u32,
     pub odd_depth: f64,
@@ -148,8 +154,14 @@ pub struct SingleDip {
     pub t0_btjd: f64,
     pub duration_days: f64,
     pub depth: f64,
+    /// White error: from `flux_err` alone.
     pub depth_err: f64,
+    /// `snr_white / noise_factor`; the threshold applies to this.
     pub snr: f64,
+    /// `depth / depth_err`, as if the points were independent.
+    pub snr_white: f64,
+    /// Noise factor `F` of the dip duration ([`crate::noise`]).
+    pub noise_factor: f64,
     pub n_points: u32,
     pub shape_ratio: f64,
     pub near_gap: bool,
@@ -179,6 +191,8 @@ mod tests {
             depth: 0.01,
             depth_err: 0.001,
             snr: 10.0,
+            snr_white: 12.0,
+            noise_factor: 1.2,
             sde: 9.0,
             n_transits: 5,
             odd_depth: 0.01,
@@ -240,6 +254,8 @@ mod tests {
                 depth: 0.003,
                 depth_err: 0.0004,
                 snr: 8.5,
+                snr_white: 8.5,
+                noise_factor: 1.0,
                 n_points: 140,
                 shape_ratio: 1.1,
                 near_gap: false,

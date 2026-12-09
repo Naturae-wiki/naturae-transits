@@ -641,8 +641,8 @@ struct Design {
 }
 
 const RULES: [&str; 6] = [
-    "flux: raw PDCSAP_FLUX multiplied by the model, nothing else scaled; then clean_sector, \
-     bls::search (snr >= periodic_snr_min), vet::vet_periodic, dips::search with Params::default()",
+    "flux: raw PDCSAP_FLUX multiplied by the model, nothing else scaled; then \
+     analyze::analyze_sector with Params::default(), the per-sector pipeline of analyze",
     "trapezoid: full duration T, flat bottom 1 - depth, linear ingress and egress of T/10 each \
      inside T; periodic T = 0.1 * period^(1/3) d, single T = 4 h",
     "seed: Rng::new(seed ^ tic ^ index); index numbers the periodic cells from 0 (depths outer, \
@@ -985,6 +985,8 @@ mod tests {
             depth: 0.002,
             depth_err: 0.0001,
             snr: 20.0,
+            snr_white: 20.0,
+            noise_factor: 1.0,
             n_points: 120,
             shape_ratio: 1.0,
             near_gap,

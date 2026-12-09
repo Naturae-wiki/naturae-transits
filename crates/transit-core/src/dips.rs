@@ -1,29 +1,27 @@
 //! Single-dip search.
 
 use crate::bls::{box_fit, weighted};
-use crate::noise::{Prefix, box_series};
+use crate::noise::{BoxStat, Prefix, box_series, factor_of};
 use crate::types::SingleDip;
 use crate::vet::has_gap_near;
 use crate::{LightCurve, Params, PeriodicSignal};
 
 /// A window that passed the signal-to-noise cut.
 struct Candidate {
+    /// `box.snr / noise_factor`
     snr: f64,
     t0: f64,
     duration: f64,
-    depth: f64,
-    depth_err: f64,
-    /// Index of the centre point.
-    centre: usize,
-    /// Window `lo..hi` in the weighted arrays.
-    lo: usize,
-    hi: usize,
+    noise_factor: f64,
+    b: BoxStat,
 }
 
 /// Finds one-off dips: a box of every trial duration is centred on every
-/// point; windows with `snr >= single_snr_min` are taken best first,
-/// skipping those that overlap an accepted one, up to `max_single_dips`.
-/// The result is sorted by time.
+/// point (the single-box series of [`crate::noise`]); its `snr` is divided
+/// by the noise factor of that duration; windows with corrected
+/// `snr >= single_snr_min` are taken best first, skipping those that
+/// overlap an accepted one, up to `max_single_dips`. The result is sorted
+/// by time.
 pub fn search(
     sector: u16,
     lc: &LightCurve,
@@ -41,17 +39,17 @@ pub fn search(
     let mut found: Vec<Candidate> = Vec::new();
     for &hours in &p.single_durations_hours {
         let duration = hours / 24.0;
-        for b in box_series(&d, &prefix, duration, p.noise_min_points) {
-            if b.snr.is_finite() && b.snr >= p.single_snr_min {
+        let series = box_series(&d, &prefix, duration, p.noise_min_points);
+        let noise_factor = factor_of(&series);
+        for b in series {
+            let snr = b.snr / noise_factor;
+            if snr.is_finite() && snr >= p.single_snr_min {
                 found.push(Candidate {
-                    snr: b.snr,
+                    snr,
                     t0: b.t0,
                     duration,
-                    depth: b.depth,
-                    depth_err: b.depth_err,
-                    centre: b.centre,
-                    lo: b.lo,
-                    hi: b.hi,
+                    noise_factor,
+                    b,
                 });
             }
         }
@@ -85,10 +83,12 @@ pub fn search(
             sector,
             t0_btjd: c.t0,
             duration_days: c.duration,
-            depth: c.depth,
-            depth_err: c.depth_err,
+            depth: c.b.depth,
+            depth_err: c.b.depth_err,
             snr: c.snr,
-            n_points: (c.hi - c.lo) as u32,
+            snr_white: c.b.snr,
+            noise_factor: c.noise_factor,
+            n_points: c.b.hi.saturating_sub(c.b.lo) as u32,
             shape_ratio: shape_ratio(&d.time, &d.w, &d.wy, c),
             near_gap: has_gap_near(lc, c.t0, c.duration, p),
             matches_periodic: periodic.is_some_and(|s| matches(s, c.t0)),
@@ -99,7 +99,7 @@ pub fn search(
 /// Depth of the central half of the window over the depth of the whole
 /// window; 1.0 without central points or without a positive full depth.
 fn shape_ratio(time: &[f64], w: &[f64], wy: &[f64], c: &Candidate) -> f64 {
-    let Some(&centre) = time.get(c.centre) else {
+    let Some(&centre) = time.get(c.b.centre) else {
         return 1.0;
     };
     let (mut all_w, mut all_h) = (0.0, 0.0);
@@ -108,8 +108,8 @@ fn shape_ratio(time: &[f64], w: &[f64], wy: &[f64], c: &Candidate) -> f64 {
         .iter()
         .zip(w)
         .zip(wy)
-        .skip(c.lo)
-        .take(c.hi.saturating_sub(c.lo));
+        .skip(c.b.lo)
+        .take(c.b.hi.saturating_sub(c.b.lo));
     for ((&t, &wi), &hi) in window {
         all_w += wi;
         all_h += hi;
@@ -157,6 +157,8 @@ mod tests {
             depth: 0.0,
             depth_err: 0.0,
             snr: 0.0,
+            snr_white: 0.0,
+            noise_factor: 1.0,
             sde: 0.0,
             n_transits: 0,
             odd_depth: 0.0,
@@ -191,6 +193,34 @@ mod tests {
         assert!(d.n_points >= 5);
         assert!((d.depth - DEPTH).abs() < 4.0 * d.depth_err);
         assert!((d.shape_ratio - 1.0).abs() < 0.3, "{}", d.shape_ratio);
+    }
+
+    #[test]
+    fn snr_is_corrected_by_the_noise_factor() {
+        let mut lc = curve(8);
+        inject_box(&mut lc, 1000.0, 10.0, DURATION, DEPTH);
+        let p = Params::default();
+        let dips = find(&lc);
+        assert_eq!(dips.len(), 1, "{dips:?}");
+        let d = &dips[0];
+        let f = crate::noise::noise_factor(&lc, d.duration_days, &p);
+        assert_eq!(d.noise_factor.to_bits(), f.to_bits());
+        assert!(d.noise_factor >= 1.0);
+        assert_eq!(d.snr.to_bits(), (d.snr_white / d.noise_factor).to_bits());
+        assert_eq!(d.depth / d.depth_err, d.snr_white);
+    }
+
+    #[test]
+    fn slow_wiggle_gives_no_dips() {
+        let mut lc = curve(9);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+        }
+        // White, the troughs would pass the cut.
+        let d = weighted(&lc).unwrap();
+        let white = crate::noise::box_series(&d, &crate::noise::Prefix::new(&d), DURATION, 5);
+        assert!(white.iter().any(|b| b.snr >= 8.0));
+        assert!(find(&lc).is_empty());
     }
 
     #[test]
