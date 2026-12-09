@@ -1,0 +1,154 @@
+# How the engine works
+
+This page describes `transit-core`, the engine library. It is written for a reader who knows physics and statistics but not astronomy. Every term is explained where it first appears.
+
+Version note. Version 0.3 is the last validated version ([validation](validation.md)). The source on this branch says `transit-core 0.4.0`. Version 0.4 adds two noise options and a "periodic variable" label. They are described below and marked **0.4, in progress, not validated**. Their defaults in the source are placeholders and are not final.
+
+## What goes in and what comes out
+
+The input is the light curve of one star: the star's brightness measured every 2 minutes for about 27 days (one TESS "sector"), possibly for several sectors. The files are SPOC light-curve files in FITS format, read from the public TESS archive. The engine reads four columns: `TIME`, `PDCSAP_FLUX`, `PDCSAP_FLUX_ERR` and `QUALITY`. PDCSAP is the flux after the mission pipeline has removed most instrument trends. Time is in BTJD (days). The engine has its own small FITS reader.
+
+Each sector is analysed on its own. For each sector the engine reports at most one periodic signal, up to five single dips, and, in 0.4, at most one periodic-variable label. The report also stores the SHA-256 of every input file, the engine version and the exact parameters.
+
+## 1. Cleaning
+
+Code: `prepare.rs`. Steps, in this order:
+
+1. Keep only rows with `QUALITY == 0` and finite time, flux and error. Rows with a quality flag set by the mission (for example around momentum dumps, when the spacecraft's reaction wheels are reset) are dropped.
+2. If fewer than `min_points` (500) rows remain, the sector is `InsufficientData` and nothing else is done.
+3. Divide flux and errors by the median flux, so the curve is around 1.
+4. Remove slow trends. For every point, take the median flux of all points within half a window on each side (`detrend_window_days` = 1 day, so +/- 0.5 day) and divide by it. A transit lasts hours, so it survives; a drift lasting days does not. The window is a sliding median, which resists short dips.
+5. Clip upward outliers: remove points above 1 + 5 sigma, where sigma = 1.4826 x the median of |flux - 1| (a robust standard deviation). Only upward: downward points may be transits.
+6. If fewer than 500 points remain, the sector is `InsufficientData`.
+
+Known weakness. The sliding median has data on one side only at the start and end of every data segment, and it bends there. This is the main source of false signals at orbit edges; see section 6.
+
+## 2. The box search
+
+Code: `bls.rs`. A transit is modelled as a box: flux lower by `depth` for a time `duration`, repeating every `period`. The box least squares (BLS) method tries many periods, folds the curve at each one, and finds the box position and length that lowers the flux most.
+
+- **Period grid.** From `period_min_days` (0.5 d) up to half the sector baseline (so at least two transits can fit). The grid is uniform in frequency, with step `df = d_min / baseline^2`, where `d_min` is the shortest box (3 bins x 20 min = 1 h). Fixed step in frequency keeps the phase drift of a transit at the shortest duration to about one duration across the baseline. A longer baseline gives a finer and longer grid.
+- **Folding.** For each period the time axis is folded into bins of `bin_minutes` (20 min). Points are summed per bin with weight `w = 1/flux_err^2`.
+- **Boxes.** For each duration in `duration_bins` (3, 4, 6, 9, 12, 18 bins = 1 h, 1 h 20, 2 h, 3 h, 4 h, 6 h) and each start bin, the depth is the weighted mean deficit against the median flux, `depth_err = sqrt(1/sum w)`, and `snr = depth / depth_err`. Boxes longer than `max_duty_cycle` (15 %) of the period are skipped.
+- **Score.** The best `snr` of a period is its score. The peak is the best score; ties go to the shortest period, then the shortest duration, then the earliest start. The engine also reports `sde`, which compares the peak with the mean and standard deviation of all scores. No threshold uses `sde`.
+
+`bls::search` is the plain "white" search. It is kept unchanged because the validation compares it with astropy's `BoxLeastSquares` on the same grid.
+
+## 3. The noise factor
+
+"White noise" means each point has an independent error. The `snr` above assumes it: it treats the points in the box as independent measurements. Real stars do not behave that way. Brightness varies on scales from an hour to a day (granulation, rotation, pulsation, instrument systematics). Neighbouring points are correlated, so the box depth fluctuates more than `depth_err` says, and many noise bumps look like significant transits. This is why the plain `snr` fails on real stars: in version 0.1 half of the bright stars without a known planet got a periodic signal.
+
+The fix is the **noise factor** `F` (code: `noise.rs`). For a box duration `D`:
+
+1. Centre a box of length `D` on every point of the cleaned curve. Boxes with fewer than `noise_min_points` (5) points are dropped. For each, compute `snr = depth / depth_err`.
+2. `F(D) = max(1, 1.4826 x median(|snr - median(snr)|))`.
+
+If the noise were white, those `snr` values would have a standard deviation of 1 and `F` would be 1. If the noise is correlated, the spread is wider, and `F` is the factor by which. The median absolute deviation is used so that real transits, which are rare outliers, do not inflate it. The floor at 1 means the engine never claims more significance than white noise would.
+
+Where it is used:
+
+- **Detection.** For each box duration, the best white peak's `snr` is divided by `F` at that duration. The peak with the highest corrected `snr` wins and is reported only if the corrected `snr` is at least `periodic_snr_min` (7.1). `PeriodicSignal.snr` is the corrected value; `snr_white` and `noise_factor` are stored beside it.
+- **Single dips**, with `F` of the dip's duration.
+- **Binary checks** (`odd_even_sigma`, `secondary_snr`, section 5), since 0.3.
+- **Sector summary.** `SectorSummary.noise_factor` is `F` for a 2-hour box (1 if the sector is not analysable). It tells you how well the engine can see on this star. On the held-out field of sector 27, half of the 100 bright stars had a sector noise factor above 2 (median 2.1, largest 37). On such stars "nothing found" means little.
+
+**0.4, in progress, not validated.** `F` is measured on the whole curve, so the transits or eclipses of the signal itself raise it. Version 0.4 adds a masked `F`: the same statistic, leaving out windows whose centre lies within one duration of a transit of the candidate (`MaskedPrimary`), and optionally also near half phase (`MaskedBoth`, vetting only). Two parameters choose it: `detection_noise` (`Whole` or `MaskedPrimary`) and `vetting_noise` (`Whole`, `MaskedPrimary`, `MaskedBoth`). If fewer than `noise_min_windows` (100) windows remain, the unmasked `F` is used. The design note says the choice is made on already-seen data by a written rule, and that if no masked option passes, the mask does not enter the engine. The defaults in the source are `Whole` for both, which equals 0.3 behaviour.
+
+## 4. The two-event rule and orbit edges
+
+Code: `events.rs`, `edges.rs`.
+
+An **event** is one transit epoch of the chosen box: all points of one passage in the box. For each, the engine computes the number of points, the **cover** (points found over points expected at the 2-minute cadence, `cadence_minutes`), and the depth and `snr` with the same weights.
+
+A periodic signal is accepted only if the **two-event rule** holds. Among events with cover of at least `event_cover_min` (0.5), sorted by `snr`, there must be at least two, the strongest must have positive depth, and the second must have at least `event_depth_ratio_min` (0.5) of its depth. Without this rule, one strong dip plus any epoch about one period away makes a "two-transit signal". Version 0.1 turned 58 of 60 injected single dips into periodic signals this way. An isolated event is left to the single-dip search.
+
+**Orbit edges.** TESS records in orbits of about 13.7 days with a data gap between them. A **segment** is a run of the cleaned curve with no step longer than `segment_gap_days` (0.5 d). An event or dip is "at an edge" when its centre is within `edge_days` (0.5 d) of the start or end of a segment. Edge events do not count for the two-event rule, and edge dips are discarded before the single-dip choice. The points themselves are not removed; they still count in `F`, the period grid and the checks. The reason: near a segment edge the 1-day median sees data on one side only and bends the curve, producing false dips. On sector 14 under version 0.2, almost all shared false dips and most spurious periodic signals sat there. The value 0.5 was chosen among 0, 0.1, 0.25 and 0.5 by a rule written beforehand ([`validation/diagnosis/edge-choice.md`](../validation/diagnosis/edge-choice.md)). The cost: with two or three transits in a sector, one often falls near an edge and is lost, so recovery at 12 d is lower (16 to 18 of 20 on quiet stars even at 2000 to 5000 ppm).
+
+## 5. Vetting checks and flags
+
+Code: `vet.rs`. After a periodic signal is accepted, the engine measures several properties and sets flags. A flag is a warning, not a rejection: the signal stays in the report. Four flags point to an eclipsing binary (two stars orbiting each other, so that one passes in front of the other). `PeriodicSignal::likely_eclipsing_binary()` is true if any of them is set. The statistics below are measured against the median level with the same weights as the search.
+
+| Flag | What it means | When it is wrong |
+| --- | --- | --- |
+| `OddEvenMismatch` | Odd-numbered transits are deeper or shallower than even-numbered ones. In a binary with two similar stars, the search can lock onto half the true period and the two eclipses then alternate. The statistic is `odd_even_sigma`: for each event, remove it, take the difference of the pooled odd and even depths over the other events, divide by its white error, and keep the smallest of these values. It is then divided by the vetting noise factor. The flag is set above `odd_even_sigma_max` (3). Leaving one event out stops a single odd transit from setting it. | A strong planet can show a few per cent difference from box placement on the 20-minute grid, period error, or one bad transit. Before 0.2 this flagged 18 of 93 known planets. A signal with two events cannot carry this flag (use `FewTransits`). Binaries with nearly equal eclipses are missed when the noise correction is strong. |
+| `SecondaryEclipse` | A dip at half phase, where an eclipsing binary's second eclipse falls. `secondary_snr` is the white `snr` of a box at phase 0.5, divided by the vetting noise factor. Flag above `secondary_snr_max` (5). | Very hot giant planets really do show a small dip when they pass behind the star (an occultation). KELT-9, KELT-20 and WASP-121 were flagged in version 0.1. |
+| `VShaped` | `shape_ratio` is the depth of the central half of the box divided by the depth of the whole box. A flat-bottomed planet transit gives about 1. A V-shaped eclipse is deeper in the middle. Flag above `shape_ratio_max` (1.3). | Grazing planets, which only clip the star's edge, are also V-shaped. TOI-564 and K2-31 were flagged in version 0.1. Noise in short boxes can push the ratio over 1.3: one injected transit was flagged with 1.304. |
+| `TooDeep` | The box depth, or the depth of the deepest event with cover of at least `event_cover_min`, is above `depth_max` (5 %). Planets rarely block that much light. The deepest-event test was added in 0.3 because a clear binary (TIC 12029932) had a box depth of 4.9 % but eclipses of 6 to 20 %. | Giant planets on small stars can be deeper than 5 %. The test misses shallow binaries (0.2 to 3.9 %), which look like giant planets. In 0.3 this flag accounts for 26 of the 32 recognised binaries. |
+| `NearGaps` | More than `gap_fraction_max` (0.5) of the transit epochs lie near a data gap: a gap longer than `gap_hours` (0.5 h) touches the transit window, the window has no points, or it reaches outside the curve. The signal may come from the gap, not the star. | A real planet whose transits happen to fall near gaps. Not a binary flag. |
+| `FewTransits` | Fewer than `min_transits` (2) epochs hold at least 3 points in the box. Not a binary flag. | A real planet at long period with only one or two transits in the sector. |
+
+`n_transits` counts epochs with at least 3 points in the box. It does not apply the edge rule or the cover test.
+
+Other reported numbers: `odd_depth` and `even_depth` (pooled), `secondary_depth`, `gap_fraction`, `max_event_depth`, and `vetting_noise_factor` (the `F` used for the two binary checks).
+
+The design note also planned a check for coincidence with momentum dumps. The engine has no such flag; flagged-quality rows are already dropped in cleaning and `NearGaps` covers gaps.
+
+## 6. Single dips
+
+Code: `dips.rs`. This search finds one dip that does not repeat. That is the likeliest signal for a planet with a long period, where only one transit falls in a sector.
+
+For each trial duration in `single_durations_hours` (1, 2, 3, 4, 6, 8 h), a box is centred on every point (the same series as the noise factor). Its `snr` is divided by `F` of that duration. Candidates at an orbit edge are dropped. Those with corrected `snr` of at least `single_snr_min` (8) are sorted best first; each is kept unless it overlaps a kept dip, up to `max_single_dips` (5). Each dip stores depth, errors, both `snr` values, `noise_factor`, point count, `shape_ratio`, `near_gap` (a data gap close by) and `matches_periodic` (the dip lies inside a transit of the sector's periodic signal).
+
+Dips inside the transits of a periodic signal are normal: they are the transits seen again. The validation counts only dips outside them as "extra".
+
+## 7. Periodic-variable label (0.4, in progress, not validated)
+
+Some stars vary all the time and periodically: contact binaries, pulsators. There the noise factor becomes very large (373 and 49 on two examples) and the engine reports nothing, although the white search sees the signal at the right period with `snr` 2223 and 305. Version 0.4 adds a label, `PeriodicVariable { sector, period_days, snr_white, amplitude, n_events }`, so such a star is shown as "strongly variable" and not "nothing found". It is not a planet candidate.
+
+A sector gets it when it has no periodic signal and: the best white box has `snr_white` of at least `variable_snr_min`; at least `variable_min_events` (5) of its events have cover of at least `event_cover_min` and are away from orbit edges; and at least 80 % of those events have depth of at least half the median event depth (the variation repeats every cycle). The source defaults are `variable_snr_min` = 30 and `variable_min_events` = 5. The 0.4 design note picks `variable_snr_min` from 30, 100 and 300 by a rule on already-seen data, so the final value is not yet set.
+
+## 8. The report and its digest
+
+Code: `analyze.rs`, `types.rs`. `analyze(files, params)` returns a `Report` with: `algorithm` (the version string), `params` (every parameter used), `tic`, `sectors` (sector, SHA-256 of the file, status, point count, baseline, noise factor), `periodic`, `dips` and `variables` (the last is 0.4). Sectors are sorted before work starts, so the order of the files does not matter. Two files of the same sector, or files of two stars, are an error.
+
+`Report::canonical_json()` is the compact JSON in fixed field order. `Report::digest()` is the SHA-256 of that text. The program prints the digest after each analysis. Two runs agree if the digests agree.
+
+## 9. Determinism rules
+
+The goal is the same report, bit for bit, on any machine. A server must be able to recompute a client's result a year later and get the same digest. The rules in `transit-core`:
+
+- No input or output and no threads inside the library. Bytes in, report out. (The command-line program runs several stars in parallel, but each star is analysed on one thread.)
+- 64-bit floats everywhere. Sums run in a fixed order (index order); no parallel reductions.
+- Only exactly rounded operations: `+ - * /`, `sqrt`, `floor`, `round`, `abs`, `rem_euclid`, comparisons. No `sin`, `exp` or `ln`, whose results can differ between platforms.
+- Sorting and ties use `total_cmp` with fixed tie rules (lowest period, lowest duration, earliest epoch). Random numbers (used only in tests and validation) come from a fixed generator, splitmix64, with explicit seeds.
+- The parameters travel in the report, and the version string is in every report. Test fixtures pin the digest and are regenerated whenever the version changes.
+
+The aim stated in the design is bit-identical results; if that fails between platforms, the comparison should use a declared tolerance. CI runs the tests on Linux, macOS and Windows. The validation reports do not include a cross-platform comparison of digests.
+
+## 10. Parameters
+
+Read from `Params::default()` in `crates/transit-core/src/types.rs`. The command-line program accepts a JSON file with every field (see [cli](cli.md)); unknown or missing fields are refused. Rows marked "0.4" are new in the in-progress version and their defaults are not final.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `min_points` | 500 | Fewest usable points for a sector to be analysed. |
+| `detrend_window_days` | 1.0 | Width of the sliding median used to remove trends. |
+| `clip_sigma` | 5.0 | Upward clip, in robust sigma. |
+| `period_min_days` | 0.5 | Shortest period searched. |
+| `bin_minutes` | 20.0 | Phase bin width in the box search. |
+| `duration_bins` | 3, 4, 6, 9, 12, 18 | Box durations, in bins (1 h to 6 h). |
+| `max_duty_cycle` | 0.15 | Longest box as a share of the period. |
+| `periodic_snr_min` | 7.1 | Least corrected `snr` of a periodic signal. |
+| `single_durations_hours` | 1, 2, 3, 4, 6, 8 | Durations tried for single dips. |
+| `single_snr_min` | 8.0 | Least corrected `snr` of a single dip. |
+| `max_single_dips` | 5 | Most single dips per sector. |
+| `gap_hours` | 0.5 | A step between points longer than this is a gap (for `NearGaps`, `near_gap`). |
+| `odd_even_sigma_max` | 3.0 | `OddEvenMismatch` above this. |
+| `secondary_snr_max` | 5.0 | `SecondaryEclipse` above this. |
+| `shape_ratio_max` | 1.3 | `VShaped` above this. |
+| `depth_max` | 0.05 | `TooDeep` above this (fraction of flux). |
+| `gap_fraction_max` | 0.5 | `NearGaps` above this share of epochs. |
+| `min_transits` | 2 | `FewTransits` below this. |
+| `event_cover_min` | 0.5 | Least cover for an event to count. |
+| `event_depth_ratio_min` | 0.5 | Second-strongest event over strongest, least depth ratio. |
+| `cadence_minutes` | 2.0 | Nominal cadence, for expected point counts. |
+| `noise_min_points` | 5 | Fewest points in a window of the noise series. |
+| `segment_gap_days` | 0.5 | A longer step ends a segment. |
+| `edge_days` | 0.5 | Distance from a segment end that counts as an edge; zero or not finite and positive disables the rule. |
+| `noise_min_windows` (0.4) | 100 | Windows needed for a masked noise factor. |
+| `detection_noise` (0.4) | `Whole` | `Whole` or `MaskedPrimary`. Not final. |
+| `vetting_noise` (0.4) | `Whole` | `Whole`, `MaskedPrimary` or `MaskedBoth`. Not final. |
+| `variable_snr_min` (0.4) | 30.0 | Least white `snr` for the variable label; not finite and positive disables it. Not final. |
+| `variable_min_events` (0.4) | 5 | Fewest good events for the variable label. |
+
+Which data each version's rules and parameters were chosen on, and which data judged them, is in [validation](validation.md).

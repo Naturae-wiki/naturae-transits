@@ -107,7 +107,7 @@ What this says:
 
 - Compared with sector 14 under 0.2 (17 periodic signals, 43 dips outside transits), the unfiltered field is much cleaner: 9 and 7. The two fields are different stars, so the comparison is indicative; on sector 14 itself the 0.3 rules give 11 and 20 (`edge-choice.md`), but those rules were chosen on that sector.
 - No dip is at an orbit edge, and no group of dips is shared between stars.
-- Five of the six unflagged signals have snr between 7.1 and 7.7, right at the threshold; four sit on stars with a noise factor above 5. None looks like a transit by eye. The one labelled unclear (TIC 30113151) is the only one that repeats cleanly; it could be rotation, ellipsoidal modulation or a diluted binary, and it is too wide for a planet at that period.
+- Four of the six unflagged signals have snr between 7.1 and 7.7, right at the threshold; four sit on stars with a noise factor above 5. None looks like a transit by eye. The one labelled unclear (TIC 30113151) is the only one that repeats cleanly; it could be rotation, ellipsoidal modulation or a diluted binary, and it is too wide for a planet at that period.
 - **Half of the field is noisy**: 51 of the 100 stars have a sector noise factor above 2 (median 2.1, largest 37), and 42 of the 88 stars with nothing reported are among them. Almost all are bright stars (Tmag 8–9) with large variability; the four noisiest look like γ Dor pulsators. On those stars "nothing found" means little: the injection test of 0.2 showed that a 5000 ppm transit can go unseen there.
 
 ## Injection and recovery (quiet stars C)
