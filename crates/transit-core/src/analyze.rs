@@ -49,6 +49,9 @@ pub struct SectorAnalysis {
     pub variable: Option<PeriodicVariable>,
     /// The cleaned curve; `None` when the sector has insufficient data.
     pub clean: Option<LightCurve>,
+    /// The normalised curve before detrending
+    /// ([`prepare::Prepared::normalised`]); `None` as `clean`.
+    pub normalised: Option<LightCurve>,
 }
 
 /// The per-sector pipeline: clean; noise-aware box search, threshold on the
@@ -57,7 +60,11 @@ pub struct SectorAnalysis {
 /// periodic signal, the periodic-variable label from the white peak of the
 /// same search; dips; the sector noise factor.
 pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
-    let Some(lc) = prepare::clean_sector(raw, p) else {
+    let Some(prepare::Prepared {
+        normalised,
+        clean: lc,
+    }) = prepare::prepare_sector(raw, p)
+    else {
         return SectorAnalysis {
             status: SectorStatus::InsufficientData,
             n_points: 0,
@@ -67,6 +74,7 @@ pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
             noise_factor: 1.0,
             variable: None,
             clean: None,
+            normalised: None,
         };
     };
     let baseline_days = match (lc.time.first(), lc.time.last()) {
@@ -85,7 +93,15 @@ pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
         })
         .map(|na| {
             let vetting = vetting_noise_factor(&lc, &na, p);
-            vet::vet_periodic(raw.sector, &lc, &na.peak, na.noise_factor, vetting, p)
+            vet::vet_periodic(
+                raw.sector,
+                &lc,
+                Some(&normalised),
+                &na.peak,
+                na.noise_factor,
+                vetting,
+                p,
+            )
         });
     let variable = match signal {
         Some(_) => None,
@@ -102,6 +118,7 @@ pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
         noise_factor,
         variable,
         clean: Some(lc),
+        normalised: Some(normalised),
     }
 }
 
@@ -222,9 +239,9 @@ mod tests {
     // A change to either digest below means the engine's output changed,
     // which requires bumping `ALGORITHM` in `lib.rs`. These values must be
     // identical on Linux, macOS and Windows.
-    const FIXTURE_DIGEST: &str = "d6df6aab809f8a8210b5a760f8729f868f391dcbb95486071ecd056e9aafd109";
+    const FIXTURE_DIGEST: &str = "db1ff95718340793a5e2573b1ba5d5b2ecea780ffeff0ebce1c5a4a06898302f";
     const SYNTHETIC_DIGEST: &str =
-        "6768fc325b1523ad87cd917b3f706be3fb6f411fdcc2dd0889527e3ccd1c7e5d";
+        "407e0566c54fb969a462543820f1102521c304deab56d6655c2298ce966384f9";
 
     fn sector_file(tic: u64, sector: u16, start: f64, seed: u64, inject: bool) -> Vec<u8> {
         let mut lc: LightCurve = flat_curve(start, 27.0, 2.0, 5e-4, seed);
@@ -572,7 +589,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(old["algorithm"], "transit-core 0.2.0");
-        let r = analyze(&[FIXTURE], &with_edge(0.0)).unwrap();
+        let p = Params {
+            edge_days: 0.0,
+            ..rules(false, false)
+        };
+        let r = analyze(&[FIXTURE], &p).unwrap();
         let mut new = serde_json::to_value(&r).unwrap();
         assert_eq!(r.periodic.len(), 1);
         let s = &r.periodic[0];
@@ -596,12 +617,26 @@ mod tests {
         sig.insert("secondary_snr".into(), old_s["secondary_snr"].clone());
         assert!(sig.remove("max_event_depth").is_some());
         assert!(sig.remove("vetting_noise_factor").is_some());
+        remove_0_5_fields(sig);
         let sec = new["sectors"][0].as_object_mut().unwrap();
         assert!(sec.remove("noise_factor").is_some());
         for k in ["tic", "sectors", "periodic", "dips"] {
             assert_eq!(new[k], old[k], "{k}");
         }
         assert!(!r.dips.is_empty());
+    }
+
+    /// Removes the signal fields added in 0.5, which must be `null` (rules
+    /// off).
+    fn remove_0_5_fields(sig: &mut serde_json::Map<String, serde_json::Value>) {
+        for k in [
+            "secondary_anywhere_snr",
+            "secondary_anywhere_phase",
+            "phase_locked_corr",
+            "phase_locked_amplitude",
+        ] {
+            assert_eq!(sig.remove(k), Some(serde_json::Value::Null), "{k}");
+        }
     }
 
     fn noise(detection: DetectionNoise, vetting: VettingNoise) -> Params {
@@ -625,6 +660,8 @@ mod tests {
         assert_eq!(old["algorithm"], "transit-core 0.3.0");
         let p = Params {
             variable_snr_min: 30.0,
+            secondary_anywhere: false,
+            phase_locked: false,
             ..noise(DetectionNoise::Whole, VettingNoise::Whole)
         };
         let r = analyze(&[FIXTURE], &p).unwrap();
@@ -635,6 +672,7 @@ mod tests {
         let mut new = serde_json::to_value(&r).unwrap();
         let sig = new["periodic"][0].as_object_mut().unwrap();
         assert!(sig.remove("vetting_noise_factor").is_some());
+        remove_0_5_fields(sig);
         for k in ["tic", "sectors", "periodic", "dips"] {
             assert_eq!(new[k], old[k], "{k}");
         }
@@ -643,7 +681,106 @@ mod tests {
         for (k, v) in old_p {
             assert_eq!(&new_p[k], v, "{k}");
         }
-        assert_eq!(new_p.as_object().unwrap().len(), old_p.len() + 5);
+        assert_eq!(new_p.as_object().unwrap().len(), old_p.len() + 5 + 7);
+    }
+
+    fn rules(anywhere: bool, locked: bool) -> Params {
+        Params {
+            secondary_anywhere: anywhere,
+            phase_locked: locked,
+            ..Params::default()
+        }
+    }
+
+    /// With both 0.5 rules off the fixture gives the report of engine 0.4,
+    /// bit for bit, except for the version, the new signal fields (`null`)
+    /// and the new parameters.
+    #[test]
+    fn rules_off_reproduce_0_4_on_the_fixture() {
+        use serde_json::Value;
+        let old: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/pimen_s0001_report_0.4.json"
+        ))
+        .unwrap();
+        assert_eq!(old["algorithm"], "transit-core 0.4.0");
+        let r = analyze(&[FIXTURE], &rules(false, false)).unwrap();
+        assert_eq!(r.algorithm, crate::ALGORITHM);
+        let mut new = serde_json::to_value(&r).unwrap();
+        assert_eq!(r.periodic.len(), 1);
+        let sig = new["periodic"][0].as_object_mut().unwrap();
+        remove_0_5_fields(sig);
+        for k in ["tic", "sectors", "periodic", "dips", "variables"] {
+            assert_eq!(new[k], old[k], "{k}");
+        }
+        let (old_p, new_p) = (old["params"].as_object().unwrap(), &new["params"]);
+        for (k, v) in old_p {
+            assert_eq!(&new_p[k], v, "{k}");
+        }
+        assert_eq!(new_p.as_object().unwrap().len(), old_p.len() + 7);
+    }
+
+    /// The rules only add fields and flags: on the fixture (pi Men c, a
+    /// planet) they flag nothing and change nothing else.
+    #[test]
+    fn rules_on_change_only_their_fields_on_the_fixture() {
+        let off = analyze(&[FIXTURE], &rules(false, false)).unwrap();
+        let on = analyze(&[FIXTURE], &rules(true, true)).unwrap();
+        let (a, b) = (&off.periodic[0], &on.periodic[0]);
+        println!("{b:?}");
+        assert!(b.secondary_anywhere_snr.is_some_and(|s| s < 5.0), "{b:?}");
+        assert!(b.flags.is_empty(), "{b:?}");
+        let cleared = PeriodicSignal {
+            secondary_anywhere_snr: None,
+            secondary_anywhere_phase: None,
+            phase_locked_corr: None,
+            phase_locked_amplitude: None,
+            ..b.clone()
+        };
+        assert_eq!(&cleared, a);
+        assert_eq!(on.dips, off.dips);
+        assert_eq!(on.sectors, off.sectors);
+        assert_eq!(on.variables, off.variables);
+    }
+
+    /// A synthetic binary whose ellipsoidal variation (0.6 % semi-amplitude,
+    /// two minima per orbit) is removed by the cleaning: found at its period
+    /// with 1 % eclipses and no 0.4 flag; `PhaseLocked` with the rule.
+    #[test]
+    fn ellipsoidal_binary_is_phase_locked() {
+        let (period, t0, d) = (2.3, 1326.1, 0.125);
+        let mut lc = flat_curve(1325.0, 27.0, 2.0, 5e-4, 71);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f -= 0.006 * crate::synth::wave(2.0 * (t - t0) / period + 0.25);
+        }
+        inject_box(&mut lc, period, t0, d, 0.01);
+        let keep: Vec<usize> = (0..lc.time.len())
+            .filter(|&i| !(lc.time[i] > 1338.0 && lc.time[i] < 1339.5))
+            .collect();
+        let raw = sector(LightCurve {
+            time: keep.iter().map(|&i| lc.time[i]).collect(),
+            flux: keep.iter().map(|&i| lc.flux[i]).collect(),
+            flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
+        });
+        let off = analyze_sector(&raw, &rules(false, false))
+            .signal
+            .expect("signal");
+        let a = analyze_sector(&raw, &rules(false, true));
+        let on = a.signal.clone().expect("signal");
+        println!("off {off:?}\non {on:?}");
+        assert!((on.period_days - period).abs() / period < 0.01, "{on:?}");
+        assert!(!off.likely_eclipsing_binary(), "{off:?}");
+        assert!(on.flags.contains(&crate::Flag::PhaseLocked), "{on:?}");
+        assert!(on.likely_eclipsing_binary());
+        assert!(on.phase_locked_corr.unwrap() > 0.95);
+        // The normalised curve is kept beside the clean one.
+        let (n, c) = (a.normalised.unwrap(), a.clean.unwrap());
+        assert!(n.time.len() >= c.time.len());
+        let norm = prepare::median(&mut raw.flux.clone());
+        assert_eq!(n.time, raw.time);
+        for (x, y) in n.flux.iter().zip(&raw.flux) {
+            assert_eq!(x.to_bits(), (y / norm).to_bits());
+        }
+        assert_ne!(n.flux, c.flux);
     }
 
     #[test]

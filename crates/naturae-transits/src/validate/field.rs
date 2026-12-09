@@ -744,6 +744,10 @@ mod tests {
             shape_ratio: 1.0,
             gap_fraction: 0.0,
             max_event_depth: 0.0,
+            secondary_anywhere_snr: None,
+            secondary_anywhere_phase: None,
+            phase_locked_corr: None,
+            phase_locked_amplitude: None,
             flags,
         }
     }
@@ -863,6 +867,30 @@ mod tests {
         let p = s.periodic.unwrap();
         assert!(p.likely_eclipsing_binary);
         assert_eq!(p.signal.snr_white, 12.0);
+    }
+
+    #[test]
+    fn phase_locked_signal_is_flagged_not_unflagged() {
+        let mut s = FieldStar::new(1, 14, "k".into());
+        s.apply_screen(Screen::Pass(9.0));
+        let mut sig = signal(vec![transit_core::Flag::PhaseLocked]);
+        sig.phase_locked_corr = Some(0.9);
+        sig.phase_locked_amplitude = Some(0.004);
+        s.apply_run(Ok(CleanRun {
+            status: SectorStatus::Analysed,
+            n_points: 100,
+            noise_factor: 1.0,
+            periodic: Some(sig),
+            dips: vec![],
+            variable: None,
+            seconds: 0.0,
+        }));
+        assert!(!s.has_unflagged_periodic());
+        let p = s.periodic.as_ref().unwrap();
+        assert!(p.likely_eclipsing_binary);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"phase_locked_corr\":0.9"), "{json}");
+        assert!(json.contains("\"secondary_anywhere_snr\":null"), "{json}");
     }
 
     #[test]

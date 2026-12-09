@@ -77,6 +77,21 @@ pub struct Params {
     /// Periodic-variable label: fewest events with enough cover and away
     /// from the orbit edges.
     pub variable_min_events: usize,
+    /// Secondary eclipse at any phase ([`crate::anywhere`]): on or off.
+    pub secondary_anywhere: bool,
+    /// Variation locked to the orbit ([`crate::phase_locked`]): on or off.
+    pub phase_locked: bool,
+    /// `PhaseLocked`: least correlation between the two parts' bin means.
+    pub phase_locked_corr_min: f64,
+    /// `PhaseLocked`: least amplitude, as a share of the box depth.
+    pub phase_locked_amp_ratio_min: f64,
+    /// `PhaseLocked`: least cycles per part (shorter part's span over the
+    /// period) for the rule to be evaluated.
+    pub phase_locked_min_cycles: f64,
+    /// `PhaseLocked`: equal phase bins.
+    pub phase_locked_bins: usize,
+    /// `PhaseLocked`: fewest bins filled in both parts for the correlation.
+    pub phase_locked_min_common_bins: usize,
 }
 
 /// Which noise factor divides the detection `snr` ([`crate::noise`]).
@@ -132,6 +147,13 @@ impl Default for Params {
             vetting_noise: VettingNoise::MaskedBoth,
             variable_snr_min: 30.0,
             variable_min_events: 5,
+            secondary_anywhere: false,
+            phase_locked: false,
+            phase_locked_corr_min: 0.8,
+            phase_locked_amp_ratio_min: 0.5,
+            phase_locked_min_cycles: 2.0,
+            phase_locked_bins: 10,
+            phase_locked_min_common_bins: 6,
         }
     }
 }
@@ -162,6 +184,9 @@ pub enum Flag {
     TooDeep,
     NearGaps,
     FewTransits,
+    /// A variation of the pre-detrending curve locked to the orbit
+    /// ([`crate::phase_locked`]).
+    PhaseLocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +222,19 @@ pub struct PeriodicSignal {
     /// Depth of the deepest event with `cover >= event_cover_min`
     /// ([`crate::events`]); 0 when there is no such event.
     pub max_event_depth: f64,
+    /// Best leave-one-epoch-out box snr at any phase at least two durations
+    /// from the primary, divided by `vetting_noise_factor`
+    /// ([`crate::anywhere`]); `None` when the rule is off or no box could
+    /// be evaluated.
+    pub secondary_anywhere_snr: Option<f64>,
+    /// Phase (in units of the period, from `t0`) of that box.
+    pub secondary_anywhere_phase: Option<f64>,
+    /// Correlation of the two parts' phase-bin means of the pre-detrending
+    /// curve ([`crate::phase_locked`]); `None` when the rule is off or
+    /// cannot be evaluated.
+    pub phase_locked_corr: Option<f64>,
+    /// Peak-to-peak of the pooled phase-bin means; `None` as above.
+    pub phase_locked_amplitude: Option<f64>,
     pub flags: Vec<Flag>,
 }
 
@@ -206,7 +244,11 @@ impl PeriodicSignal {
         self.flags.iter().any(|f| {
             matches!(
                 f,
-                Flag::OddEvenMismatch | Flag::SecondaryEclipse | Flag::VShaped | Flag::TooDeep
+                Flag::OddEvenMismatch
+                    | Flag::SecondaryEclipse
+                    | Flag::VShaped
+                    | Flag::TooDeep
+                    | Flag::PhaseLocked
             )
         })
     }
@@ -286,6 +328,10 @@ mod tests {
             shape_ratio: 1.0,
             gap_fraction: 0.1,
             max_event_depth: 0.011,
+            secondary_anywhere_snr: Some(1.5),
+            secondary_anywhere_phase: Some(0.27),
+            phase_locked_corr: None,
+            phase_locked_amplitude: None,
             flags,
         }
     }
@@ -322,6 +368,13 @@ mod tests {
         assert_eq!(p.vetting_noise, VettingNoise::MaskedBoth);
         assert_eq!(p.variable_snr_min, 30.0);
         assert_eq!(p.variable_min_events, 5);
+        assert!(!p.secondary_anywhere);
+        assert!(!p.phase_locked);
+        assert_eq!(p.phase_locked_corr_min, 0.8);
+        assert_eq!(p.phase_locked_amp_ratio_min, 0.5);
+        assert_eq!(p.phase_locked_min_cycles, 2.0);
+        assert_eq!(p.phase_locked_bins, 10);
+        assert_eq!(p.phase_locked_min_common_bins, 6);
     }
 
     #[test]
@@ -412,5 +465,7 @@ mod tests {
     fn eclipsing_binary_flags() {
         assert!(!signal(vec![Flag::NearGaps, Flag::FewTransits]).likely_eclipsing_binary());
         assert!(signal(vec![Flag::VShaped]).likely_eclipsing_binary());
+        assert!(signal(vec![Flag::PhaseLocked]).likely_eclipsing_binary());
+        assert!(signal(vec![Flag::NearGaps, Flag::PhaseLocked]).likely_eclipsing_binary());
     }
 }

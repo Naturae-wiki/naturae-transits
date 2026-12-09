@@ -173,6 +173,10 @@ mod tests {
             shape_ratio: 0.0,
             gap_fraction: 0.0,
             max_event_depth: 0.0,
+            secondary_anywhere_snr: None,
+            secondary_anywhere_phase: None,
+            phase_locked_corr: None,
+            phase_locked_amplitude: None,
             flags: Vec::new(),
         }
     }

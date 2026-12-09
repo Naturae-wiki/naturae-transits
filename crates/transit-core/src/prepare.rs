@@ -56,6 +56,24 @@ pub fn sliding_median(time: &[f64], flux: &[f64], window_days: f64) -> Vec<f64> 
 /// Cleans one sector: quality cut, normalisation, detrending, upward clip.
 /// Returns `None` if fewer than `p.min_points` rows survive.
 pub fn clean_sector(raw: &SectorData, p: &Params) -> Option<LightCurve> {
+    prepare_sector(raw, p).map(|s| s.clean)
+}
+
+/// Both curves of a sector made by [`prepare_sector`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    /// After the quality cut and the normalisation (steps 1 and 2): rows
+    /// with quality 0 and finite time, flux and positive error, ascending
+    /// in time, flux and errors divided by the median flux. No sliding
+    /// median, no clip. Input of [`crate::phase_locked`].
+    pub normalised: LightCurve,
+    /// The cleaned curve of [`clean_sector`].
+    pub clean: LightCurve,
+}
+
+/// [`clean_sector`], keeping the normalised curve before the detrending as
+/// well. `None` exactly when [`clean_sector`] gives `None`.
+pub fn prepare_sector(raw: &SectorData, p: &Params) -> Option<Prepared> {
     let n = raw
         .time
         .len()
@@ -112,10 +130,17 @@ pub fn clean_sector(raw: &SectorData, p: &Params) -> Option<LightCurve> {
     if kept.len() < p.min_points {
         return None;
     }
-    Some(LightCurve {
-        time: kept.iter().map(|r| r.0).collect(),
-        flux: kept.iter().map(|r| r.1).collect(),
-        flux_err: kept.iter().map(|r| r.2).collect(),
+    Some(Prepared {
+        normalised: LightCurve {
+            time,
+            flux,
+            flux_err: err,
+        },
+        clean: LightCurve {
+            time: kept.iter().map(|r| r.0).collect(),
+            flux: kept.iter().map(|r| r.1).collect(),
+            flux_err: kept.iter().map(|r| r.2).collect(),
+        },
     })
 }
 
@@ -253,6 +278,48 @@ mod tests {
         assert!(clean_sector(&raw, &p).is_none()); // 499 good rows
         raw.quality[0] = 0;
         assert!(clean_sector(&raw, &p).is_some()); // 500 good rows
+    }
+
+    #[test]
+    fn prepare_keeps_the_normalised_curve() {
+        let mut lc = flat_curve(0.0, 27.0, 2.0, 5e-4, 9);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f = 1000.0 * (*f + 0.01 * t / 27.0);
+        }
+        lc.flux[7000] *= 1.2; // clipped from the clean curve only
+        let mut raw = sector_from(&lc);
+        raw.quality[10] = 1;
+        raw.flux[20] = f64::NAN;
+        raw.flux_err[30] = 0.0;
+        // reversed order: both curves come out ascending
+        raw.time.reverse();
+        raw.flux.reverse();
+        raw.flux_err.reverse();
+        raw.quality.reverse();
+        let p = Params::default();
+        let both = prepare_sector(&raw, &p).unwrap();
+        assert_eq!(Some(both.clean.clone()), clean_sector(&raw, &p));
+        let n = both.normalised.time.len();
+        assert_eq!(n, lc.time.len() - 3);
+        assert!(both.normalised.time.windows(2).all(|w| w[0] < w[1]));
+        // flux / median and err / median, no detrending and no clip
+        let mut fl = both.normalised.flux.clone();
+        assert!((median(&mut fl) - 1.0).abs() < 1e-15);
+        let norm = lc.flux_err[0] / both.normalised.flux_err[0];
+        let i = both
+            .normalised
+            .time
+            .iter()
+            .position(|&t| t == lc.time[7000])
+            .unwrap();
+        assert!((both.normalised.flux[i] - lc.flux[7000] / norm).abs() < 1e-12);
+        assert!(both.normalised.flux[i] > 1.15);
+        assert!(both.normalised.flux[n - 1] - both.normalised.flux[0] > 0.008);
+        assert!(both.clean.time.len() < n);
+        // same None as clean_sector
+        let mut few = raw.clone();
+        few.quality = vec![1; few.quality.len()];
+        assert_eq!(prepare_sector(&few, &p), None);
     }
 
     #[test]

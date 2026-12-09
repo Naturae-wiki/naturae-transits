@@ -375,11 +375,38 @@ pub struct BinarySummary {
     pub identified_non_planet: usize,
     /// Of those, through a periodic-variable label.
     pub identified_non_planet_by_variable: usize,
+    /// Information (engine 0.5): identified through a flagged signal that
+    /// would carry no binary flag without the `secondary_anywhere` rule
+    /// ([`still_flagged_without`]).
+    pub identified_only_by_secondary_anywhere: usize,
+    /// The same for the `phase_locked` rule.
+    pub identified_only_by_phase_locked: usize,
+    /// The same without both 0.5 rules together.
+    pub identified_only_by_0_5_rules: usize,
     pub criteria: Vec<Criterion>,
 }
 
 fn flag_name(f: Flag) -> String {
     format!("{f:?}")
+}
+
+/// Whether `s` would still carry a likely-binary flag with the 0.5 rules
+/// named here taken away: `SecondaryEclipse` stays when the half-phase
+/// check alone raises it (`secondary_snr > secondary_snr_max`) or the
+/// `secondary_anywhere` rule is kept; `PhaseLocked` stays when its rule is
+/// kept; the other binary flags always stay.
+pub fn still_flagged_without(
+    s: &PeriodicSignal,
+    p: &Params,
+    without_anywhere: bool,
+    without_locked: bool,
+) -> bool {
+    s.flags.iter().any(|f| match f {
+        Flag::OddEvenMismatch | Flag::VShaped | Flag::TooDeep => true,
+        Flag::SecondaryEclipse => !without_anywhere || s.secondary_snr > p.secondary_snr_max,
+        Flag::PhaseLocked => !without_locked,
+        Flag::NearGaps | Flag::FewTransits => false,
+    })
 }
 
 /// `flagged <= 10 %` of `recovered`, in integers.
@@ -457,15 +484,25 @@ pub fn summarize_planets(entries: &[PlanetEntry]) -> PlanetSummary {
 /// Counts and pass criterion of a binary run. The criterion counts the
 /// binaries identified as non-planets at the catalogue period (a flagged
 /// signal or a periodic-variable label); the old "recognised" count is
-/// kept as information.
-pub fn summarize_binaries(entries: &[BinaryEntry]) -> BinarySummary {
+/// kept as information, and so are the binaries identified only through
+/// the 0.5 rules (`p` gives `secondary_snr_max`).
+pub fn summarize_binaries(entries: &[BinaryEntry], p: &Params) -> BinarySummary {
     let mut counts = BTreeMap::new();
     let (mut at_period, mut at_half) = (0usize, 0usize);
     let (mut identified, mut by_variable) = (0usize, 0usize);
+    let (mut only_anywhere, mut only_locked, mut only_new) = (0usize, 0usize, 0usize);
     for e in entries {
         *counts.entry(e.classification).or_insert(0) += 1;
         match e.non_planet_at_period {
-            Some(NonPlanetBy::FlaggedSignal) => identified += 1,
+            Some(NonPlanetBy::FlaggedSignal) => {
+                identified += 1;
+                if let Some(s) = &e.outcome.signal {
+                    let s = &s.signal;
+                    only_anywhere += usize::from(!still_flagged_without(s, p, true, false));
+                    only_locked += usize::from(!still_flagged_without(s, p, false, true));
+                    only_new += usize::from(!still_flagged_without(s, p, true, true));
+                }
+            }
             Some(NonPlanetBy::VariableLabel) => {
                 identified += 1;
                 by_variable += 1;
@@ -489,6 +526,9 @@ pub fn summarize_binaries(entries: &[BinaryEntry]) -> BinarySummary {
         recognised_at_half: at_half,
         identified_non_planet: identified,
         identified_non_planet_by_variable: by_variable,
+        identified_only_by_secondary_anywhere: only_anywhere,
+        identified_only_by_phase_locked: only_locked,
+        identified_only_by_0_5_rules: only_new,
         criteria: vec![Criterion {
             name: "binaries identified as non-planets at the catalogue period or half of it \
                    (flagged signal or periodic-variable label)"
@@ -786,7 +826,7 @@ pub fn binaries(
             }
         })
         .collect();
-    let summary = summarize_binaries(&entries);
+    let summary = summarize_binaries(&entries, p);
     println!("{ALGORITHM}, {}, {} stars", params_note(p), summary.stars);
     for (class, n) in &summary.counts {
         println!("{class:?}: {n}");
@@ -798,6 +838,12 @@ pub fn binaries(
     println!(
         "identified as a non-planet at the catalogue period: {}, of them by the variable label: {}",
         summary.identified_non_planet, summary.identified_non_planet_by_variable
+    );
+    println!(
+        "identified only through the 0.5 rules (information): secondary anywhere {}, phase locked {}, either or both {}",
+        summary.identified_only_by_secondary_anywhere,
+        summary.identified_only_by_phase_locked,
+        summary.identified_only_by_0_5_rules
     );
     print_criteria(&summary.criteria);
     let output = RunOutput {
@@ -837,6 +883,10 @@ mod tests {
             shape_ratio: 1.0,
             gap_fraction: 0.1,
             max_event_depth: 0.0,
+            secondary_anywhere_snr: None,
+            secondary_anywhere_phase: None,
+            phase_locked_corr: None,
+            phase_locked_amplitude: None,
             flags,
         }
     }
@@ -1120,7 +1170,7 @@ mod tests {
             Some(BinaryMatch::Period),
         ));
         entries.push(binary(BinaryClass::NoSignal, None));
-        let s = summarize_binaries(&entries);
+        let s = summarize_binaries(&entries, &Params::default());
         assert_eq!(s.stars, 42);
         assert_eq!(s.counts[&BinaryClass::Recognised], 40);
         assert_eq!(s.counts[&BinaryClass::MatchedNotFlagged], 1);
@@ -1150,7 +1200,7 @@ mod tests {
             .collect();
         entries.extend((0..10).map(|_| identified(NonPlanetBy::VariableLabel)));
         entries.extend((0..10).map(|_| binary(BinaryClass::MatchedNotFlagged, None)));
-        let s = summarize_binaries(&entries);
+        let s = summarize_binaries(&entries, &Params::default());
         assert_eq!(s.stars, 50);
         assert_eq!(s.recognised, 30);
         assert_eq!(s.identified_non_planet, 40);
@@ -1163,7 +1213,7 @@ mod tests {
         assert!(c.pass);
         // 39 is not enough.
         entries[30].non_planet_at_period = None;
-        let s = summarize_binaries(&entries);
+        let s = summarize_binaries(&entries, &Params::default());
         assert_eq!(s.criteria[0].value, 39);
         assert!(!s.criteria[0].pass);
         // 40 recognised without the identification field set do not pass:
@@ -1171,7 +1221,7 @@ mod tests {
         let old: Vec<BinaryEntry> = (0..40)
             .map(|_| binary(BinaryClass::Recognised, Some(BinaryMatch::Period)))
             .collect();
-        let s = summarize_binaries(&old);
+        let s = summarize_binaries(&old, &Params::default());
         assert_eq!(s.recognised, 40);
         assert!(!s.criteria[0].pass);
     }
@@ -1224,6 +1274,94 @@ mod tests {
     }
 
     #[test]
+    fn phase_locked_is_a_binary_flag() {
+        let s = signal(3.0, vec![Flag::PhaseLocked]);
+        assert!(s.likely_eclipsing_binary());
+        assert_eq!(classify_binary(3.0, Some(&s)).0, BinaryClass::Recognised);
+        assert_eq!(
+            identify_non_planet(3.0, Some(&s), None),
+            Some(NonPlanetBy::FlaggedSignal)
+        );
+        assert_eq!(
+            classify_binary(5.0, Some(&s)).0,
+            BinaryClass::OtherPeriodFlagged
+        );
+        let entries = vec![PlanetEntry {
+            target: PlanetTarget {
+                tic: 1,
+                sector: 1,
+                period_days: 3.0,
+                depth_ppm: 1000.0,
+                tmag: 9.0,
+            },
+            outcome: outcome(Some(s)),
+            classification: PlanetClass::Recovered,
+        }];
+        let sum = summarize_planets(&entries);
+        assert_eq!(sum.recovered_flagged_eclipsing_binary, 1);
+        assert_eq!(sum.flags_on_recovered["PhaseLocked"], 1);
+    }
+
+    #[test]
+    fn binaries_identified_only_by_the_new_rules() {
+        let p = Params::default();
+        let sig = |flags: Vec<Flag>, secondary_snr: f64| PeriodicSignal {
+            secondary_snr,
+            secondary_anywhere_snr: Some(9.0),
+            ..signal(2.0, flags)
+        };
+        let cases = [
+            // (flags, half-phase secondary_snr, only anywhere, only locked, only new)
+            (vec![Flag::SecondaryEclipse], 1.0, true, false, true),
+            (vec![Flag::SecondaryEclipse], 6.0, false, false, false),
+            (vec![Flag::PhaseLocked], 1.0, false, true, true),
+            (
+                vec![Flag::SecondaryEclipse, Flag::PhaseLocked],
+                1.0,
+                false,
+                false,
+                true,
+            ),
+            (
+                vec![Flag::PhaseLocked, Flag::TooDeep],
+                1.0,
+                false,
+                false,
+                false,
+            ),
+            (
+                vec![Flag::SecondaryEclipse, Flag::NearGaps],
+                1.0,
+                true,
+                false,
+                true,
+            ),
+            (vec![Flag::VShaped], 1.0, false, false, false),
+        ];
+        let mut entries = Vec::new();
+        for (flags, sec, any, locked, new) in cases {
+            let s = sig(flags, sec);
+            assert_eq!(!still_flagged_without(&s, &p, true, false), any, "{s:?}");
+            assert_eq!(!still_flagged_without(&s, &p, false, true), locked, "{s:?}");
+            assert_eq!(!still_flagged_without(&s, &p, true, true), new, "{s:?}");
+            assert!(still_flagged_without(&s, &p, false, false));
+            let mut e = binary(BinaryClass::Recognised, Some(BinaryMatch::Period));
+            e.outcome = outcome(Some(s));
+            e.non_planet_at_period = Some(NonPlanetBy::FlaggedSignal);
+            entries.push(e);
+        }
+        // Not identified: not counted, whatever its flags.
+        let mut e = binary(BinaryClass::OtherPeriodFlagged, None);
+        e.outcome = outcome(Some(sig(vec![Flag::PhaseLocked], 1.0)));
+        entries.push(e);
+        let s = summarize_binaries(&entries, &p);
+        assert_eq!(s.identified_non_planet, 7);
+        assert_eq!(s.identified_only_by_secondary_anywhere, 2);
+        assert_eq!(s.identified_only_by_phase_locked, 1);
+        assert_eq!(s.identified_only_by_0_5_rules, 4);
+    }
+
+    #[test]
     fn binary_summary_counts_the_second_classification() {
         let mut entries = vec![
             binary(BinaryClass::Recognised, Some(BinaryMatch::Period)),
@@ -1233,7 +1371,7 @@ mod tests {
         ];
         entries[0].non_planet_at_period = Some(NonPlanetBy::FlaggedSignal);
         entries[1].non_planet_at_period = Some(NonPlanetBy::VariableLabel);
-        let s = summarize_binaries(&entries);
+        let s = summarize_binaries(&entries, &Params::default());
         assert_eq!(s.identified_non_planet, 2);
         assert_eq!(s.identified_non_planet_by_variable, 1);
         // The criterion counts the identifications; "recognised" is 1.
