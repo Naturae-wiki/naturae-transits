@@ -1,8 +1,12 @@
 //! Checks on a periodic signal: transit count, odd/even depths, secondary
 //! eclipse, shape and gap coverage. Depths are measured against the median
-//! level with the weights of [`crate::bls`].
+//! level with the weights of [`crate::bls`]. `odd_depth` and `even_depth`
+//! pool every in-box point of each parity; `odd_even_sigma` is the
+//! leave-one-event-out minimum of [`odd_even_loo`], over the events of
+//! [`crate::events`].
 
 use crate::bls::{BlsPeak, box_fit, box_stats, weighted};
+use crate::events::{Event, events};
 use crate::{Flag, LightCurve, Params, PeriodicSignal};
 
 /// Epochs at or above this count are not scanned for gaps (absurd input).
@@ -135,11 +139,11 @@ fn metrics(lc: &LightCurve, peak: &BlsPeak, p: &Params) -> Metrics {
     }
     m.n_transits = n;
 
-    if let (Some((od, oe)), Some((ed, ee))) = (box_fit(odd_w, odd_h), box_fit(even_w, even_h)) {
+    if let (Some((od, _)), Some((ed, _))) = (box_fit(odd_w, odd_h), box_fit(even_w, even_h)) {
         m.odd_depth = od;
         m.even_depth = ed;
-        m.odd_even_sigma = (od - ed).abs() / (oe * oe + ee * ee).sqrt();
     }
+    m.odd_even_sigma = odd_even_loo(&events(lc, period, t0, duration, p));
 
     let (sd, se) = box_stats(lc, period, t0 + period / 2.0, duration);
     m.secondary_depth = sd;
@@ -153,6 +157,43 @@ fn metrics(lc: &LightCurve, peak: &BlsPeak, p: &Params) -> Metrics {
 
     m.gap_fraction = gap_fraction(lc, period, t0, duration, p);
     m
+}
+
+/// Odd/even sigma without each event in turn, the smallest of them:
+/// for every event, `|odd - even| / sqrt(err_odd^2 + err_even^2)` over the
+/// other events (sums of `w` and `w*y` per parity, parity
+/// `epoch.rem_euclid(2)`). 0 when there is no event, when removing some
+/// event leaves a parity without weight, or when a sigma is not finite.
+pub(crate) fn odd_even_loo(events: &[Event]) -> f64 {
+    let mut min = f64::INFINITY;
+    for skip in 0..events.len() {
+        let (mut odd_w, mut odd_h) = (0.0, 0.0);
+        let (mut even_w, mut even_h) = (0.0, 0.0);
+        for (k, e) in events.iter().enumerate() {
+            if k == skip {
+                continue;
+            }
+            if e.epoch.rem_euclid(2) == 1 {
+                odd_w += e.w;
+                odd_h += e.h;
+            } else {
+                even_w += e.w;
+                even_h += e.h;
+            }
+        }
+        let (Some((od, oe)), Some((ed, ee))) = (box_fit(odd_w, odd_h), box_fit(even_w, even_h))
+        else {
+            return 0.0;
+        };
+        let sigma = (od - ed).abs() / (oe * oe + ee * ee).sqrt();
+        if !sigma.is_finite() {
+            return 0.0;
+        }
+        if sigma < min {
+            min = sigma;
+        }
+    }
+    if min.is_finite() { min } else { 0.0 }
 }
 
 /// Share of epochs inside the time span whose transit window is near a gap.
@@ -267,6 +308,113 @@ mod tests {
         assert!(s.flags.contains(&Flag::OddEvenMismatch));
         assert!(s.odd_depth < s.even_depth);
         assert!(s.likely_eclipsing_binary());
+    }
+
+    /// Odd/even sigma of all events together (the 0.1 statistic).
+    fn all_event_sigma(ev: &[Event]) -> f64 {
+        let (mut ow, mut oh, mut ew, mut eh) = (0.0, 0.0, 0.0, 0.0);
+        for e in ev {
+            if e.epoch.rem_euclid(2) == 1 {
+                ow += e.w;
+                oh += e.h;
+            } else {
+                ew += e.w;
+                eh += e.h;
+            }
+        }
+        let ((od, oe), (ed, ee)) = (box_fit(ow, oh).unwrap(), box_fit(ew, eh).unwrap());
+        (od - ed).abs() / (oe * oe + ee * ee).sqrt()
+    }
+
+    #[test]
+    fn alternating_depths_have_enough_events_per_parity() {
+        let mut lc = curve(12);
+        inject_box(&mut lc, 2.0 * PERIOD, T0, DURATION, 0.004);
+        inject_box(&mut lc, 2.0 * PERIOD, T0 + PERIOD, DURATION, 0.002);
+        let ev = events(&lc, PERIOD, T0, DURATION, &Params::default());
+        let odd = ev.iter().filter(|e| e.epoch.rem_euclid(2) == 1).count();
+        assert!(odd >= 3 && ev.len() - odd >= 3, "{ev:?}");
+        let s = vet(&lc, &peak(PERIOD, T0, 0.003));
+        assert!(s.odd_even_sigma > 3.0 && s.odd_even_sigma < all_event_sigma(&ev));
+    }
+
+    #[test]
+    fn one_outlying_transit_does_not_flag_odd_even() {
+        let mut lc = curve(22);
+        inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
+        // Epoch 2 only is deeper.
+        inject_box(&mut lc, 100.0, T0 + 2.0 * PERIOD, DURATION, 0.002);
+        let ev = events(&lc, PERIOD, T0, DURATION, &Params::default());
+        assert!(all_event_sigma(&ev) > 10.0, "{}", all_event_sigma(&ev));
+        let s = vet(&lc, &peak(PERIOD, T0, 0.003));
+        println!("loo sigma {}", s.odd_even_sigma);
+        assert!(s.odd_even_sigma < 3.0, "{s:?}");
+        assert!(!s.flags.contains(&Flag::OddEvenMismatch));
+        // The depths stay those of all the events.
+        assert!(s.even_depth - s.odd_depth > 3e-4, "{s:?}");
+    }
+
+    #[test]
+    fn two_events_give_zero_odd_even_sigma() {
+        let mut lc = curve(23);
+        let (period, t0) = (12.0, 1330.0);
+        inject_box(&mut lc, 2.0 * period, t0, DURATION, 0.006);
+        inject_box(&mut lc, 2.0 * period, t0 + period, DURATION, 0.002);
+        let ev = events(&lc, period, t0, DURATION, &Params::default());
+        assert_eq!(ev.len(), 2);
+        assert!(all_event_sigma(&ev) > 10.0);
+        let s = vet(&lc, &peak(period, t0, 0.004));
+        assert_eq!(s.odd_even_sigma, 0.0);
+        assert!(!s.flags.contains(&Flag::OddEvenMismatch));
+        assert!(s.even_depth > s.odd_depth + 0.003);
+    }
+
+    #[test]
+    fn leave_one_out_by_hand() {
+        let e = |epoch: i64, w: f64, depth: f64| Event {
+            epoch,
+            n: 10,
+            cover: 1.0,
+            w,
+            h: -depth * w,
+            depth,
+            depth_err: (1.0 / w).sqrt(),
+            snr: depth * w.sqrt(),
+        };
+        assert_eq!(odd_even_loo(&[]), 0.0);
+        assert_eq!(odd_even_loo(&[e(0, 1.0, 1.0)]), 0.0);
+        assert_eq!(odd_even_loo(&[e(0, 1.0, 1.0), e(1, 1.0, 5.0)]), 0.0);
+        // Three events, two even: removing the odd one empties a parity.
+        assert_eq!(
+            odd_even_loo(&[e(0, 1.0, 1.0), e(1, 1.0, 5.0), e(2, 1.0, 1.0)]),
+            0.0
+        );
+        // Epochs 0..3, unit weights: the sigma of each removal, by hand.
+        let ev = [
+            e(0, 1.0, 1.0),
+            e(1, 1.0, 2.0),
+            e(2, 1.0, 1.0),
+            e(3, 1.0, 4.0),
+        ];
+        let sig =
+            |od: f64, ow: f64, ed: f64, ew: f64| (od - ed).abs() / (1.0 / ow + 1.0 / ew).sqrt();
+        let expected = [
+            sig(3.0, 2.0, 1.0, 1.0),
+            sig(4.0, 1.0, 1.0, 2.0),
+            sig(3.0, 2.0, 1.0, 1.0),
+            sig(2.0, 1.0, 1.0, 2.0),
+        ];
+        let min = expected.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((odd_even_loo(&ev) - min).abs() < 1e-12);
+        // Negative epochs: parity is rem_euclid(2).
+        let shifted: Vec<Event> = ev
+            .iter()
+            .map(|x| Event {
+                epoch: x.epoch - 4,
+                ..*x
+            })
+            .collect();
+        assert_eq!(odd_even_loo(&shifted), odd_even_loo(&ev));
     }
 
     #[test]

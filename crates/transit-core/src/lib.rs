@@ -3,6 +3,7 @@
 pub mod analyze;
 pub mod bls;
 pub mod dips;
+pub mod events;
 pub mod fits;
 pub mod noise;
 pub mod prepare;
