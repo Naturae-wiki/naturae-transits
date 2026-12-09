@@ -16,6 +16,8 @@
 //!   score. The peak is the best score, ties to the lowest
 //!   (period, duration, start) index. `sde` compares the peak with the mean
 //!   and population standard deviation of all scores.
+//! - [`best_box_at`] gives the best box of one fixed period, folded the
+//!   same way.
 //! - [`search_by_duration`] keeps, on the same pass, the best box of each
 //!   duration over all periods (ties to the shorter period);
 //!   [`search_noise_aware`] divides each by the noise factor
@@ -167,7 +169,28 @@ struct Folder<'a> {
     per_m: Vec<Option<Candidate>>,
 }
 
-impl Folder<'_> {
+impl<'a> Folder<'a> {
+    /// Folding state for the usable points `d`; `None` when
+    /// `max_duty_cycle` is not finite and positive or there is no point.
+    /// Also returns the time of the first point, the phase origin.
+    fn new(d: &'a Weighted, p: &Params) -> Option<(f64, Self)> {
+        let t_first = *d.time.first()?;
+        let max_duty = p.max_duty_cycle;
+        if !(max_duty > 0.0 && max_duty.is_finite()) {
+            return None;
+        }
+        let folder = Folder {
+            dt: d.time.iter().map(|t| t - t_first).collect(),
+            d,
+            bw: p.bin_minutes / 1440.0,
+            max_duty,
+            bin_w: Vec::new(),
+            bin_h: Vec::new(),
+            per_m: Vec::with_capacity(p.duration_bins.len()),
+        };
+        Some((t_first, folder))
+    }
+
     /// Folds one period and fills `per_m`; returns the period's bin count
     /// as `f64`, or `None` if the period is skipped or has no valid box.
     fn fold(&mut self, period: f64, duration_bins: &[u32]) -> Option<f64> {
@@ -268,22 +291,9 @@ struct Scan {
 /// One pass over [`period_grid`]; `None` when no search can run.
 /// Across periods ties keep the shorter (earlier) period.
 fn scan(d: &Weighted, p: &Params) -> Option<Scan> {
-    let t_first = *d.time.first()?;
     let t_last = *d.time.last()?;
+    let (t_first, mut folder) = Folder::new(d, p)?;
     let grid = period_grid(t_last - t_first, p);
-    let max_duty = p.max_duty_cycle;
-    if !(max_duty > 0.0 && max_duty.is_finite()) {
-        return None;
-    }
-    let mut folder = Folder {
-        dt: d.time.iter().map(|t| t - t_first).collect(),
-        d,
-        bw: p.bin_minutes / 1440.0,
-        max_duty,
-        bin_w: Vec::new(),
-        bin_h: Vec::new(),
-        per_m: Vec::with_capacity(p.duration_bins.len()),
-    };
     let mut scores: Vec<f64> = Vec::with_capacity(grid.len());
     let mut best: Option<Found> = None;
     let mut per_duration: Vec<Option<Found>> = vec![None; p.duration_bins.len()];
@@ -315,6 +325,15 @@ fn scan(d: &Weighted, p: &Params) -> Option<Scan> {
     })
 }
 
+/// Mid-time and length in days of box `c` at `period` folded into `nb_f`
+/// bins from `t_first`.
+fn placed(t_first: f64, period: f64, nb_f: f64, c: &Candidate) -> (f64, f64) {
+    (
+        t_first + (c.s as f64 + c.m as f64 / 2.0) * period / nb_f,
+        c.m as f64 * period / nb_f,
+    )
+}
+
 impl Scan {
     /// The peak of a found box; `sde` compares its `snr` with the mean and
     /// population standard deviation of all period scores.
@@ -332,10 +351,11 @@ impl Scan {
         }
         let std = (sq / n).sqrt();
         let sde = if std > 0.0 { (c.snr - mean) / std } else { 0.0 };
+        let (t0, duration) = placed(self.t_first, period, nb_f, &c);
         BlsPeak {
             period,
-            t0: self.t_first + (c.s as f64 + c.m as f64 / 2.0) * period / nb_f,
-            duration: c.m as f64 * period / nb_f,
+            t0,
+            duration,
             depth: c.depth,
             depth_err: c.depth_err,
             snr: c.snr,
@@ -369,6 +389,43 @@ pub fn search_by_duration(lc: &LightCurve, p: &Params) -> Vec<Option<BlsPeak>> {
                 .collect()
         })
         .unwrap_or_else(|| vec![None; p.duration_bins.len()])
+}
+
+/// Best box at one trial period.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PeriodBox {
+    pub period: f64,
+    pub t0: f64,
+    pub duration: f64,
+    pub depth: f64,
+    pub depth_err: f64,
+    pub snr: f64,
+}
+
+/// The best white box at one fixed `period`, with the folding, durations,
+/// duty-cycle cap and tie rules of [`search`] at that period (phase origin
+/// the first usable point; ties to the earlier duration, then the earlier
+/// start bin). The period need not be on [`period_grid`]; for one that is,
+/// the `snr` is that period's score in [`search`]. `None` for a period that
+/// is not finite and positive, one no duration qualifies for, a
+/// `max_duty_cycle` that is not finite and positive, or no valid box.
+pub fn best_box_at(lc: &LightCurve, period: f64, p: &Params) -> Option<PeriodBox> {
+    if !(period > 0.0 && period.is_finite()) {
+        return None;
+    }
+    let d = weighted(lc)?;
+    let (t_first, mut folder) = Folder::new(&d, p)?;
+    let nb_f = folder.fold(period, &p.duration_bins)?;
+    let c = folder.period_best()?;
+    let (t0, duration) = placed(t_first, period, nb_f, &c);
+    Some(PeriodBox {
+        period,
+        t0,
+        duration,
+        depth: c.depth,
+        depth_err: c.depth_err,
+        snr: c.snr,
+    })
 }
 
 /// Peak chosen by its snr corrected for correlated noise.
@@ -681,6 +738,77 @@ mod tests {
         let per = search_by_duration(&lc, &q);
         assert!(per[0].is_none() && per[1].is_some());
         assert!(search_noise_aware(&lc, &q).is_some());
+    }
+
+    #[test]
+    fn best_box_at_a_grid_period_is_the_search_box() {
+        let p = Params::default();
+        for lc in [injected(1326.3, DEPTH), injected(1325.01, DEPTH), curve(2)] {
+            let peak = search(&lc, &p).unwrap();
+            let k = best_box_at(&lc, peak.period, &p).unwrap();
+            let got = [k.period, k.t0, k.duration, k.depth, k.depth_err, k.snr].map(f64::to_bits);
+            let want = [
+                peak.period,
+                peak.t0,
+                peak.duration,
+                peak.depth,
+                peak.depth_err,
+                peak.snr,
+            ]
+            .map(f64::to_bits);
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn best_box_at_any_period_is_at_most_the_peak() {
+        let p = Params::default();
+        let lc = injected(1326.3, DEPTH);
+        let peak = search(&lc, &p).unwrap();
+        let grid = period_grid(lc.time[lc.time.len() - 1] - lc.time[0], &p);
+        // Every grid period scores at most the peak, and the best of them is it.
+        let mut top = f64::NEG_INFINITY;
+        for &period in grid.iter().step_by(97) {
+            let k = best_box_at(&lc, period, &p).unwrap();
+            assert!(k.snr <= peak.snr);
+            assert!(k.duration / k.period <= 0.15 * (1.0 + 1e-12));
+            top = top.max(k.snr);
+        }
+        assert!(top <= peak.snr);
+        // Off the grid, near the true period, the box is still found.
+        let k = best_box_at(&lc, PERIOD, &p).unwrap();
+        assert!(k.snr > 0.9 * peak.snr, "{k:?} {peak:?}");
+        assert!((k.depth - DEPTH).abs() < 3e-4, "{k:?}");
+        // Half the true period folds two boxes onto one phase: weaker.
+        let half = best_box_at(&lc, PERIOD / 2.0, &p).unwrap();
+        assert!(half.snr < 0.9 * k.snr, "{half:?}");
+    }
+
+    #[test]
+    fn best_box_at_degenerate_input() {
+        let p = Params::default();
+        let lc = curve(11);
+        for period in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(best_box_at(&lc, period, &p), None, "{period}");
+        }
+        // Too short a period for any duration under the duty-cycle cap.
+        assert_eq!(best_box_at(&lc, 0.05, &p), None);
+        let empty = LightCurve {
+            time: vec![],
+            flux: vec![],
+            flux_err: vec![],
+        };
+        assert_eq!(best_box_at(&empty, 3.0, &p), None);
+        let q = Params {
+            max_duty_cycle: f64::NAN,
+            ..Params::default()
+        };
+        assert_eq!(best_box_at(&lc, 3.0, &q), None);
+        let q = Params {
+            duration_bins: vec![],
+            ..Params::default()
+        };
+        assert_eq!(best_box_at(&lc, 3.0, &q), None);
     }
 
     #[test]
