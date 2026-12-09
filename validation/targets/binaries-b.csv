@@ -1,0 +1,67 @@
+# Blind test set of known eclipsing binaries for the validation of the transit-search engine, second list (continuation of binaries.csv; not to be used for tuning).
+# Source: Prsa et al. 2022, TESS eclipsing binary catalogue, VizieR J/ApJS/258/16, table J/ApJS/258/16/tess-ebs.
+#   Retrieved 2026-12-09 from the CfA VizieR mirror (the main VizieR site, cds.unistra.fr, is unreachable):
+#   https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=J/ApJS/258/16/tess-ebs&-out.max=unlimited&-out=TIC&-out=m_TIC&-out=Per&-out=Tmag&-out=Sectors&-out=Morph
+#   -> 4584 rows (4578 distinct TIC).
+# Recipe (identical to binaries.csv):
+# 1. Keep rows with a period present and 0.6 <= Per <= 10 days. -> 3186 rows.
+# 2. One ephemeris per star: drop every TIC appearing more than once in the whole table (6 TICs, m_TIC = 2 or repeated). -> 3180 rows.
+# 3. Exclude every TIC listed in any other validation/targets/*.csv (binaries.csv, field-s14, field-s27, planets, planets-b, planets-c,
+#    planets-d, quiet, quiet-b, quiet-c, reference, reference-b, reference-c: 665 distinct TICs; 107 removed). -> 3073 rows.
+# 4. Order by TIC ascending (numeric) and keep the TICs above the largest TIC of binaries.csv (9361438): 3073 rows remain (all of them).
+# 5. For each star in order, the lowest sector of the catalogue `Sectors` list having a 2-minute light curve
+#    (key ending -s_lc.fits, not fast-lc) in https://stpubdata.s3.amazonaws.com/, listing
+#    ?list-type=2&prefix=<mast::sector_prefix(tic, sector)>. Stars with none in any catalogue sector are skipped: none were.
+# 6. First 50 stars that have one: the held-out continuation after binaries.csv.
+# Columns: sector = lowest catalogue sector with a 2-minute file; period_days = catalogue Per (days), verbatim (trimmed).
+tic,sector,period_days
+9380768,5,1.6222184
+9391285,22,2.7525411
+9433212,5,5.0134480
+9461737,22,0.6369756
+9473243,25,2.2669595
+9727392,2,4.5345679
+9945183,4,1.5575895
+10048801,20,3.6987295
+10756751,3,3.4885322
+10838695,3,2.3061233
+11002748,5,0.7787150
+11046410,5,8.1226211
+11070365,7,0.9020851
+11113164,15,2.8391805
+11119600,14,1.2211942
+11286209,6,1.1909336
+11480287,15,2.3168078
+11491822,20,9.9465911
+11561667,9,3.0876595
+11704852,15,6.7712427
+11748495,8,4.1615575
+11756637,6,4.3064103
+11793277,15,1.5069611
+11799872,20,4.2578574
+11799874,20,4.2579273
+12012992,8,0.9011729
+12158853,6,1.2623791
+12529950,4,2.4004337
+12631605,4,0.7088063
+12673900,15,1.9102172
+12790306,17,1.1847291
+12824209,18,1.0711624
+12915124,14,3.1642751
+13062255,5,1.6512130
+13062697,5,4.8487676
+13325340,5,0.8930911
+13345143,5,0.6723508
+13349647,8,1.5370594
+13351941,18,1.5806087
+13840107,18,2.7660840
+13957444,5,3.7404363
+13974582,15,4.8607921
+13976604,15,3.2053727
+14081980,5,2.9191488
+14091704,5,0.7650591
+14307980,8,0.8974226
+14614418,10,0.8379827
+14617089,14,1.6689463
+14679411,10,6.0499502
+14709809,7,9.3910703
