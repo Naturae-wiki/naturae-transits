@@ -1,0 +1,192 @@
+{
+ "periodic": [
+  {
+   "tic": 1776724,
+   "label": "variable",
+   "reason": "Smooth 0.05% sinusoidal modulation at ~1.34 d (non-box, with a weaker second harmonic); rotation/ellipsoidal/pulsation-like, no eclipse shape; bright star."
+  },
+  {
+   "tic": 2211143,
+   "label": "spurious",
+   "reason": "Raw is dominated by slow +-0.5% trends; cleaned curve shows no dip at the 3 epochs (one at an orbit edge), 0.02% fold is noise/filter residual."
+  },
+  {
+   "tic": 24694579,
+   "label": "spurious",
+   "reason": "Flat noise-level curve; no dip visible at the 3 epochs (2 near orbit edges), fold is noise."
+  },
+  {
+   "tic": 28047966,
+   "label": "variable",
+   "reason": "Fast pulsator (Lomb-Scargle peak at 22.3 c/d, ~1 h); the faint 0.03% fold dip is a beat/alias of this pulsation (stable in odd/even and both orbits), not a transit; SecondaryEclipse flag is an artefact."
+  },
+  {
+   "tic": 29189037,
+   "label": "eclipsing_binary",
+   "reason": "Deep 16% primary eclipses every 9.90 d (2038.16, 2048.06 at orbit edge, 2057.96) and 12% flat-bottomed secondaries at 2044.89, 2054.79 (phase ~0.68, eccentric); textbook EB, TooDeep flagged."
+  },
+  {
+   "tic": 29778225,
+   "label": "variable",
+   "reason": "Large (~0.5%) multi-periodic pulsation/rotation modulation (~1.4 d and harmonics, evolving shape); no eclipses; the fold is a smooth wave."
+  },
+  {
+   "tic": 30113151,
+   "label": "unclear",
+   "reason": "Smooth rounded 0.06% dip lasting ~0.25 d each 1.37 d, same in odd/even and both orbits, no secondary; but too long for a planet transit at this period, shape not box-like, and Lomb-Scargle shows power at P and P/2 (could be low-amplitude rotation/ellipsoidal modulation). Not settled by eye."
+  },
+  {
+   "tic": 30504485,
+   "label": "spurious",
+   "reason": "Tmag 2.46 saturated star; only 2 events (2042.7, 2055.16, i.e. 2P apart, odd epochs only; even-epoch fold flat), each 0.2-0.4 d after a momentum dump (bit-32 at 2042.3 and 2054.9-2055.0, bit-128 flags nearby); instrumental pointing/dump response."
+  },
+  {
+   "tic": 30631031,
+   "label": "variable",
+   "reason": "Delta-Scuti-like pulsator (Lomb-Scargle peak 11.88 c/d, ~0.1% amplitude); the fold at P=0.589 d just samples a near-commensurate pulsation; VShaped flag is an artefact."
+  }
+ ],
+ "dips": [
+  {
+   "tic": 2372796,
+   "t0_btjd": 2059.9619,
+   "label": "instrumental",
+   "edge_dist_d": 0.685,
+   "depth": 0.003729,
+   "snr": 27.6,
+   "matches_periodic": false,
+   "reason": "PDCSAP-only V-shaped 0.5% minimum; SAP_FLUX is smooth with no dip there and SAP_BKG is high (1.6x) and rising; looks like a cotrending/scattered-light artefact; moderate confidence."
+  },
+  {
+   "tic": 29189037,
+   "t0_btjd": 2038.0577,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.774,
+   "depth": 0.10157,
+   "snr": 689.0,
+   "matches_periodic": false,
+   "reason": "eclipse of the EB (the 2038.06 dip is the ingress/egress part of the primary)"
+  },
+  {
+   "tic": 29189037,
+   "t0_btjd": 2038.1618,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 1.878,
+   "depth": 0.157056,
+   "snr": 1363.9,
+   "matches_periodic": true,
+   "reason": "eclipse of the EB (the 2038.06 dip is the ingress/egress part of the primary)"
+  },
+  {
+   "tic": 29189037,
+   "t0_btjd": 2044.8884,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 3.245,
+   "depth": 0.121649,
+   "snr": 1018.8,
+   "matches_periodic": false,
+   "reason": "secondary eclipse of the EB (the 2038.06 dip is the ingress/egress part of the primary)"
+  },
+  {
+   "tic": 29189037,
+   "t0_btjd": 2054.7872,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 5.628,
+   "depth": 0.121799,
+   "snr": 1030.9,
+   "matches_periodic": false,
+   "reason": "secondary eclipse of the EB (the 2038.06 dip is the ingress/egress part of the primary)"
+  },
+  {
+   "tic": 29189037,
+   "t0_btjd": 2057.958,
+   "label": "part_of_eclipse",
+   "edge_dist_d": 2.689,
+   "depth": 0.157086,
+   "snr": 1332.9,
+   "matches_periodic": true,
+   "reason": "eclipse of the EB (the 2038.06 dip is the ingress/egress part of the primary)"
+  },
+  {
+   "tic": 29260474,
+   "t0_btjd": 2041.1841,
+   "label": "instrumental",
+   "edge_dist_d": 4.9,
+   "depth": 0.000325,
+   "snr": 8.2,
+   "matches_periodic": false,
+   "reason": "Tiny 0.03% dip, in SAP too, coincident with a sharp SAP_BKG bump at 2041.19 followed by a +0.05% step/bump; scattered-light/background glitch."
+  },
+  {
+   "tic": 30110465,
+   "t0_btjd": 2037.1082,
+   "label": "instrumental",
+   "edge_dist_d": 0.829,
+   "depth": 7.6e-05,
+   "snr": 9.1,
+   "matches_periodic": false,
+   "reason": "Tail of the orbit-start ramp left by the 1-d filter (0.007% dip, ~0.8 d from the start); no real dip in PDCSAP or SAP."
+  },
+  {
+   "tic": 30110465,
+   "t0_btjd": 2057.8362,
+   "label": "unclear",
+   "edge_dist_d": 2.806,
+   "depth": 6.9e-05,
+   "snr": 8.2,
+   "matches_periodic": false,
+   "reason": "0.007% dip, nothing visible in the zoom, below the red-noise level (F=1.6); SAP_BKG rising but with no feature."
+  },
+  {
+   "tic": 30504485,
+   "t0_btjd": 2042.6956,
+   "label": "instrumental",
+   "edge_dist_d": 5.437,
+   "depth": 0.000187,
+   "snr": 11.5,
+   "matches_periodic": true,
+   "reason": "0.4 d after a momentum dump (bit 32 at 2042.3, bit-128 at 2042.32); Tmag 2.46 saturated star, scatter grows after the dump."
+  },
+  {
+   "tic": 30504485,
+   "t0_btjd": 2055.1564,
+   "label": "instrumental",
+   "edge_dist_d": 5.49,
+   "depth": 0.00014,
+   "snr": 9.9,
+   "matches_periodic": true,
+   "reason": "0.1-0.2 d after momentum dumps at 2054.9-2055.0 (bit 32/128 flags); scatter grows around the event."
+  }
+ ],
+ "clusters": [],
+ "near_coincidences_0p2d": [
+  [
+   2057.836,
+   30110465,
+   2057.958,
+   29189037
+  ]
+ ],
+ "extra_stars": {
+  "25132314": {
+   "kind": "pulsator (gamma Dor-like, multi-frequency)",
+   "noise_factor": 18.7,
+   "note": "Coherent ~0.2% semi-amplitude oscillation at ~1.4 d with beating (amplitude modulation across the sector); smooth, not box-shaped."
+  },
+  "25117240": {
+   "kind": "pulsator (gamma Dor-like, multi-frequency)",
+   "noise_factor": 12.5,
+   "note": "~0.2-0.3% oscillation at ~1 d with strong beating; amplitude rises at the end of orbit 2."
+  },
+  "25080435": {
+   "kind": "pulsator / rotation-like, nearly periodic",
+   "noise_factor": 11.6,
+   "note": "Quasi-sinusoidal ~0.25% at ~1.4 d, fairly stable amplitude with a weaker second component."
+  },
+  "29762078": {
+   "kind": "pulsator (gamma Dor-like, multi-frequency)",
+   "noise_factor": 9.1,
+   "note": "Irregular beating of two or more ~1-1.5 d frequencies, 0.1-0.4% amplitude."
+  }
+ }
+}
