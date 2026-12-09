@@ -6,8 +6,8 @@
 //!
 //! For each star the raw `PDCSAP_FLUX` of the listed sector is multiplied
 //! by a trapezoid transit model, then the engine's per-sector steps run
-//! from `clean_sector` on, with `Params::default()`, exactly as `analyze`
-//! runs them. The injection happens before cleaning, so the test includes
+//! from `clean_sector` on, with the run's parameters (`Params::default()`
+//! unless `--params` is given), exactly as `analyze` runs them. The injection happens before cleaning, so the test includes
 //! what detrending removes.
 
 use std::collections::BTreeMap;
@@ -223,6 +223,8 @@ pub struct SectorRun {
     pub sector_status: SectorStatus,
     pub n_points: usize,
     pub baseline_days: f64,
+    /// Sector noise factor (F of a 2-hour box).
+    pub noise_factor: f64,
     pub signal: Option<SignalOut>,
     pub dips: Vec<SingleDip>,
 }
@@ -235,6 +237,7 @@ pub fn run_sector(raw: &SectorData, p: &Params) -> (SectorRun, Option<LightCurve
         sector_status: a.status,
         n_points: a.n_points,
         baseline_days: a.baseline_days,
+        noise_factor: a.noise_factor,
         signal: a.signal.map(|s| SignalOut {
             likely_eclipsing_binary: s.likely_eclipsing_binary(),
             signal: s,
@@ -681,7 +684,7 @@ struct Design {
 
 const RULES: [&str; 7] = [
     "flux: raw PDCSAP_FLUX multiplied by the model, nothing else scaled; then \
-     analyze::analyze_sector with Params::default(), the per-sector pipeline of analyze",
+     analyze::analyze_sector with the parameters in `params`, the per-sector pipeline of analyze",
     "trapezoid: full duration T, flat bottom 1 - depth, linear ingress and egress of T/10 each \
      inside T; periodic T = 0.1 * period^(1/3) d, single T = 4 h",
     "seed: Rng::new(seed ^ tic ^ index); index numbers the periodic cells from 0 (depths outer, \
@@ -757,6 +760,7 @@ pub fn inject(
     out: &Path,
     selection: Option<&Path>,
     jobs: Option<usize>,
+    p: &Params,
 ) -> Result<()> {
     let list = parse_quiet(&read_targets(targets)?)
         .with_context(|| format!("parsing {}", targets.display()))?;
@@ -767,8 +771,6 @@ pub fn inject(
         ),
         None => None,
     };
-    let p = Params::default();
-
     let download_start = Instant::now();
     let files: Vec<Result<PathBuf, String>> = list
         .iter()
@@ -791,7 +793,7 @@ pub fn inject(
     let stars: Vec<Star> = pool.install(|| {
         list.par_iter()
             .zip(files.par_iter())
-            .map(|(t, f)| load_star(t, f, &p))
+            .map(|(t, f)| load_star(t, f, p))
             .collect()
     });
     let clean_wall = clean_start.elapsed().as_secs_f64();
@@ -803,7 +805,7 @@ pub fn inject(
     let trials_start = Instant::now();
     let trials: Vec<Trial> = pool.install(|| {
         work.par_iter()
-            .map(|&(i, inj)| run_trial(&stars[i], inj, seed, &p))
+            .map(|&(i, inj)| run_trial(&stars[i], inj, seed, p))
             .collect()
     });
     let trials_wall = trials_start.elapsed().as_secs_f64();
@@ -816,7 +818,8 @@ pub fn inject(
         mean_trial_seconds: trial_seconds / trials.len().max(1) as f64,
     };
     println!(
-        "{ALGORITHM}, default parameters, {} stars, {} trials, seed {seed}; trials {trials_wall:.1} s wall with {jobs} jobs, {:.2} s per trial",
+        "{ALGORITHM}, {}, {} stars, {} trials, seed {seed}; trials {trials_wall:.1} s wall with {jobs} jobs, {:.2} s per trial",
+        super::params_note(p),
         stars.len(),
         trials.len(),
         timing.mean_trial_seconds
@@ -827,7 +830,7 @@ pub fn inject(
     print_summary(&summary);
     let output = InjectOutput {
         algorithm: ALGORITHM,
-        params: p,
+        params: p.clone(),
         targets: targets.display().to_string(),
         seed,
         design: Design {
@@ -1106,12 +1109,14 @@ mod tests {
             secondary_snr: 0.0,
             shape_ratio: 1.0,
             gap_fraction: 0.0,
+            max_event_depth: 0.001,
             flags: vec![],
         };
         SectorRun {
             sector_status: status,
             n_points: 1000,
             baseline_days: 27.0,
+            noise_factor: 1.0,
             signal: periodic.then_some(SignalOut {
                 likely_eclipsing_binary: false,
                 signal,
@@ -1144,6 +1149,7 @@ mod tests {
                 sector_status: SectorStatus::Analysed,
                 n_points: 1000,
                 baseline_days: 27.0,
+                noise_factor: 1.0,
                 signal: None,
                 dips: (0..dips).map(|i| dip(i as f64, false)).collect(),
             }),

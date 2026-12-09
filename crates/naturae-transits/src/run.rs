@@ -9,13 +9,13 @@ use transit_core::analyze::{AnalyzeError, analyze};
 use transit_core::{Params, Report, fits, prepare};
 
 /// Reads the files and analyses them as one star.
-fn analyze_paths(paths: &[PathBuf]) -> Result<Report> {
+fn analyze_paths(paths: &[PathBuf], p: &Params) -> Result<Report> {
     let mut contents = Vec::with_capacity(paths.len());
     for path in paths {
         contents.push(std::fs::read(path).with_context(|| format!("reading {}", path.display()))?);
     }
     let slices: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
-    analyze(&slices, &Params::default()).map_err(|e| match e {
+    analyze(&slices, p).map_err(|e| match e {
         AnalyzeError::Fits { index, source } => match paths.get(index) {
             Some(path) => anyhow!("{}: {source}", path.display()),
             None => anyhow!("file {index}: {source}"),
@@ -29,8 +29,8 @@ fn pretty(report: &Report) -> Result<String> {
 }
 
 /// `analyze <FILE>...`: one report for one star.
-pub fn analyze_files(files: &[PathBuf], out: Option<&Path>) -> Result<()> {
-    let report = analyze_paths(files)?;
+pub fn analyze_files(files: &[PathBuf], out: Option<&Path>, p: &Params) -> Result<()> {
+    let report = analyze_paths(files, p)?;
     let json = pretty(&report)?;
     match out {
         Some(path) => std::fs::write(path, json + "\n")
@@ -59,7 +59,7 @@ fn fits_in(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// `analyze --tic-dir`: one `<tic>.json` per star sub-directory.
-pub fn analyze_tic_dir(dir: &Path, out_dir: &Path, jobs: Option<usize>) -> Result<()> {
+pub fn analyze_tic_dir(dir: &Path, out_dir: &Path, jobs: Option<usize>, p: &Params) -> Result<()> {
     let mut stars: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
@@ -84,7 +84,7 @@ pub fn analyze_tic_dir(dir: &Path, out_dir: &Path, jobs: Option<usize>) -> Resul
             .map(|star| {
                 let files = fits_in(star)?;
                 let report =
-                    analyze_paths(&files).with_context(|| format!("star {}", star.display()))?;
+                    analyze_paths(&files, p).with_context(|| format!("star {}", star.display()))?;
                 let path = out_dir.join(format!("{}.json", report.tic));
                 std::fs::write(&path, pretty(&report)? + "\n")
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -177,7 +177,7 @@ mod tests {
         let path = dir.join("truncated_lc.fits");
         std::fs::write(&path, &bytes[..5000]).unwrap();
 
-        let result = analyze_paths(std::slice::from_ref(&path));
+        let result = analyze_paths(std::slice::from_ref(&path), &Params::default());
         std::fs::remove_dir_all(&dir).unwrap();
 
         let e = result.unwrap_err();

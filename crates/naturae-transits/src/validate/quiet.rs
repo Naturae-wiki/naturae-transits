@@ -189,13 +189,14 @@ fn analyse_pending(
     pending: &mut Vec<usize>,
     dir: &Path,
     pool: &rayon::ThreadPool,
+    p: &Params,
 ) {
     let idx: Vec<usize> = std::mem::take(pending);
     let items: Vec<(u64, String)> = idx
         .iter()
         .map(|&i| (candidates[i].tic, candidates[i].key.clone()))
         .collect();
-    let runs = download_and_analyse(&items, dir, pool);
+    let runs = download_and_analyse(&items, dir, pool, p);
     for (i, r) in idx.into_iter().zip(runs) {
         let r = r.map(|run| {
             let mut c = candidates[i].clone();
@@ -330,7 +331,13 @@ fn csv_text(
 }
 
 /// `validate quiet`.
-pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>) -> Result<()> {
+pub fn quiet(
+    dir: &Path,
+    out: &Path,
+    candidates_out: &Path,
+    jobs: Option<usize>,
+    p: &Params,
+) -> Result<()> {
     let start = Instant::now();
     let toi = fetch_toi()?;
     let toi_rows = toi.rows;
@@ -372,14 +379,14 @@ pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>)
             }
             candidates.push(c);
             if pending.len() >= batch {
-                analyse_pending(&mut candidates, &mut pending, dir, &pool);
+                analyse_pending(&mut candidates, &mut pending, dir, &pool, p);
                 end = quota_end(&candidates, QUIET_STARS);
                 if end.is_some() {
                     break 'sectors;
                 }
             }
         }
-        analyse_pending(&mut candidates, &mut pending, dir, &pool);
+        analyse_pending(&mut candidates, &mut pending, dir, &pool, p);
         end = quota_end(&candidates, QUIET_STARS);
         if end.is_some() {
             break;
@@ -419,7 +426,7 @@ pub fn quiet(dir: &Path, out: &Path, candidates_out: &Path, jobs: Option<usize>)
     println!("analysed: {:?}", summary.analysed);
     let output = SelectionOutput {
         algorithm: ALGORITHM,
-        params: Params::default(),
+        params: p.clone(),
         date_utc: date,
         rule: RULE,
         toi_rows,
@@ -464,6 +471,7 @@ mod tests {
                 secondary_snr: 0.0,
                 shape_ratio: 1.0,
                 gap_fraction: 0.0,
+                max_event_depth: 0.0,
                 flags: vec![],
             }),
             dips: dips

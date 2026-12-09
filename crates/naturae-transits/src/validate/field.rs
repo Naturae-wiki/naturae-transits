@@ -4,7 +4,8 @@
 //! the key order of the bucket listing ([`super::listing`]). A candidate is
 //! rejected when its TIC id is in the TOI table, or its `TESSMAG` is missing
 //! or above 10. There is no filter on the engine's result: every other
-//! candidate is analysed with `Params::default()`. A candidate whose sector
+//! candidate is analysed with the run's parameters (`Params::default()`
+//! unless `--params` is given). A candidate whose sector
 //! has too few points, or whose file cannot be fetched or read, is recorded
 //! with that outcome and does not count. The run stops at the `N`-th
 //! analysed star; the record ends there too, so it does not depend on how
@@ -276,7 +277,7 @@ pub fn field_rule(sector: u16, n: usize) -> String {
          (= TIC) order of the paginated bucket listing {}. Rejected, in this order: tid in the \
          NASA Exoplanet Archive toi table (select tid from toi); TESSMAG of the primary header \
          missing or > {TMAG_MAX}. No filter on the engine's result: every other candidate is \
-         analysed with `analyze` on the unmodified file and Params::default(). A candidate whose \
+         analysed with `analyze` on the unmodified file and the parameters in `params`. A candidate whose \
          sector has too few points, or whose file fails to download or read, is recorded and \
          does not count. The run stops once {n} stars are analysed. Quiet list: the first \
          {QUIET_OUT_STARS} analysed stars, in this order, with no periodic signal and no dip.",
@@ -307,7 +308,7 @@ fn csv_rule_lines(s: &mut String, sector: u16, n: usize, toi: (usize, usize), su
     );
     let _ = writeln!(
         s,
-        "# No filter on the engine's result: every other candidate is analysed (`analyze`, Params::default())."
+        "# No filter on the engine's result: every other candidate is analysed (`analyze`, parameters of the JSON record)."
     );
     let _ = writeln!(
         s,
@@ -409,13 +410,14 @@ fn analyse_pending(
     pending: &mut Vec<usize>,
     dir: &Path,
     pool: &rayon::ThreadPool,
+    p: &Params,
 ) {
     let idx: Vec<usize> = std::mem::take(pending);
     let items: Vec<(u64, String)> = idx
         .iter()
         .map(|&i| (stars[i].tic, stars[i].key.clone()))
         .collect();
-    let runs = download_and_analyse(&items, dir, pool);
+    let runs = download_and_analyse(&items, dir, pool, p);
     for (i, r) in idx.into_iter().zip(runs) {
         let st = &mut stars[i];
         st.apply_run(r);
@@ -485,6 +487,7 @@ fn collect(
     dir: &Path,
     pool: &rayon::ThreadPool,
     batch: usize,
+    p: &Params,
 ) -> Result<Vec<FieldStar>> {
     let mut stars: Vec<FieldStar> = Vec::new();
     let mut pending: Vec<usize> = Vec::new();
@@ -492,7 +495,7 @@ fn collect(
     let mut listing = Listing::new(sector);
     while nth_analysed(&stars, count).is_none() {
         let Some(key) = listing.next_key()? else {
-            analyse_pending(&mut stars, &mut pending, dir, pool);
+            analyse_pending(&mut stars, &mut pending, dir, pool, p);
             break;
         };
         let tic = tic_of_key(&key).ok_or_else(|| anyhow!("no TIC id in key {key}"))?;
@@ -506,7 +509,7 @@ fn collect(
         }
         stars.push(st);
         if pending.len() >= batch_size(batch, count, &stars) {
-            analyse_pending(&mut stars, &mut pending, dir, pool);
+            analyse_pending(&mut stars, &mut pending, dir, pool, p);
         }
     }
     truncate_at_quota(&mut stars, count);
@@ -514,6 +517,7 @@ fn collect(
 }
 
 /// `validate field`.
+#[allow(clippy::too_many_arguments)]
 pub fn field(
     sector: u16,
     count: usize,
@@ -522,6 +526,7 @@ pub fn field(
     targets_out: &Path,
     quiet_out: &Path,
     jobs: Option<usize>,
+    p: &Params,
 ) -> Result<()> {
     if count == 0 {
         anyhow::bail!("--count must be at least 1");
@@ -535,7 +540,7 @@ pub fn field(
     );
     let jobs = jobs_or_default(jobs);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?;
-    let stars = collect(sector, count, &toi, dir, &pool, jobs * 2)?;
+    let stars = collect(sector, count, &toi, dir, &pool, jobs * 2, p)?;
 
     let summary = summarize_field(&stars, count);
     if !summary.complete {
@@ -582,7 +587,7 @@ pub fn field(
     }
     let output = FieldOutput {
         algorithm: ALGORITHM,
-        params: Params::default(),
+        params: p.clone(),
         date_utc: date,
         sector,
         requested: count,
@@ -623,6 +628,7 @@ mod tests {
             secondary_snr: 0.0,
             shape_ratio: 1.0,
             gap_fraction: 0.0,
+            max_event_depth: 0.0,
             flags,
         }
     }

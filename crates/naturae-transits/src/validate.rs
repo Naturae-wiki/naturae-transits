@@ -2,7 +2,9 @@
 //!
 //! `validate planets|binaries` reads a target list (one star and one sector
 //! per row), makes sure the 2-minute file of that sector is under `--dir`,
-//! analyses each star with `Params::default()` and classifies the engine's
+//! analyses each star with the run's parameters (`Params::default()`
+//! unless `--params` names a file; recorded as `params` in every output)
+//! and classifies the engine's
 //! periodic signal against the catalogue period. `validate field` analyses
 //! the first bright stars without a TOI of a sector, with no filter on the
 //! engine's result, and writes the quiet stars among them; `validate quiet`
@@ -264,6 +266,8 @@ pub struct Outcome {
     pub sector_status: Option<SectorStatus>,
     pub n_points: Option<usize>,
     pub baseline_days: Option<f64>,
+    /// Sector noise factor (F of a 2-hour box).
+    pub noise_factor: Option<f64>,
     pub signal: Option<SignalOut>,
     /// Only when there is no periodic signal: the best box below threshold.
     pub weak_peak: Option<WeakPeak>,
@@ -450,13 +454,12 @@ fn ensure_file(tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
 }
 
 /// Analyses one file and fills an [`Outcome`] for `sector`.
-fn analyse_one(path: &Path, sector: u16) -> Outcome {
+fn analyse_one(path: &Path, sector: u16, p: &Params) -> Outcome {
     let start = Instant::now();
     let result = std::fs::read(path)
         .with_context(|| format!("reading {}", path.display()))
         .and_then(|bytes| {
-            let report = analyze(&[&bytes], &Params::default())
-                .map_err(|e| anyhow!("{}: {e}", path.display()))?;
+            let report = analyze(&[&bytes], p).map_err(|e| anyhow!("{}: {e}", path.display()))?;
             Ok((bytes, report))
         });
     let analysis_seconds = start.elapsed().as_secs_f64();
@@ -487,7 +490,7 @@ fn analyse_one(path: &Path, sector: u16) -> Outcome {
             signal: s.clone(),
         });
     let weak_peak = if signal.is_none() && summary.status == SectorStatus::Analysed {
-        weak_peak(&bytes)
+        weak_peak(&bytes, p)
     } else {
         None
     };
@@ -496,6 +499,7 @@ fn analyse_one(path: &Path, sector: u16) -> Outcome {
         sector_status: Some(summary.status.clone()),
         n_points: Some(summary.n_points),
         baseline_days: Some(summary.baseline_days),
+        noise_factor: Some(summary.noise_factor),
         signal,
         weak_peak,
         n_dips: report.dips.iter().filter(|d| d.sector == sector).count(),
@@ -504,11 +508,10 @@ fn analyse_one(path: &Path, sector: u16) -> Outcome {
 }
 
 /// The best box of a sector, for stars without a reported signal.
-fn weak_peak(bytes: &[u8]) -> Option<WeakPeak> {
-    let p = Params::default();
+fn weak_peak(bytes: &[u8], p: &Params) -> Option<WeakPeak> {
     let raw = fits::read_sector(bytes).ok()?;
-    let lc = prepare::clean_sector(&raw, &p)?;
-    bls::search(&lc, &p).map(|peak| WeakPeak {
+    let lc = prepare::clean_sector(&raw, p)?;
+    bls::search(&lc, p).map(|peak| WeakPeak {
         period_days: peak.period,
         duration_days: peak.duration,
         depth: peak.depth,
@@ -522,6 +525,7 @@ fn run_stars(
     stars: &[(u64, u16)],
     dir: &Path,
     jobs: Option<usize>,
+    p: &Params,
 ) -> Result<(Vec<Outcome>, Timing)> {
     let download_start = Instant::now();
     let files: Vec<Result<PathBuf, String>> = stars
@@ -546,7 +550,7 @@ fn run_stars(
             .par_iter()
             .zip(files.par_iter())
             .map(|(&(_, sector), file)| match file {
-                Ok(path) => analyse_one(path, sector),
+                Ok(path) => analyse_one(path, sector, p),
                 Err(e) => Outcome {
                     error: Some(e.clone()),
                     ..Outcome::default()
@@ -587,16 +591,31 @@ fn print_criteria(criteria: &[Criterion]) {
     }
 }
 
+/// How the run's parameters are described on the console.
+fn params_note(p: &Params) -> &'static str {
+    if *p == Params::default() {
+        "default parameters"
+    } else {
+        "NON-DEFAULT parameters (see `params` in the output)"
+    }
+}
+
 fn read_targets(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }
 
 /// `validate planets`.
-pub fn planets(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> Result<()> {
+pub fn planets(
+    targets: &Path,
+    dir: &Path,
+    out: &Path,
+    jobs: Option<usize>,
+    p: &Params,
+) -> Result<()> {
     let list = parse_planets(&read_targets(targets)?)
         .with_context(|| format!("parsing {}", targets.display()))?;
     let stars: Vec<(u64, u16)> = list.iter().map(|t| (t.tic, t.sector)).collect();
-    let (outcomes, timing) = run_stars(&stars, dir, jobs)?;
+    let (outcomes, timing) = run_stars(&stars, dir, jobs, p)?;
     let entries: Vec<PlanetEntry> = list
         .iter()
         .zip(outcomes)
@@ -614,7 +633,7 @@ pub fn planets(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> R
         })
         .collect();
     let summary = summarize_planets(&entries);
-    println!("{ALGORITHM}, default parameters, {} stars", summary.stars);
+    println!("{ALGORITHM}, {}, {} stars", params_note(p), summary.stars);
     for (class, n) in &summary.counts {
         println!("{class:?}: {n}");
     }
@@ -625,7 +644,7 @@ pub fn planets(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> R
     print_criteria(&summary.criteria);
     let output = RunOutput {
         algorithm: ALGORITHM,
-        params: Params::default(),
+        params: p.clone(),
         targets: targets.display().to_string(),
         timing,
         summary,
@@ -635,11 +654,17 @@ pub fn planets(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> R
 }
 
 /// `validate binaries`.
-pub fn binaries(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> Result<()> {
+pub fn binaries(
+    targets: &Path,
+    dir: &Path,
+    out: &Path,
+    jobs: Option<usize>,
+    p: &Params,
+) -> Result<()> {
     let list = parse_binaries(&read_targets(targets)?)
         .with_context(|| format!("parsing {}", targets.display()))?;
     let stars: Vec<(u64, u16)> = list.iter().map(|t| (t.tic, t.sector)).collect();
-    let (outcomes, timing) = run_stars(&stars, dir, jobs)?;
+    let (outcomes, timing) = run_stars(&stars, dir, jobs, p)?;
     let entries: Vec<BinaryEntry> = list
         .iter()
         .zip(outcomes)
@@ -658,7 +683,7 @@ pub fn binaries(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> 
         })
         .collect();
     let summary = summarize_binaries(&entries);
-    println!("{ALGORITHM}, default parameters, {} stars", summary.stars);
+    println!("{ALGORITHM}, {}, {} stars", params_note(p), summary.stars);
     for (class, n) in &summary.counts {
         println!("{class:?}: {n}");
     }
@@ -669,7 +694,7 @@ pub fn binaries(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> 
     print_criteria(&summary.criteria);
     let output = RunOutput {
         algorithm: ALGORITHM,
-        params: Params::default(),
+        params: p.clone(),
         targets: targets.display().to_string(),
         timing,
         summary,
@@ -702,6 +727,7 @@ mod tests {
             secondary_snr: 0.0,
             shape_ratio: 1.0,
             gap_fraction: 0.1,
+            max_event_depth: 0.0,
             flags,
         }
     }

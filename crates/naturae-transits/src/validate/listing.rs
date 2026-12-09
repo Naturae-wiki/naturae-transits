@@ -5,7 +5,8 @@
 //! `fast-lc`) in a sector, in the key order of the paginated bucket listing
 //! (which is TIC order). Each is screened, in this order: TIC id in the TOI
 //! table; `TESSMAG` of the primary header missing or above [`TMAG_MAX`].
-//! The ones that pass are downloaded and analysed with `Params::default()`.
+//! The ones that pass are downloaded and analysed with the run's parameters
+//! (`Params::default()` unless `--params` is given).
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -194,12 +195,13 @@ pub struct CleanRun {
 }
 
 /// Downloads the files of `(tic, key)` (sequentially, kept under
-/// `<dir>/<tic>/`), then analyses them in parallel with `Params::default()`.
+/// `<dir>/<tic>/`), then analyses them in parallel with `p`.
 /// One result per item, in order.
 pub fn download_and_analyse(
     items: &[(u64, String)],
     dir: &Path,
     pool: &rayon::ThreadPool,
+    p: &Params,
 ) -> Vec<Result<CleanRun, String>> {
     let files: Vec<Result<PathBuf, String>> = items
         .iter()
@@ -215,8 +217,8 @@ pub fn download_and_analyse(
                 let path = file.clone()?;
                 let bytes =
                     std::fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-                let report = analyze(&[&bytes], &Params::default())
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let report =
+                    analyze(&[&bytes], p).map_err(|e| format!("{}: {e}", path.display()))?;
                 let summary = report
                     .sectors
                     .first()

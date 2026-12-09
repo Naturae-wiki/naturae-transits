@@ -4,9 +4,11 @@ mod mast;
 mod run;
 mod validate;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
+use transit_core::Params;
 
 /// Transit search for TESS light curves.
 #[derive(Parser)]
@@ -34,6 +36,10 @@ enum Command {
 struct ValidateArgs {
     #[command(subcommand)]
     kind: ValidateKind,
+    /// Engine parameters: a JSON file with every field of `Params` (as in
+    /// the `params` of a report). Default parameters when absent.
+    #[arg(long, global = true)]
+    params: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -170,6 +176,10 @@ struct AnalyzeArgs {
     /// Stars analysed in parallel (--tic-dir mode); default is half the cores.
     #[arg(long, requires = "tic_dir")]
     jobs: Option<usize>,
+    /// Engine parameters: a JSON file with every field of `Params` (as in
+    /// the `params` of a report). Default parameters when absent.
+    #[arg(long)]
+    params: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -181,39 +191,94 @@ struct DumpArgs {
     csv: PathBuf,
 }
 
+/// The parameters of a run: those of the JSON file, or the defaults.
+fn load_params(path: Option<&Path>) -> anyhow::Result<Params> {
+    let Some(path) = path else {
+        return Ok(Params::default());
+    };
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Analyze(a) => match a.tic_dir {
-            Some(dir) => run::analyze_tic_dir(&dir, &a.out_dir, a.jobs),
-            None => run::analyze_files(&a.files, a.out.as_deref()),
-        },
+        Command::Analyze(a) => {
+            let p = load_params(a.params.as_deref())?;
+            match a.tic_dir {
+                Some(dir) => run::analyze_tic_dir(&dir, &a.out_dir, a.jobs, &p),
+                None => run::analyze_files(&a.files, a.out.as_deref(), &p),
+            }
+        }
         Command::Dump(d) => run::dump(&d.file, &d.csv),
         Command::Fetch(f) => run::fetch(f.tic, &f.sectors, &f.dir),
-        Command::Validate(v) => match v.kind {
-            ValidateKind::Planets(r) => validate::planets(&r.targets, &r.dir, &r.out, r.jobs),
-            ValidateKind::Binaries(r) => validate::binaries(&r.targets, &r.dir, &r.out, r.jobs),
-            ValidateKind::Field(f) => validate::field(
-                f.sector,
-                f.count,
-                &f.dir,
-                &f.out,
-                &f.targets_out,
-                &f.quiet_out,
-                f.jobs,
-            ),
-            ValidateKind::Quiet(q) => validate::quiet(&q.dir, &q.out, &q.candidates, q.jobs),
-            ValidateKind::Inject(i) => validate::inject(
-                &i.targets,
-                &i.dir,
-                i.seed,
-                &i.out,
-                i.selection.as_deref(),
-                i.jobs,
-            ),
-        },
+        Command::Validate(v) => {
+            let p = load_params(v.params.as_deref())?;
+            match v.kind {
+                ValidateKind::Planets(r) => {
+                    validate::planets(&r.targets, &r.dir, &r.out, r.jobs, &p)
+                }
+                ValidateKind::Binaries(r) => {
+                    validate::binaries(&r.targets, &r.dir, &r.out, r.jobs, &p)
+                }
+                ValidateKind::Field(f) => validate::field(
+                    f.sector,
+                    f.count,
+                    &f.dir,
+                    &f.out,
+                    &f.targets_out,
+                    &f.quiet_out,
+                    f.jobs,
+                    &p,
+                ),
+                ValidateKind::Quiet(q) => {
+                    validate::quiet(&q.dir, &q.out, &q.candidates, q.jobs, &p)
+                }
+                ValidateKind::Inject(i) => validate::inject(
+                    &i.targets,
+                    &i.dir,
+                    i.seed,
+                    &i.out,
+                    i.selection.as_deref(),
+                    i.jobs,
+                    &p,
+                ),
+            }
+        }
         Command::Grid(g) => {
             run::grid(g.baseline);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_file_is_read_whole() {
+        assert_eq!(load_params(None).unwrap(), Params::default());
+        let dir = std::env::temp_dir().join(format!(
+            "naturae-transits-params-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("params.json");
+        let p = Params {
+            edge_days: 0.1,
+            ..Params::default()
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&p).unwrap()).unwrap();
+        let read = load_params(Some(&path));
+        // A partial file is refused.
+        let partial = dir.join("partial.json");
+        std::fs::write(&partial, r#"{"edge_days": 0.1}"#).unwrap();
+        let refused = load_params(Some(&partial));
+        let missing = load_params(Some(&dir.join("missing.json")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.unwrap(), p);
+        assert!(refused.is_err());
+        assert!(missing.is_err());
     }
 }
