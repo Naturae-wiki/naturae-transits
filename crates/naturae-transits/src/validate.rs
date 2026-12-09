@@ -33,7 +33,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 use serde::Serialize;
 use transit_core::analyze::analyze;
-use transit_core::{ALGORITHM, Flag, Params, PeriodicSignal, SectorStatus, bls, fits, prepare};
+use transit_core::{
+    ALGORITHM, Flag, Params, PeriodicSignal, PeriodicVariable, SectorStatus, bls, fits, prepare,
+};
 
 /// Largest relative period difference that counts as a match.
 pub const PERIOD_TOL: f64 = 0.01;
@@ -238,6 +240,36 @@ pub fn classify_binary(
     (class, matched)
 }
 
+/// How a binary was identified as a non-planet at the catalogue period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NonPlanetBy {
+    /// A periodic signal flagged as a likely eclipsing binary.
+    FlaggedSignal,
+    /// A periodic-variable label.
+    VariableLabel,
+}
+
+/// The second classification of a binary: "identified as a non-planet at
+/// the catalogue period" when the engine reports, at the catalogue period
+/// or half of it (within [`PERIOD_TOL`]), a periodic signal flagged as a
+/// likely eclipsing binary or a periodic-variable label. The engine gives a
+/// sector at most one of the two.
+pub fn identify_non_planet(
+    period_days: f64,
+    signal: Option<&PeriodicSignal>,
+    variable: Option<&PeriodicVariable>,
+) -> Option<NonPlanetBy> {
+    let at = |p: f64| period_matches(p, period_days) || period_matches(p, period_days / 2.0);
+    if signal.is_some_and(|s| s.likely_eclipsing_binary() && at(s.period_days)) {
+        Some(NonPlanetBy::FlaggedSignal)
+    } else if variable.is_some_and(|v| at(v.period_days)) {
+        Some(NonPlanetBy::VariableLabel)
+    } else {
+        None
+    }
+}
+
 /// The engine's periodic signal with the verdict of its flags.
 #[derive(Debug, Clone, Serialize)]
 pub struct SignalOut {
@@ -269,6 +301,8 @@ pub struct Outcome {
     /// Sector noise factor (F of a 2-hour box).
     pub noise_factor: Option<f64>,
     pub signal: Option<SignalOut>,
+    /// Periodic-variable label of the sector, if any.
+    pub variable: Option<PeriodicVariable>,
     /// Only when there is no periodic signal: the best box below threshold.
     pub weak_peak: Option<WeakPeak>,
     pub n_dips: usize,
@@ -293,6 +327,9 @@ pub struct BinaryEntry {
     pub outcome: Outcome,
     pub classification: BinaryClass,
     pub matched: Option<BinaryMatch>,
+    /// Identified as a non-planet at the catalogue period, and how
+    /// ([`identify_non_planet`]); `None` when not.
+    pub non_planet_at_period: Option<NonPlanetBy>,
 }
 
 /// A pass criterion with its measured value.
@@ -320,6 +357,11 @@ pub struct BinarySummary {
     pub counts: BTreeMap<BinaryClass, usize>,
     pub recognised_at_period: usize,
     pub recognised_at_half: usize,
+    /// Second classification, information only: identified as a non-planet
+    /// at the catalogue period ([`identify_non_planet`]).
+    pub identified_non_planet: usize,
+    /// Of those, through a periodic-variable label.
+    pub identified_non_planet_by_variable: usize,
     pub criteria: Vec<Criterion>,
 }
 
@@ -380,8 +422,17 @@ pub fn summarize_planets(entries: &[PlanetEntry]) -> PlanetSummary {
 pub fn summarize_binaries(entries: &[BinaryEntry]) -> BinarySummary {
     let mut counts = BTreeMap::new();
     let (mut at_period, mut at_half) = (0usize, 0usize);
+    let (mut identified, mut by_variable) = (0usize, 0usize);
     for e in entries {
         *counts.entry(e.classification).or_insert(0) += 1;
+        match e.non_planet_at_period {
+            Some(NonPlanetBy::FlaggedSignal) => identified += 1,
+            Some(NonPlanetBy::VariableLabel) => {
+                identified += 1;
+                by_variable += 1;
+            }
+            None => {}
+        }
         if e.classification == BinaryClass::Recognised {
             match e.matched {
                 Some(BinaryMatch::Period) => at_period += 1,
@@ -396,6 +447,8 @@ pub fn summarize_binaries(entries: &[BinaryEntry]) -> BinarySummary {
         counts,
         recognised_at_period: at_period,
         recognised_at_half: at_half,
+        identified_non_planet: identified,
+        identified_non_planet_by_variable: by_variable,
         criteria: vec![Criterion {
             name: "binaries recognised".into(),
             value: recognised,
@@ -501,6 +554,11 @@ fn analyse_one(path: &Path, sector: u16, p: &Params) -> Outcome {
         baseline_days: Some(summary.baseline_days),
         noise_factor: Some(summary.noise_factor),
         signal,
+        variable: report
+            .variables
+            .iter()
+            .find(|v| v.sector == sector)
+            .cloned(),
         weak_peak,
         n_dips: report.dips.iter().filter(|d| d.sector == sector).count(),
         analysis_seconds,
@@ -669,16 +727,20 @@ pub fn binaries(
         .iter()
         .zip(outcomes)
         .map(|(t, outcome)| {
+            let signal = outcome.signal.as_ref().map(|s| &s.signal);
             let (classification, matched) = if outcome.error.is_some() {
                 (BinaryClass::Failed, None)
             } else {
-                classify_binary(t.period_days, outcome.signal.as_ref().map(|s| &s.signal))
+                classify_binary(t.period_days, signal)
             };
+            let non_planet_at_period =
+                identify_non_planet(t.period_days, signal, outcome.variable.as_ref());
             BinaryEntry {
                 target: *t,
                 outcome,
                 classification,
                 matched,
+                non_planet_at_period,
             }
         })
         .collect();
@@ -690,6 +752,10 @@ pub fn binaries(
     println!(
         "recognised at the period: {}, at half the period: {}",
         summary.recognised_at_period, summary.recognised_at_half
+    );
+    println!(
+        "identified as a non-planet at the catalogue period (information): {}, of them by the variable label: {}",
+        summary.identified_non_planet, summary.identified_non_planet_by_variable
     );
     print_criteria(&summary.criteria);
     let output = RunOutput {
@@ -718,6 +784,7 @@ mod tests {
             snr: 20.0,
             snr_white: 20.0,
             noise_factor: 1.0,
+            vetting_noise_factor: 1.0,
             sde: 10.0,
             n_transits: 5,
             odd_depth: 0.01,
@@ -949,6 +1016,7 @@ mod tests {
             outcome: Outcome::default(),
             classification,
             matched,
+            non_planet_at_period: None,
         }
     }
 
@@ -972,6 +1040,89 @@ mod tests {
         assert!(s.criteria[0].pass);
         entries.truncate(39);
         assert!(!summarize_binaries(&entries).criteria[0].pass);
+    }
+
+    fn variable(period_days: f64) -> PeriodicVariable {
+        PeriodicVariable {
+            sector: 1,
+            period_days,
+            snr_white: 500.0,
+            amplitude: 0.01,
+            n_events: 20,
+        }
+    }
+
+    #[test]
+    fn non_planet_identification() {
+        let flagged = |p: f64| signal(p, vec![Flag::TooDeep]);
+        let plain = |p: f64| signal(p, vec![Flag::FewTransits]);
+        let id = |s: Option<PeriodicSignal>, v: Option<PeriodicVariable>| {
+            identify_non_planet(3.0, s.as_ref(), v.as_ref())
+        };
+        assert_eq!(
+            id(Some(flagged(3.03)), None),
+            Some(NonPlanetBy::FlaggedSignal)
+        );
+        assert_eq!(
+            id(Some(flagged(1.485)), None),
+            Some(NonPlanetBy::FlaggedSignal)
+        );
+        assert_eq!(id(Some(flagged(3.031)), None), None);
+        assert_eq!(id(Some(flagged(6.0)), None), None);
+        // An unflagged signal at the period is not an identification.
+        assert_eq!(id(Some(plain(3.0)), None), None);
+        assert_eq!(
+            id(None, Some(variable(2.97))),
+            Some(NonPlanetBy::VariableLabel)
+        );
+        assert_eq!(
+            id(None, Some(variable(1.5))),
+            Some(NonPlanetBy::VariableLabel)
+        );
+        assert_eq!(id(None, Some(variable(1.2))), None);
+        assert_eq!(id(None, Some(variable(6.0))), None);
+        assert_eq!(id(None, None), None);
+        // A signal at another period does not hide a label at the period.
+        assert_eq!(
+            id(Some(plain(5.0)), Some(variable(3.0))),
+            Some(NonPlanetBy::VariableLabel)
+        );
+    }
+
+    #[test]
+    fn binary_summary_counts_the_second_classification() {
+        let mut entries = vec![
+            binary(BinaryClass::Recognised, Some(BinaryMatch::Period)),
+            binary(BinaryClass::NoSignal, None),
+            binary(BinaryClass::NoSignal, None),
+            binary(BinaryClass::MatchedNotFlagged, Some(BinaryMatch::Half)),
+        ];
+        entries[0].non_planet_at_period = Some(NonPlanetBy::FlaggedSignal);
+        entries[1].non_planet_at_period = Some(NonPlanetBy::VariableLabel);
+        let s = summarize_binaries(&entries);
+        assert_eq!(s.identified_non_planet, 2);
+        assert_eq!(s.identified_non_planet_by_variable, 1);
+        // The criterion is unchanged: it counts recognised binaries only.
+        assert_eq!(s.criteria.len(), 1);
+        assert_eq!(s.criteria[0].value, 1);
+        let json = serde_json::to_string(&entries[1]).unwrap();
+        assert!(
+            json.contains("\"non_planet_at_period\":\"variable_label\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn records_carry_the_variable_label() {
+        let mut e = planet(PlanetClass::NoSignal, None);
+        e.outcome.variable = Some(variable(0.714));
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(
+            json.contains("\"variable\":{\"sector\":1,\"period_days\":0.714"),
+            "{json}"
+        );
+        let none = serde_json::to_string(&planet(PlanetClass::NoSignal, None)).unwrap();
+        assert!(none.contains("\"variable\":null"), "{none}");
     }
 
     #[test]

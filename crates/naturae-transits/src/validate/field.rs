@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use transit_core::{ALGORITHM, Params, SectorStatus, SingleDip};
+use transit_core::{ALGORITHM, Params, PeriodicVariable, SectorStatus, SingleDip};
 
 use super::inject::PooledCriterion;
 use super::listing::{
@@ -86,6 +86,8 @@ pub struct FieldStar {
     pub periodic: Option<SignalOut>,
     /// Every dip of the sector.
     pub dips: Vec<SingleDip>,
+    /// Periodic-variable label of the sector, if any.
+    pub variable: Option<PeriodicVariable>,
     pub analysis_seconds: Option<f64>,
 }
 
@@ -102,6 +104,7 @@ impl FieldStar {
             noise_factor: None,
             periodic: None,
             dips: Vec::new(),
+            variable: None,
             analysis_seconds: None,
         }
     }
@@ -139,6 +142,7 @@ impl FieldStar {
                     signal: s,
                 });
                 self.dips = run.dips;
+                self.variable = run.variable;
                 self.analysis_seconds = Some(run.seconds);
             }
             Err(e) => {
@@ -717,6 +721,7 @@ mod tests {
             snr: 10.0,
             snr_white: 12.0,
             noise_factor: 1.2,
+            vetting_noise_factor: 1.2,
             sde: 8.0,
             n_transits: 10,
             odd_depth: 0.001,
@@ -755,6 +760,7 @@ mod tests {
             noise_factor: 1.0,
             periodic: periodic.then(|| signal(vec![])),
             dips: dips.iter().map(|&m| dip(m)).collect(),
+            variable: None,
             seconds: 1.0,
         })
     }
@@ -839,11 +845,37 @@ mod tests {
             noise_factor: 1.0,
             periodic: Some(signal(vec![transit_core::Flag::SecondaryEclipse])),
             dips: vec![],
+            variable: None,
             seconds: 0.0,
         }));
         let p = s.periodic.unwrap();
         assert!(p.likely_eclipsing_binary);
         assert_eq!(p.signal.snr_white, 12.0);
+    }
+
+    #[test]
+    fn star_record_keeps_the_variable_label() {
+        let mut s = FieldStar::new(1, 14, "k".into());
+        s.apply_screen(Screen::Pass(9.0));
+        let v = PeriodicVariable {
+            sector: 14,
+            period_days: 0.8,
+            snr_white: 300.0,
+            amplitude: 0.004,
+            n_events: 25,
+        };
+        s.apply_run(Ok(CleanRun {
+            status: SectorStatus::Analysed,
+            n_points: 100,
+            noise_factor: 9.0,
+            periodic: None,
+            dips: vec![],
+            variable: Some(v.clone()),
+            seconds: 0.0,
+        }));
+        assert_eq!(s.variable, Some(v));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"variable\":{\"sector\":14"), "{json}");
     }
 
     fn mixed() -> Vec<FieldStar> {

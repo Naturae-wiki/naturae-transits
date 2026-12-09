@@ -8,6 +8,12 @@
 //! - `F(D) = max(1, 1.4826 * median(|snr - median(snr)|))` over the finite
 //!   `snr` of the series: how much wider the statistic spreads than it
 //!   would for independent points. 1 when the series is empty.
+//! - Masked `F` of a box `(P, t0, d)` ([`NoiseMask`]): the same statistic
+//!   over the windows of the series whose centre `t` is not near a transit
+//!   of the box, i.e. `(t - t0 + d).rem_euclid(P) >= 2d`; with `both`, also
+//!   not near half phase (the same test with `t0 + P/2`). When fewer than
+//!   `noise_min_windows` windows are left, or the box is not finite and
+//!   positive (`t0` finite), it is the unmasked `F`. At least 1, as `F`.
 
 use crate::bls::{Weighted, box_fit, weighted};
 use crate::prepare::median;
@@ -128,6 +134,68 @@ pub(crate) fn factor_at(d: &Weighted, prefix: &Prefix, duration: f64, p: &Params
     factor_of(&box_series(d, prefix, duration, p.noise_min_points))
 }
 
+/// The windows to leave out of a masked noise factor: those centred within
+/// `duration` of a transit centre of the box `(period, t0, duration)`, and
+/// with `both` also within `duration` of half phase.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseMask {
+    pub period: f64,
+    pub t0: f64,
+    pub duration: f64,
+    pub both: bool,
+}
+
+impl NoiseMask {
+    /// Box parameters finite and positive, `t0` finite.
+    fn valid(&self) -> bool {
+        self.period > 0.0
+            && self.period.is_finite()
+            && self.duration > 0.0
+            && self.duration.is_finite()
+            && self.t0.is_finite()
+    }
+
+    /// True if a window centred on `t` is left out (for a valid mask).
+    fn covers(&self, t: f64) -> bool {
+        let (p, d) = (self.period, self.duration);
+        let near = |c: f64| (t - c + d).rem_euclid(p) < 2.0 * d;
+        near(self.t0) || (self.both && near(self.t0 + p / 2.0))
+    }
+}
+
+/// Masked `F` of a series (see the module documentation).
+pub(crate) fn factor_masked(series: &[BoxStat], mask: &NoiseMask, min_windows: usize) -> f64 {
+    if !mask.valid() {
+        return factor_of(series);
+    }
+    let kept: Vec<BoxStat> = series
+        .iter()
+        .filter(|b| !mask.covers(b.t0))
+        .copied()
+        .collect();
+    if kept.len() < min_windows {
+        factor_of(series)
+    } else {
+        factor_of(&kept)
+    }
+}
+
+/// `F(duration)`, masked when `mask` is given, of a curve whose usable
+/// points and prefix sums are given.
+pub(crate) fn factor_with(
+    d: &Weighted,
+    prefix: &Prefix,
+    duration: f64,
+    mask: Option<&NoiseMask>,
+    p: &Params,
+) -> f64 {
+    let series = box_series(d, prefix, duration, p.noise_min_points);
+    match mask {
+        Some(m) => factor_masked(&series, m, p.noise_min_windows),
+        None => factor_of(&series),
+    }
+}
+
 /// Noise factor `F` of a box of `duration_days` on the cleaned curve; 1 for
 /// a curve without usable points or a duration that is not finite and
 /// positive.
@@ -138,10 +206,24 @@ pub fn noise_factor(lc: &LightCurve, duration_days: f64, p: &Params) -> f64 {
     factor_at(&d, &Prefix::new(&d), duration_days, p)
 }
 
+/// Masked noise factor of a box of `duration_days` on the cleaned curve
+/// (see the module documentation); 1 where [`noise_factor`] is 1.
+pub fn masked_noise_factor(
+    lc: &LightCurve,
+    duration_days: f64,
+    mask: &NoiseMask,
+    p: &Params,
+) -> f64 {
+    let Some(d) = weighted(lc) else {
+        return 1.0;
+    };
+    factor_with(&d, &Prefix::new(&d), duration_days, Some(mask), p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synth::flat_curve;
+    use crate::synth::{flat_curve, inject_box};
 
     const SIGMA: f64 = 5e-4;
     const HOURS: [f64; 4] = [1.0, 2.0, 4.0, 6.0];
@@ -246,5 +328,138 @@ mod tests {
             ..Params::default()
         };
         assert!(noise_factor(&lc, 0.1, &zero) >= 1.0);
+    }
+
+    fn mask(period: f64, t0: f64, duration: f64, both: bool) -> NoiseMask {
+        NoiseMask {
+            period,
+            t0,
+            duration,
+            both,
+        }
+    }
+
+    /// Windows centred at 0, 1, ..., 99 with snr equal to their index.
+    fn ramp() -> Vec<BoxStat> {
+        (0..100)
+            .map(|i| BoxStat {
+                centre: i,
+                t0: i as f64,
+                lo: i,
+                hi: i + 1,
+                depth: i as f64,
+                depth_err: 1.0,
+                snr: i as f64,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mask_leaves_out_windows_near_the_transits() {
+        // Period 10, t0 3, d 1: centres in [2, 4) mod 10 are left out.
+        let m = mask(10.0, 3.0, 1.0, false);
+        let out: Vec<i32> = (0..20).filter(|&t| m.covers(f64::from(t))).collect();
+        assert_eq!(out, vec![2, 3, 12, 13]);
+        assert!(m.covers(3.999) && !m.covers(4.0) && m.covers(2.0) && !m.covers(1.999));
+        // Both: also [7, 9) mod 10.
+        let b = mask(10.0, 3.0, 1.0, true);
+        let out: Vec<i32> = (0..20).filter(|&t| b.covers(f64::from(t))).collect();
+        assert_eq!(out, vec![2, 3, 7, 8, 12, 13, 17, 18]);
+        // Negative times and t0 far away: rem_euclid keeps the phase.
+        assert!(m.covers(-7.0) && m.covers(-1007.5) && !m.covers(-5.0) && !m.covers(-1003.5));
+    }
+
+    #[test]
+    fn masked_factor_by_hand() {
+        let s = ramp();
+        // Unmasked: median 49.5, |x - m| median 25, F = 1.4826 * 25.
+        let whole = factor_of(&s);
+        assert!((whole - 1.4826 * 25.0).abs() < 1e-9, "{whole}");
+        // Mask the top 40 (period 1000, centred at 80, d 20 -> [60, 100)):
+        // windows 0..60, median 29.5, deviations median 15.
+        let m = mask(1000.0, 80.0, 20.0, false);
+        assert_eq!(factor_masked(&s, &m, 60), factor_of(&s[..60]));
+        assert!((factor_masked(&s, &m, 60) - 1.4826 * 15.0).abs() < 1e-9);
+        // 60 left: fewer than 61 asked for gives the unmasked factor.
+        assert_eq!(factor_masked(&s, &m, 61).to_bits(), whole.to_bits());
+        // A mask that covers everything: unmasked.
+        let all = mask(1.0, 0.0, 0.5, false);
+        assert_eq!(factor_masked(&s, &all, 1).to_bits(), whole.to_bits());
+        // Zero minimum and an empty remainder: F of nothing is 1.
+        assert_eq!(factor_masked(&s, &all, 0), 1.0);
+        // An invalid mask gives the unmasked factor.
+        for bad in [
+            mask(0.0, 80.0, 20.0, false),
+            mask(f64::NAN, 80.0, 20.0, false),
+            mask(1000.0, f64::INFINITY, 20.0, false),
+            mask(1000.0, 80.0, -1.0, true),
+            mask(1000.0, 80.0, f64::NAN, true),
+        ] {
+            assert_eq!(
+                factor_masked(&s, &bad, 0).to_bits(),
+                whole.to_bits(),
+                "{bad:?}"
+            );
+        }
+        // Floor at 1.
+        let flat: Vec<BoxStat> = s.iter().map(|b| BoxStat { snr: 0.1, ..*b }).collect();
+        assert_eq!(factor_masked(&flat, &m, 10), 1.0);
+    }
+
+    #[test]
+    fn mask_leaving_too_few_windows_gives_the_whole_factor() {
+        let p = Params::default();
+        let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, 7);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+        }
+        let whole = noise_factor(&lc, 2.0 / 24.0, &p);
+        // d = 0.25 of a 0.5 d period: every window is masked.
+        let m = mask(0.5, 0.1, 0.25, false);
+        assert_eq!(
+            masked_noise_factor(&lc, 2.0 / 24.0, &m, &p).to_bits(),
+            whole.to_bits()
+        );
+        // Half the windows masked, more than 100 left: a different value.
+        let m = mask(1.0, 0.1, 0.25, false);
+        let f = masked_noise_factor(&lc, 2.0 / 24.0, &m, &p);
+        assert_ne!(f.to_bits(), whole.to_bits());
+        // ... unless the minimum asks for more windows than there are.
+        let many = Params {
+            noise_min_windows: lc.time.len(),
+            ..Params::default()
+        };
+        assert_eq!(
+            masked_noise_factor(&lc, 2.0 / 24.0, &m, &many).to_bits(),
+            whole.to_bits()
+        );
+        // No usable point: 1.
+        let empty = LightCurve {
+            time: vec![],
+            flux: vec![],
+            flux_err: vec![],
+        };
+        assert_eq!(masked_noise_factor(&empty, 0.1, &m, &p), 1.0);
+    }
+
+    #[test]
+    fn deep_periodic_box_raises_whole_factor_not_masked() {
+        // A deep box on white noise: the windows that straddle its transits
+        // spread the statistic, so the whole-curve F is above 1; without
+        // them F is that of white noise.
+        let p = Params::default();
+        // Duty cycle 15 %: about a quarter of the 3-hour windows touch a
+        // transit.
+        let (period, t0, d) = (1.0, 0.3, 0.15);
+        let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, 8);
+        inject_box(&mut lc, period, t0, d, 0.02);
+        let dur = 3.0 / 24.0;
+        let whole = noise_factor(&lc, dur, &p);
+        let primary = masked_noise_factor(&lc, dur, &mask(period, t0, d, false), &p);
+        let both = masked_noise_factor(&lc, dur, &mask(period, t0, d, true), &p);
+        println!("whole {whole}, primary {primary}, both {both}");
+        assert!(whole > 1.3, "{whole}");
+        assert!((1.0..1.15).contains(&primary), "{primary}");
+        assert!((1.0..1.15).contains(&both), "{both}");
     }
 }

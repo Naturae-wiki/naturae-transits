@@ -62,6 +62,42 @@ pub struct Params {
     /// closer than this to a segment end are not counted
     /// ([`crate::edges`]); not finite and positive disables the rule.
     pub edge_days: f64,
+    /// A masked noise factor needs at least this many windows left after
+    /// the mask; with fewer the unmasked factor is used ([`crate::noise`]).
+    pub noise_min_windows: usize,
+    /// Noise factor that divides the detection `snr` of each duration's
+    /// best box ([`crate::bls::search_noise_aware`]).
+    pub detection_noise: DetectionNoise,
+    /// Noise factor that divides `odd_even_sigma` and `secondary_snr`
+    /// ([`crate::vet`]).
+    pub vetting_noise: VettingNoise,
+    /// Periodic-variable label ([`crate::variable`]): least white `snr`;
+    /// not finite and positive disables the label.
+    pub variable_snr_min: f64,
+    /// Periodic-variable label: fewest events with enough cover and away
+    /// from the orbit edges.
+    pub variable_min_events: usize,
+}
+
+/// Which noise factor divides the detection `snr` ([`crate::noise`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DetectionNoise {
+    /// Measured on the whole curve (engine 0.3).
+    Whole,
+    /// Measured without the windows centred near the box's transits.
+    MaskedPrimary,
+}
+
+/// Which noise factor divides the binary checks ([`crate::noise`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VettingNoise {
+    /// Measured on the whole curve (engine 0.3).
+    Whole,
+    /// Measured without the windows centred near the box's transits.
+    MaskedPrimary,
+    /// Measured without the windows centred near the box's transits or
+    /// near half phase.
+    MaskedBoth,
 }
 
 impl Default for Params {
@@ -91,6 +127,11 @@ impl Default for Params {
             noise_min_points: 5,
             segment_gap_days: 0.5,
             edge_days: 0.5,
+            noise_min_windows: 100,
+            detection_noise: DetectionNoise::Whole,
+            vetting_noise: VettingNoise::Whole,
+            variable_snr_min: 30.0,
+            variable_min_events: 5,
         }
     }
 }
@@ -136,16 +177,20 @@ pub struct PeriodicSignal {
     pub snr: f64,
     /// `depth / depth_err`, as if the points were independent.
     pub snr_white: f64,
-    /// Noise factor `F` of the box duration ([`crate::noise`]).
+    /// Noise factor `F` of the detection ([`crate::noise`],
+    /// `detection_noise`).
     pub noise_factor: f64,
+    /// Noise factor that divides `odd_even_sigma` and `secondary_snr`
+    /// ([`crate::noise`], `vetting_noise`).
+    pub vetting_noise_factor: f64,
     pub sde: f64,
     pub n_transits: u32,
     pub odd_depth: f64,
     pub even_depth: f64,
-    /// Leave-one-event-out odd/even sigma divided by `noise_factor`.
+    /// Leave-one-event-out odd/even sigma divided by `vetting_noise_factor`.
     pub odd_even_sigma: f64,
     pub secondary_depth: f64,
-    /// White snr of the box at half phase divided by `noise_factor`.
+    /// White snr of the box at half phase divided by `vetting_noise_factor`.
     pub secondary_snr: f64,
     pub shape_ratio: f64,
     pub gap_fraction: f64,
@@ -187,6 +232,22 @@ pub struct SingleDip {
     pub matches_periodic: bool,
 }
 
+/// A sector with a strong periodic variation and no periodic transit
+/// signal ([`crate::variable`]). Not a planet candidate: the star varies
+/// and the transit search sees little there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeriodicVariable {
+    pub sector: u16,
+    /// Period of the best white box ([`crate::bls::search`]).
+    pub period_days: f64,
+    /// White `snr` of that box.
+    pub snr_white: f64,
+    /// Depth of that box.
+    pub amplitude: f64,
+    /// Events of the box with enough cover and away from the orbit edges.
+    pub n_events: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub algorithm: String,
@@ -195,6 +256,8 @@ pub struct Report {
     pub sectors: Vec<SectorSummary>,
     pub periodic: Vec<PeriodicSignal>,
     pub dips: Vec<SingleDip>,
+    /// Periodic-variable labels, by sector.
+    pub variables: Vec<PeriodicVariable>,
 }
 
 #[cfg(test)]
@@ -212,6 +275,7 @@ mod tests {
             snr: 10.0,
             snr_white: 12.0,
             noise_factor: 1.2,
+            vetting_noise_factor: 1.1,
             sde: 9.0,
             n_transits: 5,
             odd_depth: 0.01,
@@ -253,6 +317,11 @@ mod tests {
         assert_eq!(p.noise_min_points, 5);
         assert_eq!(p.segment_gap_days, 0.5);
         assert_eq!(p.edge_days, 0.5);
+        assert_eq!(p.noise_min_windows, 100);
+        assert_eq!(p.detection_noise, DetectionNoise::Whole);
+        assert_eq!(p.vetting_noise, VettingNoise::Whole);
+        assert_eq!(p.variable_snr_min, 30.0);
+        assert_eq!(p.variable_min_events, 5);
     }
 
     #[test]
@@ -271,6 +340,30 @@ mod tests {
         obj.remove("edge_day");
         obj.remove("segment_gap_days");
         assert!(serde_json::from_value::<Params>(v).is_err());
+    }
+
+    #[test]
+    fn noise_choices_are_strings() {
+        let p = Params {
+            detection_noise: DetectionNoise::MaskedPrimary,
+            vetting_noise: VettingNoise::MaskedBoth,
+            ..Params::default()
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["detection_noise"], "MaskedPrimary");
+        assert_eq!(v["vetting_noise"], "MaskedBoth");
+        assert_eq!(serde_json::to_value(VettingNoise::Whole).unwrap(), "Whole");
+        assert_eq!(
+            serde_json::to_value(VettingNoise::MaskedPrimary).unwrap(),
+            "MaskedPrimary"
+        );
+        assert_eq!(serde_json::from_value::<Params>(v).unwrap(), p);
+        let mut bad = serde_json::to_value(&p).unwrap();
+        bad["vetting_noise"] = serde_json::json!("Masked");
+        assert!(serde_json::from_value::<Params>(bad).is_err());
+        let mut bad = serde_json::to_value(&p).unwrap();
+        bad["detection_noise"] = serde_json::json!("MaskedBoth");
+        assert!(serde_json::from_value::<Params>(bad).is_err());
     }
 
     #[test]
@@ -301,6 +394,13 @@ mod tests {
                 shape_ratio: 1.1,
                 near_gap: false,
                 matches_periodic: true,
+            }],
+            variables: vec![PeriodicVariable {
+                sector: 2,
+                period_days: 0.71,
+                snr_white: 2223.0,
+                amplitude: 0.05,
+                n_events: 30,
             }],
         };
         let json = serde_json::to_string(&report).unwrap();

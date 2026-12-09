@@ -4,8 +4,9 @@
 //! `even_depth` pool every in-box point of each parity; `odd_even_sigma` is
 //! the leave-one-event-out minimum of [`odd_even_loo`], over the events of
 //! [`crate::events`]. `odd_even_sigma` and `secondary_snr` are divided by
-//! the noise factor of the box duration, as the detection `snr` is (a
-//! factor that is not finite and positive counts as 1 there). `TooDeep`
+//! the vetting noise factor of the box (`vetting_noise`: of the whole
+//! curve, or masked; a factor that is not finite and positive counts as 1
+//! there); the detection `snr` by the detection factor. `TooDeep`
 //! fires when the box depth, or the depth of the deepest event with
 //! `cover >= event_cover_min` ([`max_event_depth`]), exceeds `depth_max`.
 
@@ -47,17 +48,19 @@ impl Metrics {
 
 /// Runs the checks on the peak found by the box search. `peak` holds the
 /// white statistics; the reported `snr` is `peak.snr / noise_factor`, and
-/// `odd_even_sigma` and `secondary_snr` are divided by the same factor.
+/// `odd_even_sigma` and `secondary_snr` are divided by
+/// `vetting_noise_factor`.
 pub fn vet_periodic(
     sector: u16,
     lc: &LightCurve,
     peak: &BlsPeak,
     noise_factor: f64,
+    vetting_noise_factor: f64,
     p: &Params,
 ) -> PeriodicSignal {
     let mut m = metrics(lc, peak, p);
-    let f = if noise_factor > 0.0 && noise_factor.is_finite() {
-        noise_factor
+    let f = if vetting_noise_factor > 0.0 && vetting_noise_factor.is_finite() {
+        vetting_noise_factor
     } else {
         1.0
     };
@@ -92,6 +95,7 @@ pub fn vet_periodic(
         snr: peak.snr / noise_factor,
         snr_white: peak.snr,
         noise_factor,
+        vetting_noise_factor,
         sde: peak.sde,
         n_transits: m.n_transits,
         odd_depth: m.odd_depth,
@@ -322,16 +326,24 @@ mod tests {
     }
 
     fn vet(lc: &LightCurve, pk: &BlsPeak) -> PeriodicSignal {
-        vet_periodic(7, lc, pk, 1.0, &Params::default())
+        vet_periodic(7, lc, pk, 1.0, 1.0, &Params::default())
     }
 
     #[test]
     fn snr_is_divided_by_the_noise_factor() {
         let mut lc = curve(11);
         inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
-        let s = vet_periodic(7, &lc, &peak(PERIOD, T0, 0.003), 2.5, &Params::default());
+        let s = vet_periodic(
+            7,
+            &lc,
+            &peak(PERIOD, T0, 0.003),
+            2.5,
+            4.0,
+            &Params::default(),
+        );
         assert_eq!(s.snr_white, 20.0);
         assert_eq!(s.noise_factor, 2.5);
+        assert_eq!(s.vetting_noise_factor, 4.0);
         assert_eq!(s.snr, 8.0);
         assert_eq!(s.depth_err, 1e-5);
     }
@@ -344,11 +356,18 @@ mod tests {
         inject_box(&mut lc, 2.0 * PERIOD, T0 + PERIOD, DURATION, 0.002);
         inject_box(&mut lc, PERIOD, T0 + PERIOD / 2.0, DURATION, 0.001);
         let pk = peak(PERIOD, T0, 0.003);
-        let white = vet_periodic(7, &lc, &pk, 1.0, &p);
+        let white = vet_periodic(7, &lc, &pk, 1.0, 1.0, &p);
         assert!(white.flags.contains(&Flag::OddEvenMismatch), "{white:?}");
         assert!(white.flags.contains(&Flag::SecondaryEclipse), "{white:?}");
+        // The detection factor does not touch the checks.
+        let det = vet_periodic(7, &lc, &pk, 1e3, 1.0, &p);
+        assert_eq!(det.odd_even_sigma.to_bits(), white.odd_even_sigma.to_bits());
+        assert_eq!(det.secondary_snr.to_bits(), white.secondary_snr.to_bits());
+        assert_eq!(det.flags, white.flags);
+        assert_eq!(det.snr, 20.0 / 1e3);
         let f = 1e3;
-        let s = vet_periodic(7, &lc, &pk, f, &p);
+        let s = vet_periodic(7, &lc, &pk, 1.0, f, &p);
+        assert_eq!(s.snr, 20.0);
         assert_eq!(
             s.odd_even_sigma.to_bits(),
             (white.odd_even_sigma / f).to_bits()
@@ -365,7 +384,7 @@ mod tests {
         assert_eq!(s.secondary_depth, white.secondary_depth);
         // A factor that is not finite and positive counts as 1.
         for bad in [0.0, -2.0, f64::NAN, f64::INFINITY] {
-            let b = vet_periodic(7, &lc, &pk, bad, &p);
+            let b = vet_periodic(7, &lc, &pk, 1.0, bad, &p);
             assert_eq!(b.odd_even_sigma, white.odd_even_sigma, "{bad}");
             assert_eq!(b.secondary_snr, white.secondary_snr, "{bad}");
         }

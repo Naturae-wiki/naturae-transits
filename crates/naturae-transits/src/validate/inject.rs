@@ -19,7 +19,9 @@ use rayon::prelude::*;
 use serde::Serialize;
 use transit_core::analyze::analyze_sector;
 use transit_core::synth::Rng;
-use transit_core::{ALGORITHM, LightCurve, Params, SectorData, SectorStatus, SingleDip, fits};
+use transit_core::{
+    ALGORITHM, LightCurve, Params, PeriodicVariable, SectorData, SectorStatus, SingleDip, fits,
+};
 
 use super::quiet::{QuietTarget, parse_quiet};
 use super::{PlanetClass, SignalOut, classify_planet, ensure_file, read_targets, write_output};
@@ -230,6 +232,8 @@ pub struct SectorRun {
     pub noise_factor: f64,
     pub signal: Option<SignalOut>,
     pub dips: Vec<SingleDip>,
+    /// Periodic-variable label of the sector, if any.
+    pub variable: Option<PeriodicVariable>,
 }
 
 /// `transit_core::analyze::analyze_sector` in the shape of the report.
@@ -246,6 +250,7 @@ pub fn run_sector(raw: &SectorData, p: &Params) -> (SectorRun, Option<LightCurve
             signal: s,
         }),
         dips: a.dips,
+        variable: a.variable,
     };
     (run, a.clean)
 }
@@ -1135,6 +1140,7 @@ mod tests {
             snr: 10.0,
             snr_white: 10.0,
             noise_factor: 1.0,
+            vetting_noise_factor: 1.0,
             sde: 8.0,
             n_transits: 10,
             odd_depth: 0.001,
@@ -1157,6 +1163,7 @@ mod tests {
                 signal,
             }),
             dips: vec![],
+            variable: None,
         }
     }
 
@@ -1187,6 +1194,7 @@ mod tests {
                 noise_factor: 1.0,
                 signal: None,
                 dips: (0..dips).map(|i| dip(i as f64, false)).collect(),
+                variable: None,
             }),
             t_first: Some(0.0),
             clean_first: Some(0.0),
@@ -1371,5 +1379,6 @@ mod tests {
             report.periodic.first().cloned()
         );
         assert_eq!(run.dips, report.dips);
+        assert_eq!(run.variable, report.variables.first().cloned());
     }
 }

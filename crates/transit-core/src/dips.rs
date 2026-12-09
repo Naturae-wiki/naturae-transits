@@ -162,6 +162,7 @@ mod tests {
             snr: 0.0,
             snr_white: 0.0,
             noise_factor: 1.0,
+            vetting_noise_factor: 1.0,
             sde: 0.0,
             n_transits: 0,
             odd_depth: 0.0,

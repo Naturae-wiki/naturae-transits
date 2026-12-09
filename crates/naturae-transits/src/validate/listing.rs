@@ -15,7 +15,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use transit_core::analyze::analyze;
-use transit_core::{Params, PeriodicSignal, SectorStatus, SingleDip};
+use transit_core::{Params, PeriodicSignal, PeriodicVariable, SectorStatus, SingleDip};
 
 use crate::mast;
 
@@ -194,6 +194,8 @@ pub struct CleanRun {
     pub noise_factor: f64,
     pub periodic: Option<PeriodicSignal>,
     pub dips: Vec<SingleDip>,
+    /// Periodic-variable label of the sector, if any.
+    pub variable: Option<PeriodicVariable>,
     pub seconds: f64,
 }
 
@@ -232,6 +234,7 @@ pub fn download_and_analyse(
                     noise_factor: summary.noise_factor,
                     periodic: report.periodic.first().cloned(),
                     dips: report.dips,
+                    variable: report.variables.first().cloned(),
                     seconds: start.elapsed().as_secs_f64(),
                 })
             })

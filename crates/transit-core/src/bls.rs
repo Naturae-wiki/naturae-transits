@@ -22,15 +22,19 @@
 //!   duration over all periods (ties to the shorter period);
 //!   [`search_noise_aware`] divides each by the noise factor
 //!   ([`crate::noise`]) at its nominal length `m * bin_minutes` and keeps
-//!   the highest corrected `snr`, ties to the earlier duration. Its `sde`
-//!   is still measured against the white spectrum of all scores.
+//!   the highest corrected `snr`, ties to the earlier duration. The factor
+//!   is that of the whole curve (`detection_noise` `Whole`), or with
+//!   `MaskedPrimary` the masked factor of that box (its own period, `t0`
+//!   and duration). Its `sde` is still measured against the white
+//!   spectrum of all scores. [`search_both`] gives the white peak and the
+//!   noise-aware one from a single pass.
 //! - Sums run in a fixed order and only `+ - * /`, `sqrt`, `floor`,
 //!   `rem_euclid` and comparisons are used, so results are bit-identical
 //!   across platforms.
 
-use crate::noise::{Prefix, factor_at};
+use crate::noise::{NoiseMask, Prefix, factor_at, factor_with};
 use crate::prepare::median;
-use crate::{LightCurve, Params};
+use crate::{DetectionNoise, LightCurve, Params};
 
 /// Best box found by [`search`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -434,32 +438,80 @@ pub struct NoiseAwarePeak {
     /// The white peak of the chosen duration, as [`search_by_duration`]
     /// reports it.
     pub peak: BlsPeak,
-    /// `F` at the nominal box length `m * bin_minutes` of the duration.
+    /// The nominal box length `m * bin_minutes`, in days, of the duration:
+    /// the window length of the noise factor.
+    pub nominal_duration: f64,
+    /// `F` at `nominal_duration`, of the whole curve or masked by the box
+    /// (`detection_noise`).
     pub noise_factor: f64,
     /// `peak.snr / noise_factor`.
     pub snr: f64,
 }
 
+/// Both searches of one pass over the grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Searches {
+    /// As [`search`].
+    pub white: Option<BlsPeak>,
+    /// As [`search_noise_aware`].
+    pub noise_aware: Option<NoiseAwarePeak>,
+}
+
 /// Noise-aware search: for each entry of `duration_bins`, the best white
 /// peak's `snr` is divided by the noise factor at the nominal box length
-/// `m * bin_minutes`; the highest corrected `snr` wins, ties to the earlier
-/// entry. `None` when no duration has a peak.
+/// `m * bin_minutes` (whole curve, or masked by that peak's box with
+/// `detection_noise` `MaskedPrimary`); the highest corrected `snr` wins,
+/// ties to the earlier entry. `None` when no duration has a peak.
 pub fn search_noise_aware(lc: &LightCurve, p: &Params) -> Option<NoiseAwarePeak> {
-    let d = weighted(lc)?;
-    let scan = scan(&d, p)?;
-    let prefix = Prefix::new(&d);
+    search_both(lc, p).noise_aware
+}
+
+/// [`search`] and [`search_noise_aware`] from a single pass over the grid;
+/// each is what the separate call returns.
+pub fn search_both(lc: &LightCurve, p: &Params) -> Searches {
+    let none = Searches {
+        white: None,
+        noise_aware: None,
+    };
+    let Some(d) = weighted(lc) else {
+        return none;
+    };
+    let Some(scan) = scan(&d, p) else {
+        return none;
+    };
+    Searches {
+        white: scan.best.map(|f| scan.peak(f)),
+        noise_aware: noise_aware_of(&d, &scan, p),
+    }
+}
+
+fn noise_aware_of(d: &Weighted, scan: &Scan, p: &Params) -> Option<NoiseAwarePeak> {
+    let prefix = Prefix::new(d);
     let mut best: Option<NoiseAwarePeak> = None;
     for (&m, found) in p.duration_bins.iter().zip(&scan.per_duration) {
         let Some(found) = found else {
             continue;
         };
         let peak = scan.peak(*found);
-        let noise_factor = factor_at(&d, &prefix, m as f64 * p.bin_minutes / 1440.0, p);
+        let nominal_duration = m as f64 * p.bin_minutes / 1440.0;
+        let noise_factor = match p.detection_noise {
+            DetectionNoise::Whole => factor_at(d, &prefix, nominal_duration, p),
+            DetectionNoise::MaskedPrimary => {
+                let mask = NoiseMask {
+                    period: peak.period,
+                    t0: peak.t0,
+                    duration: peak.duration,
+                    both: false,
+                };
+                factor_with(d, &prefix, nominal_duration, Some(&mask), p)
+            }
+        };
         let snr = peak.snr / noise_factor;
         // Strict: on a tie the earlier duration stays.
         if best.is_none_or(|b| snr > b.snr) {
             best = Some(NoiseAwarePeak {
                 peak,
+                nominal_duration,
                 noise_factor,
                 snr,
             });

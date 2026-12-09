@@ -10,9 +10,10 @@ pub mod noise;
 pub mod prepare;
 pub mod synth;
 pub mod types;
+pub mod variable;
 pub mod vet;
 
 pub use types::*;
 
 /// Identifies the algorithm version in every report.
-pub const ALGORITHM: &str = "transit-core 0.3.0";
+pub const ALGORITHM: &str = "transit-core 0.4.0";
