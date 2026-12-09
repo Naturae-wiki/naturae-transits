@@ -134,7 +134,7 @@ These stars were selected with noise factor ≤ 2, so the numbers describe quiet
 
 After the verdict, the same injections were run on the first 20 unfiltered stars of sector 27 with nothing reported and a sector noise factor above 2 (2.1 to 18.7): `validation/diagnosis/noisy-s27/`. These stars had already been looked at, so this is a measurement, not a test.
 
-| depth \\ period | 1 d | 3 d | 7 d | 12 d |
+| depth \ period | 1 d | 3 d | 7 d | 12 d |
 |---|---|---|---|---|
 | 200 ppm | 1 | 0 | 0 | 0 |
 | 500 ppm | 8 | 4 | 3 | 1 |
