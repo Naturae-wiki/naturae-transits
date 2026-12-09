@@ -14,6 +14,11 @@ sha2 = "0.11.3"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 ureq = "3.6.0"
 
+# Already in the dependency tree (through sha2); used for O_NOFOLLOW and
+# O_NONBLOCK when opening local files.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [features]
 # Exposes `fetch::Bucket::local` to the end-to-end harness.
 e2e = []

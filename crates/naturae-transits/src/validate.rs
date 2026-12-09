@@ -486,6 +486,7 @@ struct RunOutput<S, E> {
 /// names of this star and sector are used; a kept file that reads as
 /// another star or sector is an error for this star.
 fn ensure_file(tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
+    crate::mast::check_task(tic, &[sector])?;
     let star_dir = dir.join(tic.to_string());
     let prefix = crate::mast::sector_prefix(tic, sector);
     if let Ok(entries) = std::fs::read_dir(&star_dir) {
@@ -512,9 +513,8 @@ fn ensure_file(tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
 /// Analyses one file and fills an [`Outcome`] for `sector`.
 fn analyse_one(path: &Path, sector: u16, p: &Params) -> Outcome {
     let start = Instant::now();
-    let result = std::fs::read(path)
-        .with_context(|| format!("reading {}", path.display()))
-        .and_then(|bytes| {
+    let result =
+        crate::fetch::read_regular_file(path, crate::mast::MAX_FILE_BYTES).and_then(|bytes| {
             let report = analyze(&[&bytes], p).map_err(|e| anyhow!("{}: {e}", path.display()))?;
             Ok((bytes, report))
         });

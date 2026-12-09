@@ -20,9 +20,45 @@ pub const MAX_TIC: u64 = 9_999_999_999;
 pub const MAX_SECTOR: u16 = 999;
 /// Most sectors in one task.
 pub const MAX_SECTORS: usize = 120;
+/// Highest per-file byte cap a client may be configured with (four times
+/// the default of 64 MiB; the plan names no value).
+pub const FILE_BYTES_CEILING: u64 = 256 << 20;
+/// Highest per-task byte cap a client may be configured with (four times
+/// the default of 1 GiB; the plan names no value).
+pub const TASK_BYTES_CEILING: u64 = 4 << 30;
+
+/// Refuses a task outside the bounds above: TIC, sector numbers, count,
+/// duplicates.
+pub fn check_task(tic: u64, sectors: &[u16]) -> Result<()> {
+    if !(1..=MAX_TIC).contains(&tic) {
+        bail!("TIC {tic} is outside 1..={MAX_TIC}");
+    }
+    if sectors.len() > MAX_SECTORS {
+        bail!("{} sectors, more than {MAX_SECTORS}", sectors.len());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for &sector in sectors {
+        if !(1..=MAX_SECTOR).contains(&sector) {
+            bail!("sector {sector} is outside 1..={MAX_SECTOR}");
+        }
+        if !seen.insert(sector) {
+            bail!("sector {sector} is listed twice");
+        }
+    }
+    Ok(())
+}
 
 /// Bucket prefix holding the files of one star in one sector.
+///
+/// # Panics
+///
+/// If `tic` has more than 16 digits, which the bucket layout cannot hold;
+/// callers check tasks with [`check_task`] first.
 pub fn sector_prefix(tic: u64, sector: u16) -> String {
+    assert!(
+        tic <= 9_999_999_999_999_999,
+        "TIC {tic} does not fit the bucket layout"
+    );
     let t = format!("{tic:016}");
     format!(
         "tess/public/tid/s{sector:04}/{}/{}/{}/{}/",
@@ -38,6 +74,9 @@ pub fn sector_prefix(tic: u64, sector: u16) -> String {
 /// `tess<13 digits>-s<sector:04>-<tic:016>-<4 digits>-s_lc.fits`.
 /// No other character is allowed anywhere, so no `/`, `..`, `%` or `?`.
 pub fn valid_light_curve_key(key: &str, tic: u64, sector: u16) -> bool {
+    if !(1..=MAX_TIC).contains(&tic) || !(1..=MAX_SECTOR).contains(&sector) {
+        return false;
+    }
     let Some(name) = key.strip_prefix(&sector_prefix(tic, sector)) else {
         return false;
     };
@@ -78,15 +117,27 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Settings shared by every agent: no redirects, fixed timeouts, and every
-/// status returned as a response so that callers check it explicitly (with
-/// no redirects a 3xx is a normal response, never followed).
+/// Longest wait for any single network read, and for response headers.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Overall time allowed for a small request (listing, header, table).
+/// Downloads have no overall ureq timeout: their deadline is enforced in
+/// the read loop, which also sleeps for the rate cap.
+const SMALL_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Largest bucket listing page read.
+pub const MAX_LISTING_BYTES: u64 = 4 << 20;
+
+/// Settings shared by every agent: no redirects, per-read timeouts, and
+/// every status returned as a response so that callers check it explicitly
+/// (with no redirects a 3xx is a normal response, never followed).
 fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_global(Some(Duration::from_secs(300)))
+        .timeout_recv_response(Some(READ_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
 }
 
 /// The agent for public hosts: HTTPS only, the system proxy if any.
@@ -101,14 +152,31 @@ pub fn local_agent() -> ureq::Agent {
     agent_config().proxy(None).build().into()
 }
 
-/// GET `url` and refuse any status not in `ok`.
+/// GET `url` as a small request (overall timeout
+/// [`SMALL_REQUEST_TIMEOUT`]) and refuse any status not in `ok`.
 pub fn get(
     agent: &ureq::Agent,
     url: &str,
     headers: &[(&str, &str)],
     ok: &[u16],
 ) -> Result<ureq::http::Response<ureq::Body>> {
-    let mut request = agent.get(url);
+    send(agent, url, headers, ok, Some(SMALL_REQUEST_TIMEOUT))
+}
+
+/// GET `url` for a download: status 200 only, no overall timeout (the
+/// caller enforces its deadline while reading).
+pub fn get_stream(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>> {
+    send(agent, url, &[], &[200], None)
+}
+
+fn send(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(&str, &str)],
+    ok: &[u16],
+    overall: Option<Duration>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut request = agent.get(url).config().timeout_global(overall).build();
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
@@ -130,12 +198,19 @@ pub fn get_text(url: &str) -> Result<String> {
         .with_context(|| format!("reading {url}"))
 }
 
-/// Keys of the 2-minute light-curve products in a bucket listing.
-fn light_curve_keys(listing: &str) -> Result<Vec<String>> {
-    if listing.contains("<IsTruncated>true</IsTruncated>") {
-        bail!("bucket listing is truncated");
+/// A listing page at `url`: status 200, at most [`MAX_LISTING_BYTES`],
+/// and a `<ListBucketResult` document.
+pub fn read_listing(agent: &ureq::Agent, url: &str) -> Result<String> {
+    let listing = get(agent, url, &[], &[200])?
+        .body_mut()
+        .with_config()
+        .limit(MAX_LISTING_BYTES)
+        .read_to_string()
+        .with_context(|| format!("reading listing {url} (limit {MAX_LISTING_BYTES} bytes)"))?;
+    if !listing.contains("<ListBucketResult") {
+        bail!("listing {url}: not a bucket listing");
     }
-    Ok(page_light_curve_keys(listing))
+    Ok(listing)
 }
 
 /// Text between the first `<tag>` and the following `</tag>`.
@@ -176,14 +251,7 @@ pub fn list_page(prefix: &str, token: Option<&str>) -> Result<(Vec<String>, Opti
         url.push_str("&continuation-token=");
         url.push_str(&query_escape(t));
     }
-    let listing = get(public_agent(), &url, &[], &[200])
-        .with_context(|| format!("listing {url}"))?
-        .body_mut()
-        .read_to_string()
-        .with_context(|| format!("reading listing {url}"))?;
-    if !listing.contains("<ListBucketResult") {
-        bail!("listing {url}: not a bucket listing");
-    }
+    let listing = read_listing(public_agent(), &url)?;
     Ok((
         page_light_curve_keys(&listing),
         next_continuation_token(&listing),
@@ -217,9 +285,10 @@ fn header_bytes_from(agent: &ureq::Agent, base: &str, key: &str) -> Result<Vec<u
 }
 
 /// The first [`HEADER_BYTES`] of a local file (fewer if it is shorter).
+/// The file is opened as [`crate::fetch::open_regular`] opens it.
 pub fn local_header_bytes(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let (file, _) = crate::fetch::open_regular(path, MAX_FILE_BYTES)?;
     let mut out = Vec::with_capacity(HEADER_BYTES);
     file.take(HEADER_BYTES as u64)
         .read_to_end(&mut out)
@@ -276,17 +345,8 @@ pub const MAX_FILE_BYTES: u64 = 64 << 20;
 
 /// Key of the 2-minute light curve of a star in a sector, if there is one.
 pub fn find_light_curve(tic: u64, sector: u16) -> Result<Option<String>> {
-    let prefix = sector_prefix(tic, sector);
-    let url = format!("{BUCKET}?list-type=2&prefix={}", query_escape(&prefix));
-    let listing = get(public_agent(), &url, &[], &[200])
-        .with_context(|| format!("listing {url}"))?
-        .body_mut()
-        .read_to_string()
-        .with_context(|| format!("reading listing {url}"))?;
-    let mut keys = light_curve_keys(&listing).with_context(|| format!("listing {url}"))?;
-    keys.retain(|key| valid_light_curve_key(key, tic, sector));
-    keys.sort();
-    Ok(keys.into_iter().next())
+    check_task(tic, &[sector])?;
+    crate::fetch::Bucket::public().find(tic, sector)
 }
 
 /// Downloads `key`, the light curve of `tic` in `sector`, into `dir`,
@@ -420,7 +480,7 @@ mod tests {
              </ListBucketResult>"
         );
         assert_eq!(
-            light_curve_keys(&listing).unwrap(),
+            page_light_curve_keys(&listing),
             vec![format!(
                 "{p}tess2018206045859-s0001-0000000261136679-0120-s_lc.fits"
             )]
@@ -428,14 +488,33 @@ mod tests {
     }
 
     #[test]
-    fn truncated_listing_is_an_error() {
-        assert!(light_curve_keys("<IsTruncated>true</IsTruncated>").is_err());
+    fn phase_one_lookups_check_the_task_first() {
+        // No network is touched: these fail on the bounds.
+        for (tic, sector) in [(0, 1), (MAX_TIC + 1, 1), (1, 0), (1, MAX_SECTOR + 1)] {
+            let err = format!("{:#}", find_light_curve(tic, sector).unwrap_err());
+            assert!(err.contains("is outside"), "{err}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "does not fit the bucket layout")]
+    fn sector_prefix_refuses_long_tics() {
+        sector_prefix(10_000_000_000_000_000, 1);
+    }
+
+    #[test]
+    fn key_rules_refuse_out_of_bounds_numbers() {
+        let key = "tess/public/tid/s0001/0000/0002/6113/6679/\
+                   tess2018206045859-s0001-0000000261136679-0120-s_lc.fits";
+        assert!(!valid_light_curve_key(key, u64::MAX, 1));
+        assert!(!valid_light_curve_key(key, 261136679, u16::MAX));
+        assert!(check_task(MAX_TIC, &[MAX_SECTOR]).is_ok());
     }
 
     #[test]
     fn empty_listing_has_no_keys() {
         let l = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
-        assert!(light_curve_keys(l).unwrap().is_empty());
+        assert!(page_light_curve_keys(l).is_empty());
     }
 
     #[test]
@@ -478,6 +557,15 @@ mod tests {
         assert_eq!(header_value(b, "TICID").as_deref(), Some("261136679"));
         assert_eq!(header_value(b, "RADIUS"), None);
         assert_eq!(header_value(b, "TESS"), None);
+    }
+
+    #[test]
+    #[ignore = "needs network"]
+    fn reads_a_header_from_the_bucket() {
+        let key = find_light_curve(261136679, 1).unwrap().unwrap();
+        let bytes = header_bytes(&key).unwrap();
+        assert_eq!(bytes.len(), HEADER_BYTES);
+        assert_eq!(header_value(&bytes, "TICID").as_deref(), Some("261136679"));
     }
 
     #[test]

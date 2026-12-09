@@ -138,6 +138,7 @@ pub fn grid(baseline_days: f64) {
 
 /// `fetch --tic N --sectors 1,2 --dir D`: saves the 2-minute files into `D/<tic>/`.
 pub fn fetch(tic: u64, sectors: &[u16], dir: &Path) -> Result<()> {
+    crate::mast::check_task(tic, sectors)?;
     let star_dir = dir.join(tic.to_string());
     let mut failures = 0usize;
     for &sector in sectors {

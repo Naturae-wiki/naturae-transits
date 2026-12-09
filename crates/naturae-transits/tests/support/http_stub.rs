@@ -18,6 +18,8 @@ pub struct Reply {
     pub body: Vec<u8>,
     /// Send `Content-Length` (otherwise the body ends when the connection closes).
     pub length: bool,
+    /// Send the body this many bytes at a time, pausing this long between.
+    pub drip: Option<(usize, std::time::Duration)>,
 }
 
 impl Reply {
@@ -27,6 +29,7 @@ impl Reply {
             headers: Vec::new(),
             body: body.into(),
             length: true,
+            drip: None,
         }
     }
 
@@ -42,6 +45,11 @@ impl Reply {
 
     pub fn without_length(mut self) -> Self {
         self.length = false;
+        self
+    }
+
+    pub fn dripping(mut self, bytes: usize, pause: std::time::Duration) -> Self {
+        self.drip = Some((bytes, pause));
         self
     }
 }
@@ -114,6 +122,18 @@ fn serve(stream: TcpStream, routes: &HashMap<String, Reply>, seen: &Mutex<Vec<St
     let mut out = &stream;
     // The client may hang up early (size caps); that is not the stub's error.
     let _ = out.write_all(head.as_bytes());
-    let _ = out.write_all(&reply.body);
+    match reply.drip {
+        None => {
+            let _ = out.write_all(&reply.body);
+        }
+        Some((size, pause)) => {
+            for piece in reply.body.chunks(size.max(1)) {
+                if out.write_all(piece).and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+                std::thread::sleep(pause);
+            }
+        }
+    }
     let _ = out.flush();
 }

@@ -7,27 +7,30 @@
 //! caps every byte it reads. Files are written under a fresh temporary name
 //! and renamed into place only once they are known to be the requested
 //! star and sector, so the final name always holds a complete, checked file.
+//!
+//! # Errors
+//!
+//! Error messages of this module name local paths and URLs. They are meant
+//! for the volunteer's own terminal and log; they must not be sent to the
+//! coordinator as they are (a release reason is a fixed code, not a text).
 
 // `light_curves` is for the `work` loop; until it lands only tests call it.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use transit_core::fits;
 
 use crate::mast::{
-    self, BUCKET, MAX_FILE_BYTES, MAX_SECTOR, MAX_SECTORS, MAX_TIC, listing_keys, query_escape,
-    sector_prefix, sha256_hex, valid_light_curve_key,
+    self, BUCKET, FILE_BYTES_CEILING, MAX_FILE_BYTES, TASK_BYTES_CEILING, check_task, listing_keys,
+    query_escape, sector_prefix, sha256_hex, valid_light_curve_key,
 };
-
-/// Largest bucket listing read for one star and sector.
-const MAX_LISTING_BYTES: u64 = 4 << 20;
 
 /// Bytes read between two rate-limit checks.
 const CHUNK: usize = 64 << 10;
@@ -38,15 +41,30 @@ const MIN_MBPS: f64 = 0.1;
 /// Longest single pause of the rate limiter.
 const MAX_SLEEP: Duration = Duration::from_secs(5);
 
+/// Added to every transfer deadline: listing, connection and slow starts.
+const DEADLINE_MARGIN: Duration = Duration::from_secs(60);
+
+/// Deadline of one file when no rate cap is set (the phase-1 commands).
+const UNCAPPED_FILE_DEADLINE: Duration = Duration::from_secs(300);
+
+/// Longest deadline accepted for one file; limits needing more are refused.
+const MAX_FILE_DEADLINE: Duration = Duration::from_secs(6 * 3600);
+
 /// Age past which a temporary file of ours is a leftover of a dead run.
-const STALE_PART: Duration = Duration::from_secs(3600);
+/// Twice [`MAX_FILE_DEADLINE`]: a live download stops at its deadline
+/// (plus at most one per-read timeout), so no running download's file is
+/// this old. A machine that sleeps longer than this in the middle of a
+/// download may find its temporary file removed by another run on the
+/// same directory; that download then fails and is retried, an accepted
+/// spurious failure.
+const STALE_PART: Duration = Duration::from_secs(2 * 6 * 3600);
 
 /// Caps on what one task may download.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limits {
-    /// Largest single file.
+    /// Largest single file, `1..=FILE_BYTES_CEILING`.
     pub max_file_bytes: u64,
-    /// Largest sum over the files of one task.
+    /// Largest sum over the files of one task, `1..=TASK_BYTES_CEILING`.
     pub max_task_bytes: u64,
     /// Download rate cap in megabits per second, at least 0.1; `None` for
     /// no cap.
@@ -63,47 +81,96 @@ impl Default for Limits {
     }
 }
 
+/// Time allowed to move `bytes` at `mbps`: twice the nominal time plus
+/// [`DEADLINE_MARGIN`]; [`UNCAPPED_FILE_DEADLINE`] with no cap.
+fn transfer_deadline(bytes: u64, mbps: Option<f64>) -> Duration {
+    match mbps {
+        Some(mbps) => Duration::try_from_secs_f64(bytes as f64 * 8.0 / (mbps * 1e6) * 2.0)
+            .unwrap_or(Duration::MAX)
+            .saturating_add(DEADLINE_MARGIN),
+        None => UNCAPPED_FILE_DEADLINE,
+    }
+}
+
 impl Limits {
-    /// Refuses a rate cap that is not a finite number of at least 0.1.
+    /// Refuses byte caps of 0 or above the ceilings, a rate cap that is not
+    /// a finite number of at least 0.1, and a file cap that at that rate
+    /// would need more than [`MAX_FILE_DEADLINE`] (a full-size file could
+    /// never finish in time). The task deadline is derived from the task
+    /// cap and the rate, so it is always reachable and needs no ceiling.
     pub fn check(&self) -> Result<()> {
+        if !(1..=FILE_BYTES_CEILING).contains(&self.max_file_bytes) {
+            bail!(
+                "max_file_bytes must be 1..={FILE_BYTES_CEILING}, not {}",
+                self.max_file_bytes
+            );
+        }
+        if !(1..=TASK_BYTES_CEILING).contains(&self.max_task_bytes) {
+            bail!(
+                "max_task_bytes must be 1..={TASK_BYTES_CEILING}, not {}",
+                self.max_task_bytes
+            );
+        }
         if let Some(mbps) = self.max_mbps
             && !(mbps.is_finite() && mbps >= MIN_MBPS)
         {
             bail!("max_mbps must be a finite number of at least {MIN_MBPS}, not {mbps}");
         }
+        if self.file_deadline() > MAX_FILE_DEADLINE {
+            bail!(
+                "{} bytes per file at this rate would need more than {} s",
+                self.max_file_bytes,
+                MAX_FILE_DEADLINE.as_secs()
+            );
+        }
         Ok(())
     }
-}
 
-/// Refuses a task outside the protocol's bounds.
-fn check_task(tic: u64, sectors: &[u16]) -> Result<()> {
-    if !(1..=MAX_TIC).contains(&tic) {
-        bail!("TIC {tic} is outside 1..={MAX_TIC}");
+    /// Time allowed for one file.
+    fn file_deadline(&self) -> Duration {
+        transfer_deadline(self.max_file_bytes, self.max_mbps)
     }
-    if sectors.len() > MAX_SECTORS {
-        bail!("{} sectors, more than {MAX_SECTORS}", sectors.len());
-    }
-    let mut seen = HashSet::new();
-    for &sector in sectors {
-        if !(1..=MAX_SECTOR).contains(&sector) {
-            bail!("sector {sector} is outside 1..={MAX_SECTOR}");
-        }
-        if !seen.insert(sector) {
-            bail!("sector {sector} is listed twice");
+
+    /// Time allowed for a task of `sectors` sectors: its bytes at the rate
+    /// cap, plus a margin per sector for listings and connections.
+    fn task_deadline(&self, sectors: usize) -> Duration {
+        let n = u32::try_from(sectors.max(1)).unwrap_or(u32::MAX);
+        match self.max_mbps {
+            Some(_) => transfer_deadline(self.max_task_bytes, self.max_mbps)
+                .saturating_add(DEADLINE_MARGIN.saturating_mul(n)),
+            None => UNCAPPED_FILE_DEADLINE.saturating_mul(n),
         }
     }
-    Ok(())
 }
 
 /// One downloaded light curve.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Fetched {
     pub sector: u16,
     pub key: String,
+    /// Where the file was saved, for information only: analyse [`data`],
+    /// whose digest is `sha256`, and never re-open the file by name (it can
+    /// be replaced after the rename).
+    ///
+    /// [`data`]: Fetched::data
     pub path: PathBuf,
-    /// Lowercase hex SHA-256 of the file.
+    /// Lowercase hex SHA-256 of `data`.
     pub sha256: String,
     pub bytes: u64,
+    /// The file's bytes, as checked and hashed.
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Fetched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fetched")
+            .field("sector", &self.sector)
+            .field("key", &self.key)
+            .field("path", &self.path)
+            .field("sha256", &self.sha256)
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The light curves of one star: those found, and the sectors with none.
@@ -119,12 +186,22 @@ pub struct Bucket {
     agent: ureq::Agent,
 }
 
-/// Counter of the temporary names of this process.
+/// Counter mixed into the temporary names of this process.
 static NEXT_PART: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary file `<name>.<pid>.<n>.part` beside its final name, created
-/// fresh (never through an existing file or link) and removed when dropped
-/// unless it was renamed into place.
+/// A fresh random token of 16 lowercase hex digits (std only: a randomly
+/// keyed hash of the time, the process id and a counter).
+fn part_token() -> String {
+    let mut h = RandomState::new().build_hasher();
+    SystemTime::now().hash(&mut h);
+    std::process::id().hash(&mut h);
+    NEXT_PART.fetch_add(1, Ordering::Relaxed).hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// A temporary file `<name>.<16 hex digits>.part` beside its final name,
+/// created fresh (never through an existing file or link) and removed when
+/// dropped unless it was renamed into place.
 struct PartFile {
     path: PathBuf,
     file: File,
@@ -133,10 +210,17 @@ struct PartFile {
 
 impl PartFile {
     fn create(dir: &Path, name: &str) -> Result<Self> {
-        let pid = std::process::id();
-        for _ in 0..64 {
-            let n = NEXT_PART.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("{name}.{pid}.{n}.part"));
+        Self::create_from(dir, name, std::iter::repeat_with(part_token).take(64))
+    }
+
+    /// The first of `tokens` whose name is free; an error if none is.
+    fn create_from(
+        dir: &Path,
+        name: &str,
+        tokens: impl IntoIterator<Item = String>,
+    ) -> Result<Self> {
+        for token in tokens {
+            let path = dir.join(format!("{name}.{token}.part"));
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => {
                     return Ok(Self {
@@ -182,28 +266,99 @@ fn refuse_symlink(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `file_name` is a temporary file this module writes for `tic`:
-/// a valid light-curve name of that star, then `.<digits>.<digits>.part`.
-fn is_our_part(file_name: &str, tic: u64) -> bool {
-    let Some(stem) = file_name.strip_suffix(".part") else {
-        return false;
-    };
-    let mut parts = stem.rsplitn(3, '.');
-    let (Some(n), Some(pid), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let sector = name.get(19..23).and_then(|s| s.parse::<u16>().ok());
-    digits(n)
-        && digits(pid)
-        && sector.is_some_and(|s| {
-            (1..=MAX_SECTOR).contains(&s)
-                && valid_light_curve_key(&format!("{}{name}", sector_prefix(tic, s)), tic, s)
-        })
+/// Creates `dir` if needed and errors unless it is a real directory, not a
+/// link to one.
+///
+/// Not race-free: a local attacker who can write to the parent directory
+/// can swap `dir` for a link between this check and later opens. The
+/// race-free version (opening the directory once and working relative to
+/// its handle, `openat`-style) is deferred; volunteers' data directories
+/// are their own.
+fn real_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let meta =
+        std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    if !meta.file_type().is_dir() {
+        bail!(
+            "{} is not a directory (a link?); refusing to use it",
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
-/// Removes our temporary files for `tic` in `dir` older than an hour:
-/// regular files only, never a link, never any other name.
+/// Opens `path` for reading without following a link at its last component
+/// and without blocking on a FIFO; the open handle must be a regular file
+/// of at most `limit` bytes. Returns the file and its size.
+pub fn open_regular(path: &Path, limit: u64) -> Result<(File, u64)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    refuse_symlink(path)?;
+    let file = options
+        .open(path)
+        .with_context(|| format!("opening {} (links are not followed)", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("reading {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > limit {
+        bail!(
+            "{}: {} bytes, more than the limit of {limit}",
+            path.display(),
+            meta.len()
+        );
+    }
+    Ok((file, meta.len()))
+}
+
+/// The bytes of a regular file of at most `limit` bytes, read as
+/// [`open_regular`] opens it; the size is checked again while reading.
+pub fn read_regular_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let (file, len) = open_regular(path, limit)?;
+    let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut out)
+        .with_context(|| format!("reading {}", path.display()))?;
+    if out.len() as u64 > limit {
+        bail!("{}: more than the limit of {limit} bytes", path.display());
+    }
+    Ok(out)
+}
+
+/// Whether `file_name` is a temporary file this module writes for `tic`:
+/// a valid light-curve name of that star, then `.<16 hex digits>.part`.
+fn is_our_part(file_name: &str, tic: u64) -> bool {
+    let Some((name, token)) = file_name
+        .strip_suffix(".part")
+        .and_then(|stem| stem.rsplit_once('.'))
+    else {
+        return false;
+    };
+    let hex = token.len() == 16
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let sector = name.get(19..23).and_then(|s| s.parse::<u16>().ok());
+    hex && sector
+        .is_some_and(|s| valid_light_curve_key(&format!("{}{name}", sector_prefix(tic, s)), tic, s))
+}
+
+/// Whether a directory entry of ours should be removed as stale: a regular
+/// file (judged without following links) older than [`STALE_PART`].
+fn is_stale(file_type: std::fs::FileType, age: Option<Duration>) -> bool {
+    file_type.is_file() && age.is_some_and(|age| age > STALE_PART)
+}
+
+/// Removes our temporary files for `tic` in `dir` older than
+/// [`STALE_PART`]: regular files only, never a link, never any other name.
 fn remove_stale_parts(dir: &Path, tic: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -219,12 +374,8 @@ fn remove_stale_parts(dir: &Path, tic: u64) {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        let old = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > STALE_PART);
-        if meta.file_type().is_file() && old {
+        let age = meta.modified().ok().and_then(|t| t.elapsed().ok());
+        if is_stale(meta.file_type(), age) {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -244,11 +395,12 @@ fn check_light_curve(bytes: &[u8], what: &str, tic: u64, sector: u16) -> Result<
     Ok(())
 }
 
-/// For a file found on disk: errors only if it parses as a light curve of
-/// another star or sector. A file that does not parse is left to the
+/// For a file found on disk (read as [`read_regular_file`] reads it):
+/// errors if it cannot be read that way, or if it parses as a light curve
+/// of another star or sector. A file that does not parse is left to the
 /// caller, which reads it anyway.
 pub fn check_local_file(path: &Path, tic: u64, sector: u16) -> Result<()> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = read_regular_file(path, MAX_FILE_BYTES)?;
     match fits::read_sector(&bytes) {
         Ok(_) => check_light_curve(&bytes, &path.display().to_string(), tic, sector),
         Err(_) => Ok(()),
@@ -284,22 +436,15 @@ impl Bucket {
     }
 
     /// The light-curve key of `tic` in `sector`, if the bucket has one.
-    fn find(&self, tic: u64, sector: u16) -> Result<Option<String>> {
+    /// The task must already have passed [`check_task`].
+    pub fn find(&self, tic: u64, sector: u16) -> Result<Option<String>> {
         let url = format!(
             "{}?list-type=2&prefix={}",
             self.base,
             query_escape(&sector_prefix(tic, sector))
         );
-        let listing = mast::get(&self.agent, &url, &[], &[200])
-            .with_context(|| format!("listing TIC {tic} sector {sector}"))?
-            .body_mut()
-            .with_config()
-            .limit(MAX_LISTING_BYTES)
-            .read_to_string()
-            .with_context(|| format!("reading listing {url} (limit {MAX_LISTING_BYTES} bytes)"))?;
-        if !listing.contains("<ListBucketResult") {
-            bail!("listing {url}: not a bucket listing");
-        }
+        let listing = mast::read_listing(&self.agent, &url)
+            .with_context(|| format!("listing TIC {tic} sector {sector}"))?;
         if listing.contains("<IsTruncated>true</IsTruncated>") {
             bail!("listing {url}: truncated");
         }
@@ -312,8 +457,8 @@ impl Bucket {
     }
 
     /// Downloads `key`, the light curve of `tic` in `sector`, into `dir`
-    /// through a temporary file. `cap` bytes at most, `limit` describing it
-    /// in errors; `max_mbps` already checked.
+    /// through a temporary file: `cap` bytes at most (`limit` describes it
+    /// in errors), `max_mbps` already checked, finished by `deadline`.
     #[allow(clippy::too_many_arguments)]
     fn fetch_into(
         &self,
@@ -324,6 +469,7 @@ impl Bucket {
         cap: u64,
         limit: &str,
         max_mbps: Option<f64>,
+        deadline: Instant,
     ) -> Result<Fetched> {
         // Checked again here so that no caller can pass an unchecked key;
         // the file name comes only from a key that passed.
@@ -334,7 +480,7 @@ impl Bucket {
         let dest = dir.join(name);
         refuse_symlink(&dest)?;
         let url = format!("{}{key}", self.base);
-        let mut response = mast::get(&self.agent, &url, &[], &[200])?;
+        let mut response = mast::get_stream(&self.agent, &url)?;
         if let Some(length) = response
             .headers()
             .get("content-length")
@@ -349,7 +495,11 @@ impl Bucket {
         let mut bytes = Vec::new();
         let mut chunk = vec![0u8; CHUNK];
         let start = Instant::now();
+        let past_deadline = || anyhow!("{url}: not finished by its deadline");
         loop {
+            if Instant::now() >= deadline {
+                return Err(past_deadline());
+            }
             let n = reader
                 .read(&mut chunk)
                 .with_context(|| format!("downloading {url}"))?;
@@ -367,11 +517,17 @@ impl Bucket {
                 && let Ok(due) =
                     Duration::try_from_secs_f64(bytes.len() as f64 * 8.0 / (mbps * 1e6))
             {
-                let wait = due.saturating_sub(start.elapsed()).min(MAX_SLEEP);
+                let wait = due
+                    .saturating_sub(start.elapsed())
+                    .min(MAX_SLEEP)
+                    .min(deadline.saturating_duration_since(Instant::now()));
                 if !wait.is_zero() {
                     std::thread::sleep(wait);
                 }
             }
+        }
+        if Instant::now() >= deadline {
+            return Err(past_deadline());
         }
         check_light_curve(&bytes, key, tic, sector)?;
         part.persist(&dest)?;
@@ -381,14 +537,18 @@ impl Bucket {
             path: dest,
             sha256: sha256_hex(&bytes),
             bytes: bytes.len() as u64,
+            data: bytes,
         })
     }
 }
 
 /// Downloads the light curves of `tic` in `sectors` into `dir`. A sector
 /// with no light curve in the bucket is listed in `missing`; any other
-/// failure, and a task past `limits.max_task_bytes`, is an error. A task
-/// or limits outside their bounds are refused before any request.
+/// failure, a task past `limits.max_task_bytes` and a file or task past its
+/// deadline are errors. A task or limits outside their bounds, and a `dir`
+/// that is a link, are refused before any request.
+///
+/// Error messages name local paths and URLs: see the module documentation.
 pub fn light_curves(
     bucket: &Bucket,
     tic: u64,
@@ -398,12 +558,16 @@ pub fn light_curves(
 ) -> Result<StarFiles> {
     check_task(tic, sectors)?;
     limits.check()?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let task_deadline = Instant::now() + limits.task_deadline(sectors.len());
+    real_dir(dir)?;
     remove_stale_parts(dir, tic);
     let mut found = Vec::new();
     let mut missing = Vec::new();
     let mut total = 0u64;
     for &sector in sectors {
+        if Instant::now() >= task_deadline {
+            bail!("TIC {tic}: task not finished by its deadline");
+        }
         let Some(key) = bucket.find(tic, sector)? else {
             missing.push(sector);
             continue;
@@ -423,8 +587,18 @@ pub fn light_curves(
                 format!("the per-file limit of {} bytes", limits.max_file_bytes),
             )
         };
+        let deadline = task_deadline.min(Instant::now() + limits.file_deadline());
         let fetched = bucket
-            .fetch_into(&key, tic, sector, dir, cap, &limit, limits.max_mbps)
+            .fetch_into(
+                &key,
+                tic,
+                sector,
+                dir,
+                cap,
+                &limit,
+                limits.max_mbps,
+                deadline,
+            )
             .with_context(|| format!("TIC {tic} sector {sector}"))?;
         total += fetched.bytes;
         found.push(fetched);
@@ -434,8 +608,10 @@ pub fn light_curves(
 
 /// The phase-1 download of one file: `key` must be the light curve of `tic`
 /// in `sector`. A valid copy of that star and sector already in `dir` is
-/// kept; a copy of another star or sector, or a link, is an error; an
-/// unreadable copy is replaced.
+/// kept; a copy of another star or sector, a link, or anything but a
+/// regular file is an error; an unreadable copy is replaced.
+///
+/// Error messages name local paths and URLs: see the module documentation.
 pub fn download_one(
     bucket: &Bucket,
     key: &str,
@@ -447,20 +623,30 @@ pub fn download_one(
     if !valid_light_curve_key(key, tic, sector) {
         bail!("refusing key {key:?} for TIC {tic} sector {sector}");
     }
+    real_dir(dir)?;
     let name = key.rsplit('/').next().unwrap_or(key);
     let path = dir.join(name);
-    refuse_symlink(&path)?;
-    if let Ok(bytes) = std::fs::read(&path)
-        && fits::read_sector(&bytes).is_ok()
-    {
-        check_light_curve(&bytes, &path.display().to_string(), tic, sector)?;
-        return Ok(path);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        let bytes = read_regular_file(&path, MAX_FILE_BYTES)?;
+        if fits::read_sector(&bytes).is_ok() {
+            check_light_curve(&bytes, &path.display().to_string(), tic, sector)?;
+            return Ok(path);
+        }
     }
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     remove_stale_parts(dir, tic);
     let limit = format!("the limit of {MAX_FILE_BYTES} bytes");
+    let deadline = Instant::now() + transfer_deadline(MAX_FILE_BYTES, None);
     let fetched = bucket
-        .fetch_into(key, tic, sector, dir, MAX_FILE_BYTES, &limit, None)
+        .fetch_into(
+            key,
+            tic,
+            sector,
+            dir,
+            MAX_FILE_BYTES,
+            &limit,
+            None,
+            deadline,
+        )
         .with_context(|| format!("downloading {key}"))?;
     Ok(fetched.path)
 }
@@ -472,6 +658,7 @@ mod tests {
 
     use super::*;
     use crate::http_stub::{Reply, Stub};
+    use crate::mast::{MAX_LISTING_BYTES, MAX_SECTOR, MAX_TIC};
 
     const TIC: u64 = 261136679;
     const NAME: &str = "tess2018206045859-s0001-0000000261136679-0120-s_lc.fits";
@@ -571,8 +758,11 @@ mod tests {
         light_curves(&Bucket::local(&stub.base()), TIC, &[1], &dir.0, limits)
     }
 
-    fn err_text<T: std::fmt::Debug>(r: Result<T>) -> String {
-        format!("{:#}", r.unwrap_err())
+    fn err_text<T>(r: Result<T>) -> String {
+        match r {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => format!("{e:#}"),
+        }
     }
 
     #[test]
@@ -949,30 +1139,69 @@ mod tests {
         assert_eq!(std::fs::read(dir.0.join(NAME)).unwrap(), fixture());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn planted_part_links_are_not_followed() {
-        use std::os::unix::fs::symlink;
-        let stub = pimen_stub(Reply::ok(fixture()));
-        let dir = TempDir::new("part-link");
-        let victim_dir = TempDir::new("part-link-victim");
+    /// Fresh directory with a victim file outside it; returns both.
+    fn dir_and_victim(name: &str) -> (TempDir, TempDir, PathBuf) {
+        let dir = TempDir::new(name);
+        let victim_dir = TempDir::new(&format!("{name}-victim"));
         std::fs::create_dir_all(&dir.0).unwrap();
         std::fs::create_dir_all(&victim_dir.0).unwrap();
         let victim = victim_dir.0.join("victim");
         std::fs::write(&victim, b"victim").unwrap();
-        // The old fixed name, and the next names this process would use.
-        symlink(&victim, dir.0.join(format!("{NAME}.part"))).unwrap();
-        let next = NEXT_PART.load(Ordering::Relaxed);
-        for n in next..next + 8 {
-            let link = dir
-                .0
-                .join(format!("{NAME}.{}.{n}.part", std::process::id()));
-            let _ = symlink(&victim, link);
+        (dir, victim_dir, victim)
+    }
+
+    fn is_link(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_part_links_are_not_followed() {
+        use std::os::unix::fs::symlink;
+        let (dir, _victim_dir, victim) = dir_and_victim("part-link");
+        let tokens: Vec<String> = (0..64).map(|n| format!("{n:016x}")).collect();
+        for token in &tokens[..63] {
+            symlink(&victim, dir.0.join(format!("{NAME}.{token}.part"))).unwrap();
         }
+        // The first 63 names are taken by links: the 64th is used.
+        let mut part = PartFile::create_from(&dir.0, NAME, tokens.clone()).unwrap();
+        assert_eq!(part.path, dir.0.join(format!("{NAME}.{}.part", tokens[63])));
+        part.file.write_all(b"new").unwrap();
+        drop(part);
+        // All 64 taken: no file is created and nothing is written.
+        symlink(&victim, dir.0.join(format!("{NAME}.{}.part", tokens[63]))).unwrap();
+        let err = err_text(PartFile::create_from(&dir.0, NAME, tokens.clone()));
+        assert!(err.contains("no free temporary name"), "{err}");
+        for token in &tokens {
+            assert!(
+                is_link(&dir.0.join(format!("{NAME}.{token}.part"))),
+                "{token}"
+            );
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert_eq!(dir.entries().len(), 64);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn old_fixed_part_link_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let stub = pimen_stub(Reply::ok(fixture()));
+        let (dir, _victim_dir, victim) = dir_and_victim("old-part-link");
+        symlink(&victim, dir.0.join(format!("{NAME}.part"))).unwrap();
         let got = fetch_pimen(&stub, &dir, &no_rate_limit()).unwrap();
         assert_eq!(got.found[0].sha256, sha256_hex(&fixture()));
+        assert!(is_link(&dir.0.join(format!("{NAME}.part"))));
         assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
         assert_eq!(std::fs::read(dir.0.join(NAME)).unwrap(), fixture());
+    }
+
+    #[test]
+    fn part_names_are_fresh() {
+        let a = part_token();
+        let b = part_token();
+        assert_ne!(a, b);
+        assert!(is_our_part(&format!("{NAME}.{a}.part"), TIC));
     }
 
     #[cfg(unix)]
@@ -980,44 +1209,91 @@ mod tests {
     fn final_name_link_is_refused() {
         use std::os::unix::fs::symlink;
         let stub = pimen_stub(Reply::ok(fixture()));
-        let dir = TempDir::new("final-link");
-        let victim_dir = TempDir::new("final-link-victim");
-        std::fs::create_dir_all(&dir.0).unwrap();
-        std::fs::create_dir_all(&victim_dir.0).unwrap();
-        let victim = victim_dir.0.join("victim");
-        std::fs::write(&victim, b"victim").unwrap();
+        let (dir, _victim_dir, victim) = dir_and_victim("final-link");
         symlink(&victim, dir.0.join(NAME)).unwrap();
         let err = err_text(fetch_pimen(&stub, &dir, &no_rate_limit()));
         assert!(err.contains("is a symbolic link"), "{err}");
+        assert_eq!(stub.seen(), vec![format!("GET {}", listing_path(TIC, 1))]);
         assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
-        assert!(
-            std::fs::symlink_metadata(dir.0.join(NAME))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(is_link(&dir.0.join(NAME)));
         assert_eq!(dir.entries(), vec![NAME.to_string()]);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn star_directory_link_is_refused() {
+        use std::os::unix::fs::symlink;
+        let stub = pimen_stub(Reply::ok(fixture()));
+        let target = TempDir::new("dir-link-target");
+        std::fs::create_dir_all(&target.0).unwrap();
+        let link = TempDir::new("dir-link");
+        symlink(&target.0, &link.0).unwrap();
+        let err = err_text(fetch_pimen(&stub, &link, &no_rate_limit()));
+        assert!(err.contains("is not a directory"), "{err}");
+        let err = err_text(download_one(
+            &Bucket::local(&stub.base()),
+            &pimen_key(),
+            TIC,
+            1,
+            &link.0,
+        ));
+        assert!(err.contains("is not a directory"), "{err}");
+        assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+        assert!(target.entries().is_empty());
+        std::fs::remove_file(&link.0).unwrap();
+    }
+
+    const STALE: Duration = Duration::from_secs(13 * 3600);
 
     fn age(path: &Path, by: Duration) {
         let file = OpenOptions::new().write(true).open(path).unwrap();
         file.set_modified(SystemTime::now() - by).unwrap();
     }
 
+    /// Sets the times of a link itself, not of its target.
+    #[cfg(unix)]
+    fn age_link(path: &Path, by: Duration) {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let when = SystemTime::now() - by;
+        let secs = when
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let t = libc::timespec {
+            tv_sec: secs as libc::time_t,
+            tv_nsec: 0,
+        };
+        let times = [t, t];
+        // SAFETY: `c` is a valid NUL-terminated path and `times` holds the two
+        // timestamps utimensat reads.
+        let rc = unsafe {
+            libc::utimensat(
+                libc::AT_FDCWD,
+                c.as_ptr(),
+                times.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        assert_eq!(rc, 0, "utimensat: {}", std::io::Error::last_os_error());
+    }
+
     #[test]
     fn stale_parts_are_removed() {
         let stub = pimen_stub(Reply::ok(fixture()));
-        let dir = TempDir::new("stale");
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let two_hours = Duration::from_secs(7200);
-        let old = format!("{NAME}.999999.7.part");
-        let fresh = format!("{NAME}.999999.8.part");
-        let old_other_star =
-            "tess2018206045859-s0001-0000000000000001-0120-s_lc.fits.999999.7.part".to_string();
+        let (dir, _victim_dir, victim) = dir_and_victim("stale");
+        let token = |n: u64| format!("{n:016x}");
+        let old = format!("{NAME}.{}.part", token(7));
+        let fresh = format!("{NAME}.{}.part", token(8));
+        let old_other_star = format!(
+            "tess2018206045859-s0001-0000000000000001-0120-s_lc.fits.{}.part",
+            token(7)
+        );
         let old_foreign = [
             "notes.part".to_string(),
             format!("{NAME}.part"),
-            format!("{NAME}.x.7.part"),
+            format!("{NAME}.{}.part", "x".repeat(16)),
+            format!("{NAME}.{}.part", "A".repeat(16)),
         ];
         for name in [&old, &fresh, &old_other_star]
             .into_iter()
@@ -1026,54 +1302,252 @@ mod tests {
             std::fs::write(dir.0.join(name), b"partial").unwrap();
         }
         for name in [&old, &old_other_star].into_iter().chain(&old_foreign) {
-            age(&dir.0.join(name), two_hours);
+            age(&dir.0.join(name), STALE);
         }
-        #[cfg(unix)]
-        let victim_dir = TempDir::new("stale-victim");
+        let link = format!("{NAME}.{}.part", token(9));
         #[cfg(unix)]
         {
-            std::fs::create_dir_all(&victim_dir.0).unwrap();
-            let victim = victim_dir.0.join("victim");
-            std::fs::write(&victim, b"victim").unwrap();
-            age(&victim, two_hours);
-            std::os::unix::fs::symlink(&victim, dir.0.join(format!("{NAME}.999999.9.part")))
+            age(&victim, STALE);
+            std::os::unix::fs::symlink(&victim, dir.0.join(&link)).unwrap();
+            age_link(&dir.0.join(&link), STALE);
+            let link_age = std::fs::symlink_metadata(dir.0.join(&link))
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
                 .unwrap();
+            assert!(link_age > STALE_PART, "{link_age:?}");
         }
         fetch_pimen(&stub, &dir, &no_rate_limit()).unwrap();
         let entries = dir.entries();
         assert!(!entries.contains(&old), "{entries:?}");
-        for kept in [&fresh, &old_other_star, &NAME.to_string()] {
-            assert!(entries.contains(kept), "{kept}: {entries:?}");
-        }
-        for kept in &old_foreign {
+        for kept in [&fresh, &old_other_star, &NAME.to_string()]
+            .into_iter()
+            .chain(&old_foreign)
+        {
             assert!(entries.contains(kept), "{kept}: {entries:?}");
         }
         #[cfg(unix)]
         {
-            assert!(entries.contains(&format!("{NAME}.999999.9.part")));
-            assert_eq!(
-                std::fs::read(victim_dir.0.join("victim")).unwrap(),
-                b"victim"
-            );
+            assert!(is_link(&dir.0.join(&link)), "{entries:?}");
+            assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
         }
     }
 
     #[test]
+    fn staleness_needs_a_regular_file_past_the_age() {
+        let dir = TempDir::new("stale-kinds");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("f"), b"x").unwrap();
+        let file = std::fs::symlink_metadata(dir.0.join("f"))
+            .unwrap()
+            .file_type();
+        let directory = std::fs::symlink_metadata(&dir.0).unwrap().file_type();
+        let old = Some(STALE_PART + Duration::from_secs(1));
+        assert!(is_stale(file, old));
+        assert!(!is_stale(file, Some(STALE_PART)));
+        assert!(!is_stale(file, None));
+        assert!(!is_stale(directory, old));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.0.join("f"), dir.0.join("l")).unwrap();
+            let link = std::fs::symlink_metadata(dir.0.join("l"))
+                .unwrap()
+                .file_type();
+            assert!(!is_stale(link, old));
+        }
+    }
+
+    #[test]
+    fn stale_age_exceeds_every_file_deadline() {
+        assert!(STALE_PART > MAX_FILE_DEADLINE + Duration::from_secs(3600));
+    }
+
+    #[test]
     fn part_names_are_recognised() {
-        assert!(is_our_part(&format!("{NAME}.12.0.part"), TIC));
-        assert!(is_our_part(&format!("{NAME_2}.1.99.part"), TIC));
+        let t = "0123456789abcdef";
+        assert!(is_our_part(&format!("{NAME}.{t}.part"), TIC));
+        assert!(is_our_part(&format!("{NAME_2}.{t}.part"), TIC));
         for name in [
             format!("{NAME}.part"),
-            format!("{NAME}.12.part"),
-            format!("{NAME}.12.0"),
-            format!("{NAME}.a.0.part"),
-            format!("{NAME}.12..part"),
-            format!("x{NAME}.12.0.part"),
-            "notes.12.0.part".to_string(),
+            format!("{NAME}.{t}"),
+            format!("{NAME}.0123456789abcde.part"),
+            format!("{NAME}.0123456789abcdef0.part"),
+            format!("{NAME}.0123456789ABCDEF.part"),
+            format!("{NAME}.0123456789abcdeg.part"),
+            format!("{NAME}.12.0.part"),
+            format!("x{NAME}.{t}.part"),
+            format!("notes.{t}.part"),
         ] {
             assert!(!is_our_part(&name, TIC), "{name}");
         }
-        assert!(!is_our_part(&format!("{NAME}.12.0.part"), 1));
+        assert!(!is_our_part(&format!("{NAME}.{t}.part"), 1));
+    }
+
+    #[test]
+    fn slow_drip_hits_the_file_deadline() {
+        let stub = pimen_stub(Reply::ok(fixture()).dripping(4096, Duration::from_millis(50)));
+        let dir = TempDir::new("drip");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let start = Instant::now();
+        let got = Bucket::local(&stub.base()).fetch_into(
+            &pimen_key(),
+            TIC,
+            1,
+            &dir.0,
+            u64::MAX,
+            "no limit",
+            None,
+            start + Duration::from_millis(800),
+        );
+        let elapsed = start.elapsed();
+        let err = err_text(got);
+        assert!(err.contains("not finished by its deadline"), "{err}");
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+        assert!(dir.entries().is_empty(), "{:?}", dir.entries());
+    }
+
+    #[test]
+    fn deadlines_follow_the_limits() {
+        let d = Limits::default();
+        // 64 MiB at 20 Mbps: 26.8 s nominal, doubled, plus a minute.
+        let file = d.file_deadline().as_secs_f64();
+        assert!(
+            (file - (2.0 * 67_108_864.0 * 8.0 / 20e6 + 60.0)).abs() < 1e-6,
+            "{file}"
+        );
+        let task = d.task_deadline(2).as_secs_f64();
+        assert!(
+            (task - (2.0 * 1_073_741_824.0 * 8.0 / 20e6 + 180.0)).abs() < 1e-6,
+            "{task}"
+        );
+        let uncapped = Limits {
+            max_mbps: None,
+            ..d.clone()
+        };
+        assert_eq!(uncapped.file_deadline(), UNCAPPED_FILE_DEADLINE);
+        assert_eq!(uncapped.task_deadline(3), UNCAPPED_FILE_DEADLINE * 3);
+        // The slowest accepted rate on a small file can finish in time.
+        let slow = Limits {
+            max_file_bytes: 64 << 20,
+            max_task_bytes: 64 << 20,
+            max_mbps: Some(MIN_MBPS),
+        };
+        slow.check().unwrap();
+        assert!(slow.file_deadline() <= MAX_FILE_DEADLINE);
+    }
+
+    #[test]
+    fn bad_byte_limits_are_refused() {
+        let cases = [
+            (0, 1 << 30, None, "max_file_bytes must be"),
+            (
+                FILE_BYTES_CEILING + 1,
+                1 << 30,
+                None,
+                "max_file_bytes must be",
+            ),
+            (64 << 20, 0, None, "max_task_bytes must be"),
+            (
+                64 << 20,
+                TASK_BYTES_CEILING + 1,
+                None,
+                "max_task_bytes must be",
+            ),
+            // A full-size file at the slowest rate could never finish.
+            (
+                FILE_BYTES_CEILING,
+                1 << 30,
+                Some(MIN_MBPS),
+                "per file at this rate",
+            ),
+        ];
+        let stub = pimen_stub(Reply::ok(fixture()));
+        for (file, task, mbps, want) in cases {
+            let limits = Limits {
+                max_file_bytes: file,
+                max_task_bytes: task,
+                max_mbps: mbps,
+            };
+            let dir = TempDir::new("bad-bytes");
+            let err = err_text(fetch_pimen(&stub, &dir, &limits));
+            assert!(err.contains(want), "{want}: {err}");
+            assert!(!dir.0.exists());
+        }
+        assert!(stub.seen().is_empty());
+        Limits {
+            max_file_bytes: FILE_BYTES_CEILING,
+            max_task_bytes: TASK_BYTES_CEILING,
+            max_mbps: Some(20.0),
+        }
+        .check()
+        .unwrap();
+    }
+
+    #[test]
+    fn regular_files_are_read_within_the_limit() {
+        let dir = TempDir::new("read");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("f");
+        std::fs::write(&path, b"12345").unwrap();
+        assert_eq!(read_regular_file(&path, 5).unwrap(), b"12345");
+        let err = err_text(read_regular_file(&path, 4));
+        assert!(err.contains("5 bytes, more than the limit of 4"), "{err}");
+        // A sparse file far over the limit is refused from its size alone.
+        let big = dir.0.join("big");
+        File::create(&big).unwrap().set_len(1 << 40).unwrap();
+        let err = err_text(read_regular_file(&big, MAX_FILE_BYTES));
+        assert!(err.contains("more than the limit"), "{err}");
+        let err = err_text(read_regular_file(&dir.0, MAX_FILE_BYTES));
+        assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_special_files_are_not_read() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = TempDir::new("read-special");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let link = dir.0.join("zero");
+        std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+        let err = err_text(read_regular_file(&link, MAX_FILE_BYTES));
+        assert!(err.contains("links are not followed"), "{err}");
+        let err = err_text(read_regular_file(Path::new("/dev/zero"), MAX_FILE_BYTES));
+        assert!(err.contains("not a regular file"), "{err}");
+        // A FIFO with no writer would block a plain open for ever.
+        let fifo = dir.0.join(NAME);
+        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let start = Instant::now();
+        let err = err_text(read_regular_file(&fifo, MAX_FILE_BYTES));
+        assert!(err.contains("not a regular file"), "{err}");
+        let stub = Stub::start(HashMap::new());
+        let err = err_text(download_one(
+            &Bucket::local(&stub.base()),
+            &pimen_key(),
+            TIC,
+            1,
+            &dir.0,
+        ));
+        assert!(err.contains("not a regular file"), "{err}");
+        let err = err_text(check_local_file(&fifo, TIC, 1));
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(stub.seen().is_empty());
+    }
+
+    #[test]
+    fn fetched_carries_the_checked_bytes() {
+        let stub = pimen_stub(Reply::ok(fixture()));
+        let dir = TempDir::new("carry");
+        let got = fetch_pimen(&stub, &dir, &no_rate_limit()).unwrap();
+        let f = &got.found[0];
+        // Replacing the file afterwards does not change what was fetched.
+        std::fs::write(&f.path, b"swapped").unwrap();
+        assert_eq!(f.data, fixture());
+        assert_eq!(sha256_hex(&f.data), f.sha256);
+        assert!(!format!("{f:?}").contains("data"));
     }
 
     #[test]

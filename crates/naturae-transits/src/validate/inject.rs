@@ -559,7 +559,8 @@ struct Star {
 fn load_star(target: &QuietTarget, file: &Result<PathBuf, String>, p: &Params) -> Star {
     let start = Instant::now();
     let read = file.clone().and_then(|path| {
-        let bytes = std::fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let bytes = crate::fetch::read_regular_file(&path, crate::mast::MAX_FILE_BYTES)
+            .map_err(|e| format!("{e:#}"))?;
         let raw = fits::read_sector(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         if raw.tic != target.tic || raw.sector != target.sector {
             return Err(format!(

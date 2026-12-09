@@ -233,8 +233,8 @@ pub fn download_and_analyse(
             .map(|file| {
                 let start = Instant::now();
                 let path = file.clone()?;
-                let bytes =
-                    std::fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+                let bytes = crate::fetch::read_regular_file(&path, mast::MAX_FILE_BYTES)
+                    .map_err(|e| format!("{e:#}"))?;
                 let report =
                     analyze(&[&bytes], p).map_err(|e| format!("{}: {e}", path.display()))?;
                 let summary = report
