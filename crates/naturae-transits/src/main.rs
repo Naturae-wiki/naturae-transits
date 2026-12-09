@@ -26,6 +26,38 @@ enum Command {
     Fetch(FetchArgs),
     /// Print the engine's period grid for a baseline, one period per line.
     Grid(GridArgs),
+    /// Measure the engine on a list of known planets or eclipsing binaries.
+    Validate(ValidateArgs),
+}
+
+#[derive(Args)]
+struct ValidateArgs {
+    #[command(subcommand)]
+    kind: ValidateKind,
+}
+
+#[derive(Subcommand)]
+enum ValidateKind {
+    /// Known planets: `tic,sector,period_days,depth_ppm,tmag`.
+    Planets(ValidateRun),
+    /// Known eclipsing binaries: `tic,sector,period_days`.
+    Binaries(ValidateRun),
+}
+
+#[derive(Args)]
+struct ValidateRun {
+    /// Target list (CSV with `#` comment header).
+    #[arg(long)]
+    targets: PathBuf,
+    /// Light-curve directory, `<DIR>/<tic>/`; missing files are downloaded.
+    #[arg(long)]
+    dir: PathBuf,
+    /// JSON result file.
+    #[arg(long)]
+    out: PathBuf,
+    /// Stars analysed in parallel; default is half the cores.
+    #[arg(long)]
+    jobs: Option<usize>,
 }
 
 #[derive(Args)]
@@ -84,6 +116,10 @@ fn main() -> anyhow::Result<()> {
         },
         Command::Dump(d) => run::dump(&d.file, &d.csv),
         Command::Fetch(f) => run::fetch(f.tic, &f.sectors, &f.dir),
+        Command::Validate(v) => match v.kind {
+            ValidateKind::Planets(r) => validate::planets(&r.targets, &r.dir, &r.out, r.jobs),
+            ValidateKind::Binaries(r) => validate::binaries(&r.targets, &r.dir, &r.out, r.jobs),
+        },
         Command::Grid(g) => {
             run::grid(g.baseline);
             Ok(())

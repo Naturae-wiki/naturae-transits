@@ -1,1 +1,903 @@
 //! Planets, binaries, inject campaigns and their report.
+//!
+//! `validate planets|binaries` reads a target list (one star and one sector
+//! per row), makes sure the 2-minute file of that sector is under `--dir`,
+//! analyses each star with `Params::default()` and classifies the engine's
+//! periodic signal against the catalogue period. The run is a measurement:
+//! it completes whatever the counts are.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow, bail};
+use rayon::prelude::*;
+use serde::Serialize;
+use transit_core::analyze::analyze;
+use transit_core::{ALGORITHM, Flag, Params, PeriodicSignal, SectorStatus, bls, fits, prepare};
+
+/// Largest relative period difference that counts as a match.
+pub const PERIOD_TOL: f64 = 0.01;
+/// Pass: at least this many planets recovered at the catalogue period.
+pub const PLANETS_RECOVERED_MIN: usize = 90;
+/// Pass: at most this many recovered planets flagged as likely binaries.
+pub const RECOVERED_FLAGGED_MAX: usize = 10;
+/// Pass: at least this many binaries recognised.
+pub const BINARIES_RECOGNISED_MIN: usize = 40;
+
+/// One row of `planets.csv`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PlanetTarget {
+    pub tic: u64,
+    pub sector: u16,
+    pub period_days: f64,
+    pub depth_ppm: f64,
+    pub tmag: f64,
+}
+
+/// One row of `binaries.csv`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct BinaryTarget {
+    pub tic: u64,
+    pub sector: u16,
+    pub period_days: f64,
+}
+
+/// Data rows of a target list: `#` comment lines and blank lines are
+/// skipped, the first other line must be `header`, every row has as many
+/// fields as the header. Returns `(line number, fields)`.
+fn csv_rows<'a>(text: &'a str, header: &[&str]) -> Result<Vec<(usize, Vec<&'a str>)>> {
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.trim()))
+        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'));
+    let Some((n, first)) = lines.next() else {
+        bail!("no header line");
+    };
+    let got: Vec<&str> = first.split(',').map(str::trim).collect();
+    if got != header {
+        bail!(
+            "line {n}: header is {first:?}, expected {:?}",
+            header.join(",")
+        );
+    }
+    lines
+        .map(|(n, l)| {
+            let fields: Vec<&str> = l.split(',').map(str::trim).collect();
+            if fields.len() == header.len() {
+                Ok((n, fields))
+            } else {
+                Err(anyhow!(
+                    "line {n}: {} fields, expected {}",
+                    fields.len(),
+                    header.len()
+                ))
+            }
+        })
+        .collect()
+}
+
+fn field<T: std::str::FromStr>(n: usize, name: &str, value: &str) -> Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    value
+        .parse()
+        .with_context(|| format!("line {n}: {name} {value:?}"))
+}
+
+fn positive_period(n: usize, value: &str) -> Result<f64> {
+    let p: f64 = field(n, "period_days", value)?;
+    if p > 0.0 && p.is_finite() {
+        Ok(p)
+    } else {
+        bail!("line {n}: period_days must be positive, got {value}")
+    }
+}
+
+/// Parses `tic,sector,period_days,depth_ppm,tmag`.
+pub fn parse_planets(text: &str) -> Result<Vec<PlanetTarget>> {
+    csv_rows(text, &["tic", "sector", "period_days", "depth_ppm", "tmag"])?
+        .into_iter()
+        .map(|(n, f)| {
+            Ok(PlanetTarget {
+                tic: field(n, "tic", f[0])?,
+                sector: field(n, "sector", f[1])?,
+                period_days: positive_period(n, f[2])?,
+                depth_ppm: field(n, "depth_ppm", f[3])?,
+                tmag: field(n, "tmag", f[4])?,
+            })
+        })
+        .collect()
+}
+
+/// Parses `tic,sector,period_days`.
+pub fn parse_binaries(text: &str) -> Result<Vec<BinaryTarget>> {
+    csv_rows(text, &["tic", "sector", "period_days"])?
+        .into_iter()
+        .map(|(n, f)| {
+            Ok(BinaryTarget {
+                tic: field(n, "tic", f[0])?,
+                sector: field(n, "sector", f[1])?,
+                period_days: positive_period(n, f[2])?,
+            })
+        })
+        .collect()
+}
+
+/// True when `period` is within [`PERIOD_TOL`] of `reference`, relative to
+/// `reference`.
+pub fn period_matches(period: f64, reference: f64) -> bool {
+    ((period - reference) / reference).abs() <= PERIOD_TOL
+}
+
+/// Outcome for one known planet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanetClass {
+    /// Signal within 1 % of the catalogue period.
+    Recovered,
+    /// Signal within 1 % of half the catalogue period.
+    RecoveredHalf,
+    /// Signal within 1 % of twice the catalogue period.
+    RecoveredDouble,
+    /// Signal at any other period.
+    OtherPeriod,
+    /// No periodic signal in the sector.
+    NoSignal,
+    /// The file could not be fetched or read.
+    Failed,
+}
+
+/// Classifies the engine's periodic signal (if any) against `period_days`.
+pub fn classify_planet(period_days: f64, signal: Option<&PeriodicSignal>) -> PlanetClass {
+    let Some(s) = signal else {
+        return PlanetClass::NoSignal;
+    };
+    if period_matches(s.period_days, period_days) {
+        PlanetClass::Recovered
+    } else if period_matches(s.period_days, period_days / 2.0) {
+        PlanetClass::RecoveredHalf
+    } else if period_matches(s.period_days, period_days * 2.0) {
+        PlanetClass::RecoveredDouble
+    } else {
+        PlanetClass::OtherPeriod
+    }
+}
+
+/// Outcome for one known eclipsing binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinaryClass {
+    /// Signal at the period or half of it, and `likely_eclipsing_binary()`.
+    Recognised,
+    /// Signal at the period or half of it, not flagged.
+    MatchedNotFlagged,
+    /// Signal at another period, flagged.
+    OtherPeriodFlagged,
+    /// Signal at another period, not flagged.
+    OtherPeriodNotFlagged,
+    /// No periodic signal in the sector.
+    NoSignal,
+    /// The file could not be fetched or read.
+    Failed,
+}
+
+/// Which catalogue period a binary's signal matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinaryMatch {
+    Period,
+    Half,
+}
+
+/// Classifies the engine's periodic signal (if any) against a binary's
+/// catalogue period; also says whether the period or half of it matched.
+pub fn classify_binary(
+    period_days: f64,
+    signal: Option<&PeriodicSignal>,
+) -> (BinaryClass, Option<BinaryMatch>) {
+    let Some(s) = signal else {
+        return (BinaryClass::NoSignal, None);
+    };
+    let matched = if period_matches(s.period_days, period_days) {
+        Some(BinaryMatch::Period)
+    } else if period_matches(s.period_days, period_days / 2.0) {
+        Some(BinaryMatch::Half)
+    } else {
+        None
+    };
+    let flagged = s.likely_eclipsing_binary();
+    let class = match (matched.is_some(), flagged) {
+        (true, true) => BinaryClass::Recognised,
+        (true, false) => BinaryClass::MatchedNotFlagged,
+        (false, true) => BinaryClass::OtherPeriodFlagged,
+        (false, false) => BinaryClass::OtherPeriodNotFlagged,
+    };
+    (class, matched)
+}
+
+/// The engine's periodic signal with the verdict of its flags.
+#[derive(Debug, Clone, Serialize)]
+pub struct SignalOut {
+    #[serde(flatten)]
+    pub signal: PeriodicSignal,
+    pub likely_eclipsing_binary: bool,
+}
+
+/// Best box of the sector when it stayed below `periodic_snr_min`.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct WeakPeak {
+    pub period_days: f64,
+    pub duration_days: f64,
+    pub depth: f64,
+    pub snr: f64,
+}
+
+/// What the engine made of one star's listed sector.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Outcome {
+    /// Download or read failure; nothing else is set then.
+    pub error: Option<String>,
+    pub sector_status: Option<SectorStatus>,
+    pub n_points: Option<usize>,
+    pub baseline_days: Option<f64>,
+    pub signal: Option<SignalOut>,
+    /// Only when there is no periodic signal: the best box below threshold.
+    pub weak_peak: Option<WeakPeak>,
+    pub n_dips: usize,
+    /// Wall time of `analyze` for this star (one thread).
+    pub analysis_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanetEntry {
+    #[serde(flatten)]
+    pub target: PlanetTarget,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+    pub classification: PlanetClass,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BinaryEntry {
+    #[serde(flatten)]
+    pub target: BinaryTarget,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+    pub classification: BinaryClass,
+    pub matched: Option<BinaryMatch>,
+}
+
+/// A pass criterion with its measured value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Criterion {
+    pub name: String,
+    pub value: usize,
+    pub threshold: String,
+    pub pass: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlanetSummary {
+    pub stars: usize,
+    pub counts: BTreeMap<PlanetClass, usize>,
+    pub recovered_flagged_eclipsing_binary: usize,
+    /// How often each flag fired on recovered planets.
+    pub flags_on_recovered: BTreeMap<String, usize>,
+    pub criteria: Vec<Criterion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BinarySummary {
+    pub stars: usize,
+    pub counts: BTreeMap<BinaryClass, usize>,
+    pub recognised_at_period: usize,
+    pub recognised_at_half: usize,
+    pub criteria: Vec<Criterion>,
+}
+
+fn flag_name(f: Flag) -> String {
+    format!("{f:?}")
+}
+
+/// Counts and pass criteria of a planet run.
+pub fn summarize_planets(entries: &[PlanetEntry]) -> PlanetSummary {
+    let mut counts = BTreeMap::new();
+    let mut flags_on_recovered = BTreeMap::new();
+    let mut flagged = 0usize;
+    for e in entries {
+        *counts.entry(e.classification).or_insert(0) += 1;
+        if e.classification != PlanetClass::Recovered {
+            continue;
+        }
+        if let Some(s) = &e.outcome.signal {
+            if s.likely_eclipsing_binary {
+                flagged += 1;
+            }
+            for &f in &s.signal.flags {
+                *flags_on_recovered.entry(flag_name(f)).or_insert(0) += 1;
+            }
+        }
+    }
+    let recovered = counts.get(&PlanetClass::Recovered).copied().unwrap_or(0);
+    PlanetSummary {
+        stars: entries.len(),
+        counts,
+        recovered_flagged_eclipsing_binary: flagged,
+        flags_on_recovered,
+        criteria: vec![
+            Criterion {
+                name: "planets recovered at the catalogue period".into(),
+                value: recovered,
+                threshold: format!(">= {PLANETS_RECOVERED_MIN}"),
+                pass: recovered >= PLANETS_RECOVERED_MIN,
+            },
+            Criterion {
+                name: "recovered planets flagged as likely eclipsing binaries".into(),
+                value: flagged,
+                threshold: format!("<= {RECOVERED_FLAGGED_MAX}"),
+                pass: flagged <= RECOVERED_FLAGGED_MAX,
+            },
+        ],
+    }
+}
+
+/// Counts and pass criterion of a binary run.
+pub fn summarize_binaries(entries: &[BinaryEntry]) -> BinarySummary {
+    let mut counts = BTreeMap::new();
+    let (mut at_period, mut at_half) = (0usize, 0usize);
+    for e in entries {
+        *counts.entry(e.classification).or_insert(0) += 1;
+        if e.classification == BinaryClass::Recognised {
+            match e.matched {
+                Some(BinaryMatch::Period) => at_period += 1,
+                Some(BinaryMatch::Half) => at_half += 1,
+                None => {}
+            }
+        }
+    }
+    let recognised = counts.get(&BinaryClass::Recognised).copied().unwrap_or(0);
+    BinarySummary {
+        stars: entries.len(),
+        counts,
+        recognised_at_period: at_period,
+        recognised_at_half: at_half,
+        criteria: vec![Criterion {
+            name: "binaries recognised".into(),
+            value: recognised,
+            threshold: format!(">= {BINARIES_RECOGNISED_MIN}"),
+            pass: recognised >= BINARIES_RECOGNISED_MIN,
+        }],
+    }
+}
+
+/// Wall times of a run.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct Timing {
+    jobs: usize,
+    /// Fetching missing files, sequential.
+    download_wall_seconds: f64,
+    /// The parallel analysis phase (includes the weak-peak searches).
+    analysis_wall_seconds: f64,
+    /// Mean of the per-star `analysis_seconds` (one thread each).
+    mean_star_analysis_seconds: f64,
+}
+
+/// The whole result file.
+#[derive(Debug, Serialize)]
+struct RunOutput<S, E> {
+    algorithm: &'static str,
+    params: Params,
+    targets: String,
+    timing: Timing,
+    summary: S,
+    stars: Vec<E>,
+}
+
+/// Path of the listed sector's 2-minute file under `<dir>/<tic>/`, fetched
+/// from the bucket when missing.
+fn ensure_file(tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
+    let star_dir = dir.join(tic.to_string());
+    let tag = format!("-s{sector:04}-{tic:016}-");
+    if let Ok(entries) = std::fs::read_dir(&star_dir) {
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(&tag) && n.ends_with("-s_lc.fits"))
+            })
+            .collect();
+        found.sort();
+        if let Some(path) = found.into_iter().next() {
+            return Ok(path);
+        }
+    }
+    let key = crate::mast::find_light_curve(tic, sector)?
+        .ok_or_else(|| anyhow!("no 2-minute file for TIC {tic} in sector {sector}"))?;
+    crate::mast::download(&key, &star_dir)
+}
+
+/// Analyses one file and fills an [`Outcome`] for `sector`.
+fn analyse_one(path: &Path, sector: u16) -> Outcome {
+    let start = Instant::now();
+    let result = std::fs::read(path)
+        .with_context(|| format!("reading {}", path.display()))
+        .and_then(|bytes| {
+            let report = analyze(&[&bytes], &Params::default())
+                .map_err(|e| anyhow!("{}: {e}", path.display()))?;
+            Ok((bytes, report))
+        });
+    let analysis_seconds = start.elapsed().as_secs_f64();
+    let (bytes, report) = match result {
+        Ok(r) => r,
+        Err(e) => {
+            return Outcome {
+                error: Some(format!("{e:#}")),
+                analysis_seconds,
+                ..Outcome::default()
+            };
+        }
+    };
+    let summary = report.sectors.iter().find(|s| s.sector == sector);
+    let Some(summary) = summary else {
+        return Outcome {
+            error: Some(format!("file holds no sector {sector}")),
+            analysis_seconds,
+            ..Outcome::default()
+        };
+    };
+    let signal = report
+        .periodic
+        .iter()
+        .find(|s| s.sector == sector)
+        .map(|s| SignalOut {
+            likely_eclipsing_binary: s.likely_eclipsing_binary(),
+            signal: s.clone(),
+        });
+    let weak_peak = if signal.is_none() && summary.status == SectorStatus::Analysed {
+        weak_peak(&bytes)
+    } else {
+        None
+    };
+    Outcome {
+        error: None,
+        sector_status: Some(summary.status.clone()),
+        n_points: Some(summary.n_points),
+        baseline_days: Some(summary.baseline_days),
+        signal,
+        weak_peak,
+        n_dips: report.dips.iter().filter(|d| d.sector == sector).count(),
+        analysis_seconds,
+    }
+}
+
+/// The best box of a sector, for stars without a reported signal.
+fn weak_peak(bytes: &[u8]) -> Option<WeakPeak> {
+    let p = Params::default();
+    let raw = fits::read_sector(bytes).ok()?;
+    let lc = prepare::clean_sector(&raw, &p)?;
+    bls::search(&lc, &p).map(|peak| WeakPeak {
+        period_days: peak.period,
+        duration_days: peak.duration,
+        depth: peak.depth,
+        snr: peak.snr,
+    })
+}
+
+/// Fetches missing files (sequentially), then analyses the stars in
+/// parallel. The outcome of each star is in list order.
+fn run_stars(
+    stars: &[(u64, u16)],
+    dir: &Path,
+    jobs: Option<usize>,
+) -> Result<(Vec<Outcome>, Timing)> {
+    let download_start = Instant::now();
+    let files: Vec<Result<PathBuf, String>> = stars
+        .iter()
+        .map(|&(tic, sector)| {
+            let r = ensure_file(tic, sector, dir).map_err(|e| format!("{e:#}"));
+            if let Err(e) = &r {
+                eprintln!("TIC {tic} sector {sector}: {e}");
+            }
+            r
+        })
+        .collect();
+    let download_wall = download_start.elapsed().as_secs_f64();
+
+    let jobs = jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() / 2))
+        .max(1);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?;
+    let analysis_start = Instant::now();
+    let outcomes: Vec<Outcome> = pool.install(|| {
+        stars
+            .par_iter()
+            .zip(files.par_iter())
+            .map(|(&(_, sector), file)| match file {
+                Ok(path) => analyse_one(path, sector),
+                Err(e) => Outcome {
+                    error: Some(e.clone()),
+                    ..Outcome::default()
+                },
+            })
+            .collect()
+    });
+    let analysis_wall = analysis_start.elapsed().as_secs_f64();
+    let star_seconds: f64 = outcomes.iter().map(|o| o.analysis_seconds).sum();
+    let timing = Timing {
+        jobs,
+        download_wall_seconds: download_wall,
+        analysis_wall_seconds: analysis_wall,
+        mean_star_analysis_seconds: star_seconds / outcomes.len().max(1) as f64,
+    };
+    println!(
+        "downloads {download_wall:.1} s; analysis {analysis_wall:.1} s wall with {jobs} jobs, {:.2} s per star",
+        timing.mean_star_analysis_seconds
+    );
+    Ok((outcomes, timing))
+}
+
+fn write_output<S: Serialize, E: Serialize>(out: &Path, output: &RunOutput<S, E>) -> Result<()> {
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(output)?;
+    std::fs::write(out, json + "\n").with_context(|| format!("writing {}", out.display()))
+}
+
+fn print_criteria(criteria: &[Criterion]) {
+    for c in criteria {
+        let verdict = if c.pass { "PASS" } else { "MISSED" };
+        println!("{}: {} (need {}) {verdict}", c.name, c.value, c.threshold);
+    }
+}
+
+fn read_targets(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// `validate planets`.
+pub fn planets(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> Result<()> {
+    let list = parse_planets(&read_targets(targets)?)
+        .with_context(|| format!("parsing {}", targets.display()))?;
+    let stars: Vec<(u64, u16)> = list.iter().map(|t| (t.tic, t.sector)).collect();
+    let (outcomes, timing) = run_stars(&stars, dir, jobs)?;
+    let entries: Vec<PlanetEntry> = list
+        .iter()
+        .zip(outcomes)
+        .map(|(t, outcome)| {
+            let classification = if outcome.error.is_some() {
+                PlanetClass::Failed
+            } else {
+                classify_planet(t.period_days, outcome.signal.as_ref().map(|s| &s.signal))
+            };
+            PlanetEntry {
+                target: *t,
+                outcome,
+                classification,
+            }
+        })
+        .collect();
+    let summary = summarize_planets(&entries);
+    println!("{ALGORITHM}, default parameters, {} stars", summary.stars);
+    for (class, n) in &summary.counts {
+        println!("{class:?}: {n}");
+    }
+    println!(
+        "flags on recovered planets: {:?}",
+        summary.flags_on_recovered
+    );
+    print_criteria(&summary.criteria);
+    let output = RunOutput {
+        algorithm: ALGORITHM,
+        params: Params::default(),
+        targets: targets.display().to_string(),
+        timing,
+        summary,
+        stars: entries,
+    };
+    write_output(out, &output)
+}
+
+/// `validate binaries`.
+pub fn binaries(targets: &Path, dir: &Path, out: &Path, jobs: Option<usize>) -> Result<()> {
+    let list = parse_binaries(&read_targets(targets)?)
+        .with_context(|| format!("parsing {}", targets.display()))?;
+    let stars: Vec<(u64, u16)> = list.iter().map(|t| (t.tic, t.sector)).collect();
+    let (outcomes, timing) = run_stars(&stars, dir, jobs)?;
+    let entries: Vec<BinaryEntry> = list
+        .iter()
+        .zip(outcomes)
+        .map(|(t, outcome)| {
+            let (classification, matched) = if outcome.error.is_some() {
+                (BinaryClass::Failed, None)
+            } else {
+                classify_binary(t.period_days, outcome.signal.as_ref().map(|s| &s.signal))
+            };
+            BinaryEntry {
+                target: *t,
+                outcome,
+                classification,
+                matched,
+            }
+        })
+        .collect();
+    let summary = summarize_binaries(&entries);
+    println!("{ALGORITHM}, default parameters, {} stars", summary.stars);
+    for (class, n) in &summary.counts {
+        println!("{class:?}: {n}");
+    }
+    println!(
+        "recognised at the period: {}, at half the period: {}",
+        summary.recognised_at_period, summary.recognised_at_half
+    );
+    print_criteria(&summary.criteria);
+    let output = RunOutput {
+        algorithm: ALGORITHM,
+        params: Params::default(),
+        targets: targets.display().to_string(),
+        timing,
+        summary,
+        stars: entries,
+    };
+    write_output(out, &output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signal(period_days: f64, flags: Vec<Flag>) -> PeriodicSignal {
+        PeriodicSignal {
+            sector: 1,
+            period_days,
+            t0_btjd: 1330.0,
+            duration_days: 0.1,
+            depth: 0.01,
+            depth_err: 0.001,
+            snr: 20.0,
+            sde: 10.0,
+            n_transits: 5,
+            odd_depth: 0.01,
+            even_depth: 0.01,
+            odd_even_sigma: 0.5,
+            secondary_depth: 0.0,
+            secondary_snr: 0.0,
+            shape_ratio: 1.0,
+            gap_fraction: 0.1,
+            flags,
+        }
+    }
+
+    fn outcome(sig: Option<PeriodicSignal>) -> Outcome {
+        Outcome {
+            signal: sig.map(|s| SignalOut {
+                likely_eclipsing_binary: s.likely_eclipsing_binary(),
+                signal: s,
+            }),
+            ..Outcome::default()
+        }
+    }
+
+    #[test]
+    fn parses_planet_list_with_comments() {
+        let text = "# how the list was built\n# second line\n\
+                    tic,sector,period_days,depth_ppm,tmag\n\
+                    1003831,8,1.6511456,3205.5671437,10.6701\n\n\
+                    1129033, 4, 1.3600283, 19427.69, 9.62713\n";
+        let list = parse_planets(text).unwrap();
+        assert_eq!(
+            list,
+            vec![
+                PlanetTarget {
+                    tic: 1003831,
+                    sector: 8,
+                    period_days: 1.6511456,
+                    depth_ppm: 3205.5671437,
+                    tmag: 10.6701,
+                },
+                PlanetTarget {
+                    tic: 1129033,
+                    sector: 4,
+                    period_days: 1.3600283,
+                    depth_ppm: 19427.69,
+                    tmag: 9.62713,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_binary_list() {
+        let text = "tic,sector,period_days\n1234,12,2.5\n";
+        assert_eq!(
+            parse_binaries(text).unwrap(),
+            vec![BinaryTarget {
+                tic: 1234,
+                sector: 12,
+                period_days: 2.5,
+            }]
+        );
+    }
+
+    #[test]
+    fn bad_lists_are_errors() {
+        assert!(parse_binaries("").is_err());
+        assert!(parse_binaries("# only a comment\n").is_err());
+        assert!(parse_binaries("tic,sector\n1,2\n").is_err());
+        let err = parse_binaries("tic,sector,period_days\n1,2\n").unwrap_err();
+        assert!(format!("{err:#}").contains("line 2"), "{err:#}");
+        assert!(parse_binaries("tic,sector,period_days\n1,x,3\n").is_err());
+        assert!(parse_binaries("tic,sector,period_days\n1,2,0\n").is_err());
+        assert!(parse_binaries("tic,sector,period_days\n1,2,-1\n").is_err());
+        assert!(parse_planets("tic,sector,period_days,depth_ppm,tmag\n1,2,3,4\n").is_err());
+    }
+
+    #[test]
+    fn period_tolerance_is_one_percent_inclusive() {
+        assert!(period_matches(5.05, 5.0));
+        assert!(period_matches(4.95, 5.0));
+        assert!(!period_matches(5.06, 5.0));
+        assert!(!period_matches(4.94, 5.0));
+    }
+
+    #[test]
+    fn planet_classes() {
+        let c = |p: f64| classify_planet(4.0, Some(&signal(p, vec![])));
+        assert_eq!(c(4.03), PlanetClass::Recovered);
+        assert_eq!(c(2.01), PlanetClass::RecoveredHalf);
+        assert_eq!(c(7.95), PlanetClass::RecoveredDouble);
+        assert_eq!(c(4.1), PlanetClass::OtherPeriod);
+        assert_eq!(c(1.333), PlanetClass::OtherPeriod);
+        assert_eq!(classify_planet(4.0, None), PlanetClass::NoSignal);
+    }
+
+    #[test]
+    fn binary_classes() {
+        let flagged = vec![Flag::SecondaryEclipse];
+        let not_flagged = vec![Flag::FewTransits, Flag::NearGaps];
+        let c = |p: f64, f: &Vec<Flag>| classify_binary(3.0, Some(&signal(p, f.clone())));
+        assert_eq!(
+            c(3.01, &flagged),
+            (BinaryClass::Recognised, Some(BinaryMatch::Period))
+        );
+        assert_eq!(
+            c(1.5, &flagged),
+            (BinaryClass::Recognised, Some(BinaryMatch::Half))
+        );
+        assert_eq!(
+            c(1.5, &not_flagged),
+            (BinaryClass::MatchedNotFlagged, Some(BinaryMatch::Half))
+        );
+        assert_eq!(c(6.0, &flagged), (BinaryClass::OtherPeriodFlagged, None));
+        assert_eq!(
+            c(0.9, &not_flagged),
+            (BinaryClass::OtherPeriodNotFlagged, None)
+        );
+        assert_eq!(classify_binary(3.0, None), (BinaryClass::NoSignal, None));
+    }
+
+    fn planet(classification: PlanetClass, sig: Option<PeriodicSignal>) -> PlanetEntry {
+        PlanetEntry {
+            target: PlanetTarget {
+                tic: 1,
+                sector: 1,
+                period_days: 3.0,
+                depth_ppm: 2000.0,
+                tmag: 10.0,
+            },
+            outcome: outcome(sig),
+            classification,
+        }
+    }
+
+    #[test]
+    fn planet_summary_counts_flags_on_recovered_only() {
+        let entries = vec![
+            planet(
+                PlanetClass::Recovered,
+                Some(signal(3.0, vec![Flag::OddEvenMismatch, Flag::NearGaps])),
+            ),
+            planet(PlanetClass::Recovered, Some(signal(3.0, vec![]))),
+            planet(
+                PlanetClass::Recovered,
+                Some(signal(3.0, vec![Flag::FewTransits])),
+            ),
+            planet(
+                PlanetClass::OtherPeriod,
+                Some(signal(5.0, vec![Flag::VShaped])),
+            ),
+            planet(PlanetClass::NoSignal, None),
+            planet(PlanetClass::Failed, None),
+        ];
+        let s = summarize_planets(&entries);
+        assert_eq!(s.stars, 6);
+        assert_eq!(s.counts[&PlanetClass::Recovered], 3);
+        assert_eq!(s.counts[&PlanetClass::OtherPeriod], 1);
+        assert_eq!(s.counts[&PlanetClass::NoSignal], 1);
+        assert_eq!(s.counts[&PlanetClass::Failed], 1);
+        assert!(!s.counts.contains_key(&PlanetClass::RecoveredHalf));
+        assert_eq!(s.recovered_flagged_eclipsing_binary, 1);
+        let flags: Vec<(&str, usize)> = s
+            .flags_on_recovered
+            .iter()
+            .map(|(k, v)| (k.as_str(), *v))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![("FewTransits", 1), ("NearGaps", 1), ("OddEvenMismatch", 1)]
+        );
+        assert_eq!(s.criteria.len(), 2);
+        assert_eq!(s.criteria[0].value, 3);
+        assert!(!s.criteria[0].pass);
+        assert_eq!(s.criteria[1].value, 1);
+        assert!(s.criteria[1].pass);
+    }
+
+    #[test]
+    fn planet_criteria_thresholds() {
+        let recovered = |flags: Vec<Flag>| planet(PlanetClass::Recovered, Some(signal(3.0, flags)));
+        let mut entries: Vec<PlanetEntry> = (0..90).map(|_| recovered(vec![])).collect();
+        entries.extend((0..10).map(|_| planet(PlanetClass::NoSignal, None)));
+        let s = summarize_planets(&entries);
+        assert!(s.criteria[0].pass && s.criteria[1].pass);
+
+        entries[89] = planet(PlanetClass::NoSignal, None);
+        assert!(!summarize_planets(&entries).criteria[0].pass);
+
+        let mut entries: Vec<PlanetEntry> =
+            (0..11).map(|_| recovered(vec![Flag::TooDeep])).collect();
+        assert!(!summarize_planets(&entries).criteria[1].pass);
+        entries.pop();
+        assert!(summarize_planets(&entries).criteria[1].pass);
+    }
+
+    fn binary(classification: BinaryClass, matched: Option<BinaryMatch>) -> BinaryEntry {
+        BinaryEntry {
+            target: BinaryTarget {
+                tic: 1,
+                sector: 1,
+                period_days: 2.0,
+            },
+            outcome: Outcome::default(),
+            classification,
+            matched,
+        }
+    }
+
+    #[test]
+    fn binary_summary() {
+        let mut entries: Vec<BinaryEntry> = (0..39)
+            .map(|_| binary(BinaryClass::Recognised, Some(BinaryMatch::Period)))
+            .collect();
+        entries.push(binary(BinaryClass::Recognised, Some(BinaryMatch::Half)));
+        entries.push(binary(
+            BinaryClass::MatchedNotFlagged,
+            Some(BinaryMatch::Period),
+        ));
+        entries.push(binary(BinaryClass::NoSignal, None));
+        let s = summarize_binaries(&entries);
+        assert_eq!(s.stars, 42);
+        assert_eq!(s.counts[&BinaryClass::Recognised], 40);
+        assert_eq!(s.counts[&BinaryClass::MatchedNotFlagged], 1);
+        assert_eq!(s.recognised_at_period, 39);
+        assert_eq!(s.recognised_at_half, 1);
+        assert!(s.criteria[0].pass);
+        entries.truncate(39);
+        assert!(!summarize_binaries(&entries).criteria[0].pass);
+    }
+
+    #[test]
+    fn summary_serialises_class_names() {
+        let s = summarize_planets(&[planet(PlanetClass::RecoveredHalf, None)]);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"recovered_half\":1"), "{json}");
+    }
+}
