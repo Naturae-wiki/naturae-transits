@@ -1,0 +1,12 @@
+# Reference stars C for the astropy agreement test: the first 5 by TIC of planets-c.csv and the first 5 by TIC of field-s27.csv among the stars whose sector noise_factor (engine 0.3.0) is <= 2 (2026-12-09).
+tic,sector
+183985250,2
+184240683,2
+186812530,7
+188570092,42
+188589164,24
+1637295,27
+1640268,27
+2375889,27
+8196324,27
+8196926,27

@@ -1,0 +1,36 @@
+# Quiet stars for the injection test, sector 27. Built by `naturae-transits validate field` on 2026-12-09 (UTC), transit-core 0.3.0.
+# Candidates: TIC ids with a 2-minute light curve (*-s_lc.fits, no fast-lc) in sector 27, in key (= TIC)
+#   order of the paginated bucket listing https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0027/;
+# Rejected, in this order, when:
+#   the tid is in the NASA Exoplanet Archive `toi` table (select tid from toi: 8175 rows, 7835 distinct tid);
+#   TESSMAG (primary header keyword of the file) is missing or > 10.
+# No filter on the engine's result: every other candidate is analysed (`analyze`, parameters of the JSON record).
+#   Too few points, or a file that fails to download or read: recorded, not counted.
+# The run stops once 100 stars are analysed.
+# Examined: 308. Rejected: in TOI table 6, TESSMAG > 10 202, no TESSMAG 0. Not counted: insufficient data 0, failed 0.
+# Analysed: 100 stars, 9 with a periodic signal (6 without a binary flag), 11 dips (7 not matching a periodic signal) on 5 stars, 88 with neither a signal nor a dip (42 of them with sector noise_factor > 2.0, not quiet).
+# Rows: the first 20 analysed stars, in listing order, on which the engine reports no periodic
+#   signal and no dip and whose sector noise_factor (F of a 2-hour box) is <= 2.0 (20 found). Per-candidate records: validation/results/field-s27.json. The list is fixed once built.
+# Excluded for noise_factor > 2.0 although nothing was reported: 42 of the analysed stars.
+# noise_factor of the rows: 1637295=1.305 1640268=1.517 2375889=1.095 8196324=1.314 8196926=1.208 24693092=1.017 24694003=1.489 24696180=1.254 24750548=1.277 25080787=1.000 25080867=1.060 25081091=1.005 25081575=1.122 25116119=1.157 25117756=1.354 25118098=1.176 25132222=1.121 25133052=1.184 25153041=1.024 25153109=1.150
+tic,sector,tmag
+1637295,27,8.90643024
+1640268,27,7.47170019
+2375889,27,9.50848007
+8196324,27,9.44190025
+8196926,27,8.37769985
+24693092,27,9.40919971
+24694003,27,9.38539982
+24696180,27,7.9545002
+24750548,27,8.60960007
+25080787,27,9.84689999
+25080867,27,9.77490044
+25081091,27,9.90849972
+25081575,27,9.96030045
+25116119,27,9.71310043
+25117756,27,9.88370037
+25118098,27,9.64229965
+25132222,27,9.30179977
+25133052,27,8.14840031
+25153041,27,9.36100006
+25153109,27,8.9211998

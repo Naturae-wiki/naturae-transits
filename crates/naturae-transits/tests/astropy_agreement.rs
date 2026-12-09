@@ -63,6 +63,12 @@ const REFERENCE_B: Set = Set {
     stars: 10,
 };
 
+const REFERENCE_C: Set = Set {
+    list: "validation/targets/reference-c.csv",
+    golden_dir: "crates/transit-core/tests/golden/reference-c",
+    stars: 10,
+};
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -335,4 +341,10 @@ fn no_detection_on_either_side_agrees() {
     // The engine detects, astropy does not: the tie rule does not apply.
     let (why, tie) = compare(&weak, &engine(4.4, 11.0, 11.0));
     assert!(!tie && why.len() == 1, "{why:?}");
+}
+
+#[test]
+#[ignore = "needs validation/targets/reference-c.csv, its goldens and validation/data"]
+fn reference_c_set() {
+    run_set(&REFERENCE_C);
 }
