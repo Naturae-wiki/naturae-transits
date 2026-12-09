@@ -160,9 +160,9 @@ mod tests {
     // A change to either digest below means the engine's output changed,
     // which requires bumping `ALGORITHM` in `lib.rs`. These values must be
     // identical on Linux, macOS and Windows.
-    const FIXTURE_DIGEST: &str = "584c7b7a6628f8e34c2fa5e580f8987548b1b0b5d3f518a2452195b7f8c6ff39";
+    const FIXTURE_DIGEST: &str = "0c1569b9fceeb81ad0cc0cbb7b2776b23743681326bf8bb7a92815dcf5a43222";
     const SYNTHETIC_DIGEST: &str =
-        "5dbf3d9c92a3f0a4faf5b3f9e4a960d52480c7256f35b505ac8a9635b107add8";
+        "69ef8dee06a15321ecba44da1860fd2c7935669f6b9ccc6f4142dc60796f4d69";
 
     fn sector_file(tic: u64, sector: u16, start: f64, seed: u64, inject: bool) -> Vec<u8> {
         let mut lc: LightCurve = flat_curve(start, 27.0, 2.0, 5e-4, seed);

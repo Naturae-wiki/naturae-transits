@@ -42,6 +42,17 @@ pub struct Params {
     pub depth_max: f64,
     pub gap_fraction_max: f64,
     pub min_transits: u32,
+    /// Two-event rule: an event counts when it holds at least this share of
+    /// the cadences its box would hold without gaps.
+    pub event_cover_min: f64,
+    /// Two-event rule: the second strongest event must be at least this
+    /// share of the depth of the strongest.
+    pub event_depth_ratio_min: f64,
+    /// Nominal cadence, for the expected point count of an event.
+    pub cadence_minutes: f64,
+    /// Fewest points a box centred on a point must hold to enter the
+    /// single-box statistic (noise factor and dip search).
+    pub noise_min_points: usize,
 }
 
 impl Default for Params {
@@ -65,6 +76,10 @@ impl Default for Params {
             depth_max: 0.05,
             gap_fraction_max: 0.5,
             min_transits: 2,
+            event_cover_min: 0.5,
+            event_depth_ratio_min: 0.5,
+            cadence_minutes: 2.0,
+            noise_min_points: 5,
         }
     }
 }
@@ -198,6 +213,10 @@ mod tests {
         assert_eq!(p.depth_max, 0.05);
         assert_eq!(p.gap_fraction_max, 0.5);
         assert_eq!(p.min_transits, 2);
+        assert_eq!(p.event_cover_min, 0.5);
+        assert_eq!(p.event_depth_ratio_min, 0.5);
+        assert_eq!(p.cadence_minutes, 2.0);
+        assert_eq!(p.noise_min_points, 5);
     }
 
     #[test]

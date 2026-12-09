@@ -1,12 +1,10 @@
 //! Single-dip search.
 
 use crate::bls::{box_fit, weighted};
+use crate::noise::{Prefix, box_series};
 use crate::types::SingleDip;
 use crate::vet::has_gap_near;
 use crate::{LightCurve, Params, PeriodicSignal};
-
-/// Fewest points a dip window must hold.
-const MIN_POINTS: usize = 5;
 
 /// A window that passed the signal-to-noise cut.
 struct Candidate {
@@ -38,59 +36,22 @@ pub fn search(
     let Some(d) = weighted(lc) else {
         return Vec::new();
     };
-    let n = d.time.len();
-
-    // Prefix sums in index order; a window is a difference of two entries.
-    let mut pw = Vec::with_capacity(n + 1);
-    let mut ph = Vec::with_capacity(n + 1);
-    let (mut sw, mut sh) = (0.0, 0.0);
-    pw.push(sw);
-    ph.push(sh);
-    for (&w, &wy) in d.w.iter().zip(&d.wy) {
-        sw += w;
-        sh += wy;
-        pw.push(sw);
-        ph.push(sh);
-    }
+    let prefix = Prefix::new(&d);
 
     let mut found: Vec<Candidate> = Vec::new();
     for &hours in &p.single_durations_hours {
         let duration = hours / 24.0;
-        if !(duration.is_finite() && duration > 0.0) {
-            continue;
-        }
-        let half = duration / 2.0;
-        let (mut lo, mut hi) = (0usize, 0usize);
-        for (i, &t) in d.time.iter().enumerate() {
-            while d.time.get(lo).is_some_and(|&u| u - t < -half) {
-                lo += 1;
-            }
-            if hi < lo {
-                hi = lo;
-            }
-            while d.time.get(hi).is_some_and(|&u| u - t <= half) {
-                hi += 1;
-            }
-            if hi < lo || hi - lo < MIN_POINTS {
-                continue;
-            }
-            let (Some(w_in), Some(h_in)) = (diff(&pw, lo, hi), diff(&ph, lo, hi)) else {
-                continue;
-            };
-            let Some((depth, depth_err)) = box_fit(w_in, h_in) else {
-                continue;
-            };
-            let snr = depth / depth_err;
-            if snr.is_finite() && snr >= p.single_snr_min {
+        for b in box_series(&d, &prefix, duration, p.noise_min_points) {
+            if b.snr.is_finite() && b.snr >= p.single_snr_min {
                 found.push(Candidate {
-                    snr,
-                    t0: t,
+                    snr: b.snr,
+                    t0: b.t0,
                     duration,
-                    depth,
-                    depth_err,
-                    centre: i,
-                    lo,
-                    hi,
+                    depth: b.depth,
+                    depth_err: b.depth_err,
+                    centre: b.centre,
+                    lo: b.lo,
+                    hi: b.hi,
                 });
             }
         }
@@ -133,11 +94,6 @@ pub fn search(
             matches_periodic: periodic.is_some_and(|s| matches(s, c.t0)),
         })
         .collect()
-}
-
-/// `prefix[hi] - prefix[lo]`, `None` if an index is out of range.
-fn diff(prefix: &[f64], lo: usize, hi: usize) -> Option<f64> {
-    Some(prefix.get(hi)? - prefix.get(lo)?)
 }
 
 /// Depth of the central half of the window over the depth of the whole
