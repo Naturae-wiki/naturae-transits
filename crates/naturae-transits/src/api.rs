@@ -451,9 +451,14 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
             anyhow::anyhow!("Volunteer computing is not open to this account yet (closed test)")
         }
         (403, _) => anyhow::anyhow!("This computer is not allowed to do that"),
-        (404, ErrorCode::Unknown) => {
-            anyhow::anyhow!("Volunteer computing is not switched on at this server")
-        }
+        // An unknown path and "assignment not found" both answer 404 with
+        // `{"error":"not_found"}`, and a switched-off site may answer with
+        // nothing: the body cannot tell them apart. The commands that know
+        // which one they asked for (the work loop) handle 404 themselves.
+        (404, _) => anyhow::anyhow!(
+            "The server does not know what was asked: volunteer computing may be switched \
+             off there, or the name is wrong"
+        ),
         (409, ErrorCode::EngineMismatch) => {
             let engines: Vec<String> = body.engines.iter().map(|e| plain(e)).collect();
             anyhow::Error::new(UpdateRequired(format!(
@@ -756,6 +761,13 @@ mod tests {
             text.contains("transit-core 9.9.9") && !text.contains('\u{1b}'),
             "{text}"
         );
+        // The real site answers an unknown path with the same body as an
+        // unknown assignment; both must read as "not switched on or not
+        // there", never as a bare "not found" error dump.
+        for body in [r#"{"error":"not_found"}"#, r#"{"error":"something_else"}"#] {
+            let text = user_error(http(404, body)).to_string();
+            assert!(text.contains("switched off"), "{text}");
+        }
         let e = user_error(http(401, r#"{"error":"invalid_token"}"#));
         assert!(e.to_string().contains("naturae-transits link"));
         assert!(e.downcast_ref::<UpdateRequired>().is_none());

@@ -11,6 +11,7 @@ mod mast;
 mod run;
 mod token;
 mod validate;
+mod work;
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,10 @@ struct Cli {
     #[cfg(feature = "e2e")]
     #[arg(long, global = true, hide = true)]
     server: Option<String>,
+    /// The bucket (or `NATURAE_BUCKET`), for the end-to-end harness only: `http://127.0.0.1:<port>/`.
+    #[cfg(feature = "e2e")]
+    #[arg(long, global = true, hide = true)]
+    bucket: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -47,6 +52,8 @@ enum Command {
     Unlink(ConnectionArgs),
     /// Show this computer and what it has sent.
     Status(ConnectionArgs),
+    /// Take stars from naturae.wiki, search them and send the reports back.
+    Work(WorkArgs),
     /// Print the engine's period grid for a baseline, one period per line.
     Grid(GridArgs),
     /// Measure the engine: known planets, binaries, unfiltered stars, injections.
@@ -63,6 +70,27 @@ struct ConnectionArgs {
     /// OS keychain, for computers that have none.
     #[arg(long)]
     token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct WorkArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// Stars searched at the same time: at most half the cores.
+    #[arg(long, default_value_t = 1)]
+    jobs: usize,
+    /// Cap the download rate, in megabits per second.
+    #[arg(long)]
+    max_mbps: Option<f64>,
+    /// Stop after the first result is sent.
+    #[arg(long)]
+    once: bool,
+    /// Stop after this many results are sent.
+    #[arg(long)]
+    max_tasks: Option<u64>,
+    /// Keep the work in progress in this folder instead of the program's data folder.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -344,6 +372,61 @@ fn server_url(cli: &Cli) -> String {
     api::COORDINATOR.to_string()
 }
 
+/// Where light curves come from: the public TESS bucket, or the loopback
+/// test bucket when built for the end-to-end harness.
+fn bucket(cli: &Cli) -> fetch::Bucket {
+    #[cfg(feature = "e2e")]
+    if let Some(base) = cli
+        .bucket
+        .clone()
+        .or_else(|| std::env::var("NATURAE_BUCKET").ok())
+    {
+        return fetch::Bucket::local(&base);
+    }
+    let _ = cli;
+    fetch::Bucket::public()
+}
+
+/// `work`: the loop, with Ctrl-C and the volunteer's limits.
+fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
+    let mut limits = fetch::Limits::default();
+    if let Some(mbps) = a.max_mbps {
+        limits.max_mbps = Some(mbps);
+    }
+    let settings = work::Settings {
+        jobs: a.jobs,
+        limits,
+        once: a.once,
+        max_tasks: a.max_tasks,
+        state_dir: match &a.state_dir {
+            Some(dir) => dir.clone(),
+            None => work::default_state_dir(a.connection.verifier)?,
+        },
+    };
+    // Refuse a bad setting before anything is asked of the site or the keychain.
+    settings.check()?;
+    let store = token_store(&a.connection);
+    let api = coordinator(cli, &a.connection, &*store, Needs::Token)?;
+    let stop = work::interrupt_flag();
+    let sleeper = |d| work::sleep_unless(d, stop);
+    let summary = work::run(&api, &bucket(cli), &settings, stop, &sleeper)?;
+    let out = &mut std::io::stderr();
+    use std::io::Write as _;
+    writeln!(
+        out,
+        "{}: {} sent, {} given back, {} dropped",
+        match summary.stopped {
+            work::Stopped::Limit => "done",
+            work::Stopped::Interrupted => "stopped",
+            work::Stopped::ComputeOff => "stopped (computing is off)",
+        },
+        summary.sent,
+        summary.released,
+        summary.dropped
+    )?;
+    Ok(())
+}
+
 /// Whether a command needs this computer's token.
 #[derive(Clone, Copy, PartialEq)]
 enum Needs {
@@ -461,10 +544,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             return link::status(&api, &mut std::io::stdout());
         }
         Command::Campaign(c) => return run_campaign(&cli, c),
+        Command::Work(a) => return run_work(&cli, a),
         _ => {}
     }
     match cli.command {
-        Command::Link(_) | Command::Unlink(_) | Command::Status(_) | Command::Campaign(_) => {
+        Command::Link(_)
+        | Command::Unlink(_)
+        | Command::Status(_)
+        | Command::Campaign(_)
+        | Command::Work(_) => {
             unreachable!()
         }
         Command::Analyze(a) => {

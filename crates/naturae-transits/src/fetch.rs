@@ -274,7 +274,7 @@ fn refuse_symlink(path: &Path) -> Result<()> {
 /// race-free version (opening the directory once and working relative to
 /// its handle, `openat`-style) is deferred; volunteers' data directories
 /// are their own.
-fn real_dir(dir: &Path) -> Result<()> {
+pub(crate) fn real_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let meta =
         std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
