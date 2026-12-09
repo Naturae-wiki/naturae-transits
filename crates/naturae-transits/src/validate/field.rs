@@ -17,8 +17,10 @@
 //! analysed stars; dips not matching a periodic signal per 100 analysed
 //! star-sectors); the list of the analysed stars; and the quiet list for
 //! `validate inject`: the first [`QUIET_OUT_STARS`] analysed stars, in order,
-//! with neither a periodic signal nor a dip and a sector noise factor of at
-//! most [`QUIET_NOISE_FACTOR_MAX`].
+//! with no periodic signal, no dip, no periodic-variable label and a sector
+//! noise factor of at most [`QUIET_NOISE_FACTOR_MAX`] (engine 0.4 note). The
+//! variable labels are counted as information; they are not periodic
+//! transit signals and do not enter the criteria.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -152,10 +154,13 @@ impl FieldStar {
         }
     }
 
-    /// Analysed, without a periodic signal and without dips (whatever the
-    /// noise factor).
+    /// Analysed, without a periodic signal, without dips and without a
+    /// periodic-variable label (whatever the noise factor).
     pub fn nothing_reported(&self) -> bool {
-        self.status == FieldStatus::Analysed && self.periodic.is_none() && self.dips.is_empty()
+        self.status == FieldStatus::Analysed
+            && self.periodic.is_none()
+            && self.dips.is_empty()
+            && self.variable.is_none()
     }
 
     /// Nothing reported, and a sector noise factor of at most
@@ -236,8 +241,11 @@ pub struct FieldSummary {
     /// Dips that do not fall in a transit of their sector's periodic signal.
     pub dips_not_matching_periodic: usize,
     pub stars_with_dips: usize,
-    /// Analysed stars with neither a periodic signal nor a dip, whatever the
-    /// noise factor.
+    /// Analysed stars with a periodic-variable label (information, not a
+    /// criterion).
+    pub stars_with_variable_label: usize,
+    /// Analysed stars with no periodic signal, no dip and no variable label,
+    /// whatever the noise factor.
     pub stars_nothing_reported: usize,
     /// Of those, the ones excluded from the quiet list for a sector noise
     /// factor above [`QUIET_NOISE_FACTOR_MAX`].
@@ -315,6 +323,7 @@ pub fn summarize_field(stars: &[FieldStar], requested: usize) -> FieldSummary {
         dips,
         dips_not_matching_periodic: unmatched,
         stars_with_dips: analysed.iter().filter(|s| !s.dips.is_empty()).count(),
+        stars_with_variable_label: analysed.iter().filter(|s| s.variable.is_some()).count(),
         stars_nothing_reported: analysed.iter().filter(|s| s.nothing_reported()).count(),
         nothing_reported_noisy: analysed
             .iter()
@@ -358,11 +367,12 @@ pub fn field_rule(sector: u16, n: usize) -> String {
          sector has too few points, or whose file fails to download or read, is recorded and \
          does not count. The run stops once {n} stars are analysed. Quiet list: the first \
          {QUIET_OUT_STARS} analysed stars, in this order, with no periodic signal, no dip, \
-         and a sector noise_factor (F of a 2-hour box, recorded per star) of at most \
+         no variable label (periodic-variable label of the sector) and a sector noise_factor (F of a 2-hour box, recorded per star) of at most \
          {QUIET_NOISE_FACTOR_MAX:.1}. Criteria: stars with a periodic signal <= \
          {PERIODIC_MAX_PER_100} per 100 analysed; periodic signals without a likely-binary flag \
          <= {UNFLAGGED_PERIODIC_MAX_PER_100} per 100 analysed stars; dips not matching a \
-         periodic signal <= {UNMATCHED_DIPS_MAX_PER_100} per 100 analysed star-sectors.",
+         periodic signal <= {UNMATCHED_DIPS_MAX_PER_100} per 100 analysed star-sectors. \
+         Periodic-variable labels are counted as information and are not periodic signals.",
         sector_listing_url(sector)
     )
 }
@@ -411,13 +421,14 @@ fn csv_rule_lines(s: &mut String, sector: u16, n: usize, toi: (usize, usize), su
     );
     let _ = writeln!(
         s,
-        "# Analysed: {} stars, {} with a periodic signal ({} without a binary flag), {} dips ({} not matching a periodic signal) on {} stars, {} with neither a signal nor a dip ({} of them with sector noise_factor > {QUIET_NOISE_FACTOR_MAX:.1}, not quiet).",
+        "# Analysed: {} stars, {} with a periodic signal ({} without a binary flag), {} dips ({} not matching a periodic signal) on {} stars, {} with a periodic-variable label, {} with no signal, no dip and no label ({} of them with sector noise_factor > {QUIET_NOISE_FACTOR_MAX:.1}, not quiet).",
         sum.stars_analysed,
         sum.stars_with_periodic,
         sum.stars_with_periodic_unflagged,
         sum.dips,
         sum.dips_not_matching_periodic,
         sum.stars_with_dips,
+        sum.stars_with_variable_label,
         sum.stars_nothing_reported,
         sum.nothing_reported_noisy
     );
@@ -485,7 +496,7 @@ pub fn quiet_csv(h: &CsvHeader, sum: &FieldSummary, stars: &[FieldStar]) -> Stri
     );
     let _ = writeln!(
         s,
-        "#   signal and no dip and whose sector noise_factor (F of a 2-hour box) is <= {QUIET_NOISE_FACTOR_MAX:.1} ({} found). Per-candidate records: {}. The list is fixed once built.",
+        "#   signal, no dip and no variable label and whose sector noise_factor (F of a 2-hour box) is <= {QUIET_NOISE_FACTOR_MAX:.1} ({} found). Per-candidate records: {}. The list is fixed once built.",
         quiet.len(),
         h.record
     );
@@ -669,13 +680,14 @@ pub fn field(
         summary.candidates_examined, summary.stars_analysed, summary.rejected, summary.not_counted
     );
     println!(
-        "periodic signals {} ({} likely binaries, {} without a flag); dips {} on {} stars ({} not matching a periodic signal); nothing reported {} ({} excluded for noise factor > {QUIET_NOISE_FACTOR_MAX:.1}); quiet {}",
+        "periodic signals {} ({} likely binaries, {} without a flag); dips {} on {} stars ({} not matching a periodic signal); variable labels {} (information); nothing reported {} ({} excluded for noise factor > {QUIET_NOISE_FACTOR_MAX:.1}); quiet {}",
         summary.stars_with_periodic,
         summary.stars_with_periodic_likely_binary,
         summary.stars_with_periodic_unflagged,
         summary.dips,
         summary.stars_with_dips,
         summary.dips_not_matching_periodic,
+        summary.stars_with_variable_label,
         summary.stars_nothing_reported,
         summary.nothing_reported_noisy,
         summary.quiet_stars
@@ -961,6 +973,61 @@ mod tests {
         assert_eq!(sum.stars_nothing_reported, 5);
         assert_eq!(sum.nothing_reported_noisy, 2);
         assert_eq!(sum.quiet_stars, 3);
+    }
+
+    fn labelled(tic: u64, noise_factor: f64) -> FieldStar {
+        let mut s = analysed_nf(tic, false, &[], noise_factor);
+        s.variable = Some(PeriodicVariable {
+            sector: 14,
+            period_days: 0.8,
+            snr_white: 300.0,
+            amplitude: 0.004,
+            n_events: 25,
+        });
+        s
+    }
+
+    /// Engine 0.4 note: a quiet star has no signal, no dip, no variable
+    /// label, and sector noise factor <= 2.
+    #[test]
+    fn a_variable_label_is_not_quiet() {
+        let v = labelled(1, 1.0);
+        assert!(!v.nothing_reported());
+        assert!(!v.is_quiet());
+        let stars = vec![
+            analysed_nf(10, false, &[], 1.1),
+            labelled(11, 1.2),
+            analysed_nf(12, false, &[], 1.3),
+            labelled(13, 3.0),
+        ];
+        let q: Vec<u64> = quiet_stars(&stars, 20).iter().map(|x| x.tic).collect();
+        assert_eq!(q, vec![10, 12]);
+        let sum = summarize_field(&stars, 4);
+        assert_eq!(sum.stars_nothing_reported, 2);
+        assert_eq!(sum.nothing_reported_noisy, 0);
+        assert_eq!(sum.quiet_stars, 2);
+        assert_eq!(sum.stars_with_variable_label, 2);
+        let csv = quiet_csv(&header(), &sum, &stars);
+        let rows = parse_quiet(&csv).unwrap();
+        assert_eq!(rows.iter().map(|r| r.tic).collect::<Vec<_>>(), vec![10, 12]);
+        assert!(csv.contains("no variable label"), "{csv}");
+        assert!(field_rule(14, 100).contains("no variable label"));
+    }
+
+    /// The labels are information: they are not periodic transit signals,
+    /// so they do not enter the three criteria.
+    #[test]
+    fn variable_labels_are_counted_but_not_as_periodic_signals() {
+        let mut stars = boundary_run();
+        // Stars 80..100 have nothing; label five of them.
+        for (i, st) in stars.iter_mut().enumerate().take(85).skip(80) {
+            *st = labelled(i as u64, 1.0);
+        }
+        let s = summarize_field(&stars, 100);
+        assert_eq!(s.stars_with_variable_label, 5);
+        assert_eq!(s.stars_with_periodic, 15);
+        assert!(s.criteria.iter().all(|c| c.pass), "{:?}", s.criteria);
+        assert_eq!(s.criteria.len(), 3);
     }
 
     #[test]
