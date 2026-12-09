@@ -1,5 +1,7 @@
 //! Minimal FITS binary-table reader.
 
+use std::collections::BTreeMap;
+
 use crate::types::SectorData;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -12,33 +14,47 @@ pub enum FitsError {
     MissingKey(&'static str),
     #[error("missing column {0}")]
     MissingColumn(&'static str),
+    /// The format as found in the file, reduced to printable ASCII (see
+    /// [`printable`]) so it can be shown on a terminal.
     #[error("unsupported column format {0}")]
     UnsupportedColumn(String),
+    #[error("a header has more than {0} cards")]
+    HeaderTooLarge(usize),
+    #[error("header value {0} is out of range")]
+    OutOfRange(&'static str),
 }
 
 const BLOCK: usize = 2880;
 const CARD: usize = 80;
 
-/// Parsed header: the cards and the offset of the first byte after it.
+/// Most cards (END excluded) accepted in one header. SPOC light-curve
+/// headers hold a few hundred cards per HDU; 10,000 cards is 278 blocks
+/// (800 KB) of header, far above any real file, and bounds the work a
+/// hostile file can ask for.
+const MAX_HEADER_CARDS: usize = 10_000;
+
+/// Most axes (NAXIS) and table fields (TFIELDS): the limits of the FITS
+/// standard, whose indexed keywords have at most three digits.
+const MAX_NAXIS: usize = 999;
+const MAX_TFIELDS: usize = 999;
+
+/// Most characters of file text shown in an error.
+const MAX_SHOWN: usize = 40;
+
+/// Parsed header: the value field of each keyword (its first card with a
+/// `= ` value indicator, as a linear scan would find it) and the offset of
+/// the first byte after the header.
 struct Header<'a> {
-    cards: Vec<&'a [u8]>,
+    values: BTreeMap<&'a [u8], &'a [u8]>,
     end: usize,
 }
 
 impl Header<'_> {
     /// Raw value field of a keyword card, comment removed, trimmed.
     fn raw(&self, key: &str) -> Option<String> {
-        for card in &self.cards {
-            if card.get(..8).map(trim_ascii) != Some(key.as_bytes()) {
-                continue;
-            }
-            if card.get(8..10) != Some(b"= ") {
-                continue;
-            }
-            let field = card.get(10..)?;
-            return Some(parse_value(field));
-        }
-        None
+        self.values
+            .get(key.as_bytes())
+            .map(|field| parse_value(field))
     }
 
     fn int(&self, key: &'static str) -> Result<i64, FitsError> {
@@ -53,8 +69,24 @@ impl Header<'_> {
     }
 }
 
-fn trim_ascii(b: &[u8]) -> &[u8] {
-    b.trim_ascii()
+/// File text made safe to show: printable ASCII only (anything else becomes
+/// `?`), at most [`MAX_SHOWN`] characters, then `...` if cut.
+fn printable(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .take(MAX_SHOWN)
+        .map(|c| {
+            if c == ' ' || c.is_ascii_graphic() {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    if s.chars().nth(MAX_SHOWN).is_some() {
+        out.push_str("...");
+    }
+    out
 }
 
 /// Extracts a value from a card field: unquotes strings, drops comments.
@@ -80,8 +112,10 @@ fn parse_value(field: &[u8]) -> String {
 }
 
 /// Reads the header starting at `start`, which must be block aligned.
+/// Refuses headers of more than [`MAX_HEADER_CARDS`] cards.
 fn read_header(bytes: &[u8], start: usize) -> Result<Header<'_>, FitsError> {
-    let mut cards = Vec::new();
+    let mut values = BTreeMap::new();
+    let mut n_cards = 0usize;
     let mut pos = start;
     loop {
         let block_end = pos.checked_add(BLOCK).ok_or(FitsError::Truncated)?;
@@ -89,11 +123,19 @@ fn read_header(bytes: &[u8], start: usize) -> Result<Header<'_>, FitsError> {
         for card in block.as_chunks::<CARD>().0 {
             if card.starts_with(b"END     ") {
                 return Ok(Header {
-                    cards,
+                    values,
                     end: block_end,
                 });
             }
-            cards.push(card.as_slice());
+            if n_cards == MAX_HEADER_CARDS {
+                return Err(FitsError::HeaderTooLarge(MAX_HEADER_CARDS));
+            }
+            n_cards += 1;
+            if let Some((key, rest)) = card.split_first_chunk::<8>()
+                && let Some(field) = rest.strip_prefix(b"= ")
+            {
+                values.entry(key.trim_ascii()).or_insert(field);
+            }
         }
         pos = block_end;
     }
@@ -108,6 +150,9 @@ fn padded(len: usize) -> Result<usize, FitsError> {
 /// Size in bytes of the data unit that follows a header (without padding).
 fn data_len(h: &Header) -> Result<usize, FitsError> {
     let naxis = h.size("NAXIS")?;
+    if naxis > MAX_NAXIS {
+        return Err(FitsError::OutOfRange("NAXIS"));
+    }
     let mut cells: usize = if naxis == 0 { 0 } else { 1 };
     for n in 1..=naxis {
         let dim = h
@@ -150,7 +195,7 @@ struct Column {
 
 /// Width in bytes of a binary-table format such as `1D` or `20A`.
 fn form_width(form: &str) -> Result<usize, FitsError> {
-    let unsupported = || FitsError::UnsupportedColumn(form.to_string());
+    let unsupported = || FitsError::UnsupportedColumn(printable(form));
     let digits = form.bytes().take_while(u8::is_ascii_digit).count();
     let repeat: usize = if digits == 0 {
         1
@@ -181,7 +226,7 @@ fn find_column<'a>(
         .find(|(n, _)| n == name)
         .ok_or(FitsError::MissingColumn(name))?;
     if col.form != form && col.form != format!("1{form}") {
-        return Err(FitsError::UnsupportedColumn(col.form.clone()));
+        return Err(FitsError::UnsupportedColumn(printable(&col.form)));
     }
     Ok(col)
 }
@@ -212,14 +257,24 @@ pub fn read_sector(bytes: &[u8]) -> Result<SectorData, FitsError> {
         return Err(FitsError::NotFits);
     }
     let row_bytes = ext.size("NAXIS1")?;
+    // Zero-width rows would let any NAXIS2 fit in no bytes (and make
+    // chunks_exact panic).
+    if row_bytes == 0 {
+        return Err(FitsError::NotFits);
+    }
     let n_rows = ext.size("NAXIS2")?;
     let n_fields = ext.size("TFIELDS")?;
+    if n_fields > MAX_TFIELDS {
+        return Err(FitsError::OutOfRange("TFIELDS"));
+    }
     let table_len = row_bytes.checked_mul(n_rows).ok_or(FitsError::NotFits)?;
     let data_end = ext
         .end
         .checked_add(padded(data_len(&ext)?)?)
         .ok_or(FitsError::Truncated)?;
     let data = bytes.get(ext.end..data_end).ok_or(FitsError::Truncated)?;
+    // From here n_rows * row_bytes bytes are present, so the allocations
+    // below are bounded by the file size.
     let data = data.get(..table_len).ok_or(FitsError::Truncated)?;
     check_remaining_hdus(bytes, data_end)?;
 
@@ -251,11 +306,6 @@ pub fn read_sector(bytes: &[u8]) -> Result<SectorData, FitsError> {
         flux_err: Vec::with_capacity(n_rows),
         quality: Vec::with_capacity(n_rows),
     };
-    // row_bytes == 0 would make chunks_exact panic; the column checks above
-    // already fail for it, but guard anyway.
-    if row_bytes == 0 {
-        return Err(FitsError::NotFits);
-    }
     for row in data.chunks_exact(row_bytes).take(n_rows) {
         out.time.push(f64::from_be_bytes(field(row, time)?));
         out.flux
@@ -304,14 +354,37 @@ pub(crate) mod testutil {
         rows: usize,
         data: Vec<u8>,
     ) -> Vec<u8> {
-        let mut out = header(&[
+        file_with_cards(tic, sector, columns, rows, data, &[], &[])
+    }
+
+    /// Number of cards (END excluded) that [`file_with_cards`] writes before
+    /// the extra cards: in the primary header, and in the table header for
+    /// `n_columns` columns.
+    pub(crate) const PRIMARY_CARDS: usize = 6;
+    pub(crate) fn table_cards(n_columns: usize) -> usize {
+        8 + 2 * n_columns
+    }
+
+    /// [`file`] with extra cards appended to the primary and table headers.
+    pub(crate) fn file_with_cards(
+        tic: u64,
+        sector: u16,
+        columns: &[(&str, &str)],
+        rows: usize,
+        data: Vec<u8>,
+        extra_primary: &[String],
+        extra_table: &[String],
+    ) -> Vec<u8> {
+        let mut primary = vec![
             "SIMPLE  =                    T".into(),
             "BITPIX  =                    8".into(),
             "NAXIS   =                    0".into(),
             "EXTEND  =                    T".into(),
             format!("TICID   = {tic:>20}"),
             format!("SECTOR  = {sector:>20}"),
-        ]);
+        ];
+        primary.extend_from_slice(extra_primary);
+        let mut out = header(&primary);
         let width = |f: &str| match f {
             "D" => 8,
             "E" | "J" => 4,
@@ -332,6 +405,7 @@ pub(crate) mod testutil {
             cards.push(format!("{:<8}= '{}'", format!("TTYPE{}", i + 1), name));
             cards.push(format!("{:<8}= '1{}'", format!("TFORM{}", i + 1), form));
         }
+        cards.extend_from_slice(extra_table);
         out.extend(header(&cards));
         out.extend(pad(data, 0));
         out
@@ -492,6 +566,147 @@ mod tests {
             read_sector(&build(&cols, 3)),
             Err(FitsError::MissingColumn("PDCSAP_FLUX"))
         );
+    }
+
+    /// Replaces the first card of `key` with `card` (padded to 80 bytes).
+    fn patch(bytes: &mut [u8], key: &str, card: &[u8]) {
+        let pos = bytes
+            .as_chunks::<CARD>()
+            .0
+            .iter()
+            .position(|c| c[..8].trim_ascii() == key.as_bytes())
+            .unwrap();
+        let mut c = card.to_vec();
+        assert!(c.len() <= CARD);
+        c.resize(CARD, b' ');
+        bytes[pos * CARD..(pos + 1) * CARD].copy_from_slice(&c);
+    }
+
+    fn comments(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("COMMENT filler {i}")).collect()
+    }
+
+    fn with_cards(extra_primary: usize, extra_table: usize) -> Vec<u8> {
+        let rows = 3;
+        let src = build(&FULL, rows);
+        let ext = src.len() - padded(rows * 20).unwrap();
+        let data = src[ext..ext + rows * 20].to_vec();
+        testutil::file_with_cards(
+            261136679,
+            1,
+            &FULL,
+            rows,
+            data,
+            &comments(extra_primary),
+            &comments(extra_table),
+        )
+    }
+
+    #[test]
+    fn header_card_limit_exact_and_one_over() {
+        let p = MAX_HEADER_CARDS - testutil::PRIMARY_CARDS;
+        let t = MAX_HEADER_CARDS - testutil::table_cards(FULL.len());
+        let at_limit = read_sector(&with_cards(p, t)).unwrap();
+        assert_eq!(at_limit.time, vec![1000.0, 1001.0, 1002.0]);
+        assert_eq!(
+            read_sector(&with_cards(p + 1, 0)),
+            Err(FitsError::HeaderTooLarge(MAX_HEADER_CARDS))
+        );
+        assert_eq!(
+            read_sector(&with_cards(0, t + 1)),
+            Err(FitsError::HeaderTooLarge(MAX_HEADER_CARDS))
+        );
+    }
+
+    /// Many columns and many cards: before the header was indexed, each
+    /// keyword lookup scanned every card.
+    #[test]
+    fn large_headers_are_fast() {
+        let names: Vec<String> = (0..MAX_TFIELDS - FULL.len())
+            .map(|i| format!("X{i}"))
+            .collect();
+        let mut cols: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "J")).collect();
+        cols.extend(FULL);
+        let row = 4 * (cols.len() - FULL.len()) + 20;
+        let rows = 2;
+        let fill = MAX_HEADER_CARDS - testutil::table_cards(cols.len());
+        let make = |extra: usize| {
+            testutil::file_with_cards(
+                261136679,
+                1,
+                &cols,
+                rows,
+                vec![0; row * rows],
+                &[],
+                &comments(extra),
+            )
+        };
+        let at_limit = make(fill);
+        let start = std::time::Instant::now();
+        assert_eq!(read_sector(&at_limit).unwrap().time.len(), rows);
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+
+        let huge = make(1_000_000);
+        let start = std::time::Instant::now();
+        assert_eq!(
+            read_sector(&huge),
+            Err(FitsError::HeaderTooLarge(MAX_HEADER_CARDS))
+        );
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn counts_above_the_standard_limits_are_refused() {
+        let mut f = build(&FULL, 3);
+        patch(&mut f, "TFIELDS", b"TFIELDS =                 1000");
+        assert_eq!(read_sector(&f), Err(FitsError::OutOfRange("TFIELDS")));
+        let mut f = build(&FULL, 3);
+        patch(&mut f, "TFIELDS", b"TFIELDS = 99999999999999999");
+        assert_eq!(read_sector(&f), Err(FitsError::OutOfRange("TFIELDS")));
+        let mut f = build(&FULL, 3);
+        patch(&mut f, "NAXIS", b"NAXIS   =                 1000");
+        assert_eq!(read_sector(&f), Err(FitsError::OutOfRange("NAXIS")));
+    }
+
+    #[test]
+    fn row_count_is_checked_against_the_bytes_present() {
+        // A huge NAXIS2 with real rows: the table is not in the file.
+        let mut f = build(&FULL, 3);
+        patch(&mut f, "NAXIS2", b"NAXIS2  =      100000000000000");
+        assert_eq!(read_sector(&f), Err(FitsError::Truncated));
+        // Zero-width rows make any row count fit in no bytes: refused
+        // before anything is allocated for the rows.
+        let mut f = build(&FULL, 3);
+        patch(&mut f, "NAXIS1", b"NAXIS1  =                    0");
+        patch(&mut f, "NAXIS2", b"NAXIS2  =  1000000000000000000");
+        assert_eq!(read_sector(&f), Err(FitsError::NotFits));
+    }
+
+    #[test]
+    fn column_format_in_errors_is_printable_and_short() {
+        let mut f = build(&FULL, 3);
+        let mut card = b"TFORM2  = '".to_vec();
+        card.extend(b"\x1b]0;pwned\x07\x1b[2J\xc3\xa9\xff");
+        card.extend(b"'");
+        patch(&mut f, "TFORM2", &card);
+        let err = read_sector(&f).unwrap_err();
+        let msg = err.to_string();
+        assert_eq!(
+            err,
+            FitsError::UnsupportedColumn("?]0;pwned??[2J??".into()),
+            "{msg:?}"
+        );
+        assert!(msg.bytes().all(|b| b == b' ' || b.is_ascii_graphic()));
+
+        let mut f = build(&FULL, 3);
+        let long = format!("TFORM2  = '{}'", "Z".repeat(60));
+        patch(&mut f, "TFORM2", long.as_bytes());
+        let err = read_sector(&f).unwrap_err();
+        let FitsError::UnsupportedColumn(shown) = &err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(shown.len(), MAX_SHOWN + 3);
+        assert!(shown.ends_with("..."));
     }
 
     #[test]
