@@ -90,7 +90,7 @@ impl Default for Params {
             cadence_minutes: 2.0,
             noise_min_points: 5,
             segment_gap_days: 0.5,
-            edge_days: 0.0,
+            edge_days: 0.5,
         }
     }
 }
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(p.cadence_minutes, 2.0);
         assert_eq!(p.noise_min_points, 5);
         assert_eq!(p.segment_gap_days, 0.5);
-        assert_eq!(p.edge_days, 0.0);
+        assert_eq!(p.edge_days, 0.5);
     }
 
     #[test]

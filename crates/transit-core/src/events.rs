@@ -233,7 +233,13 @@ mod tests {
             .collect();
         assert_eq!(kept, vec![1]);
         // Disabled rule: everything is kept, bit for bit.
-        let off = Edges::new(&lc, &Params::default());
+        let off = Edges::new(
+            &lc,
+            &Params {
+                edge_days: 0.0,
+                ..Params::default()
+            },
+        );
         assert_eq!(away_from_edges(&all, period, t0, &off), all);
         // Two good events, one of them at an edge: the rule fails.
         let two = [ev(0, 1.0, 1e-3, 20.0), ev(3, 1.0, 1e-3, 20.0)];

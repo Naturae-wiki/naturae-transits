@@ -264,7 +264,13 @@ mod tests {
             flux: keep.iter().map(|&i| lc.flux[i]).collect(),
             flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
         };
-        let dips = find(&gapped);
+        // 0.1 d after the gap: kept only without the edge rule.
+        let p = Params {
+            edge_days: 0.0,
+            ..Params::default()
+        };
+        let dips = search(3, &gapped, None, &p);
+        assert!(find(&gapped).is_empty());
         assert_eq!(dips.len(), 1, "{dips:?}");
         assert!((dips[0].t0_btjd - 13.3).abs() < 0.05);
         assert!(dips[0].near_gap);
