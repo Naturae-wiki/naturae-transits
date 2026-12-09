@@ -1,0 +1,20 @@
+# Source: Luther & Mertens, Counting lattice animals in high dimensions, J. Stat. Mech. (2011) P09026, https://arxiv.org/abs/1106.1078 (PDF https://arxiv.org/pdf/1106.1078), Table 5, column d=3
+# Fetched: 2026-12-10; extracted with pdftotext -layout, not retyped; format: r b3(r)
+1 6
+2 30
+3 114
+4 438
+5 1542
+6 5754
+7 19574
+8 71958
+9 233574
+10 870666
+11 2696274
+12 10375770
+13 30198116
+14 122634404
+15 327024444
+16 1460721616
+17 3347244554
+18 17795165832
