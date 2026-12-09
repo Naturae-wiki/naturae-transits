@@ -1,0 +1,713 @@
+{
+  "name": "known-planets-test-1",
+  "title": "Test: known planets",
+  "engine": "transit-core 0.4.0",
+  "params": "{\"min_points\":500,\"detrend_window_days\":1.0,\"clip_sigma\":5.0,\"period_min_days\":0.5,\"bin_minutes\":20.0,\"duration_bins\":[3,4,6,9,12,18],\"max_duty_cycle\":0.15,\"periodic_snr_min\":7.1,\"single_durations_hours\":[1.0,2.0,3.0,4.0,6.0,8.0],\"single_snr_min\":8.0,\"max_single_dips\":5,\"gap_hours\":0.5,\"odd_even_sigma_max\":3.0,\"secondary_snr_max\":5.0,\"shape_ratio_max\":1.3,\"depth_max\":0.05,\"gap_fraction_max\":0.5,\"min_transits\":2,\"event_cover_min\":0.5,\"event_depth_ratio_min\":0.5,\"cadence_minutes\":2.0,\"noise_min_points\":5,\"segment_gap_days\":0.5,\"edge_days\":0.5,\"noise_min_windows\":100,\"detection_noise\":\"Whole\",\"vetting_noise\":\"Whole\",\"variable_snr_min\":30.0,\"variable_min_events\":5}",
+  "copies": 2,
+  "verify_permille": 100,
+  "deadline_hours": 48,
+  "priority": 0,
+  "experimental": true,
+  "tasks": [
+    {
+      "tic": 183985250,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 184240683,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 186812530,
+      "sectors": [
+        7
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 188570092,
+      "sectors": [
+        42
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 188589164,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 188876052,
+      "sectors": [
+        56
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 190496853,
+      "sectors": [
+        35
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 191284318,
+      "sectors": [
+        17
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 193336820,
+      "sectors": [
+        56
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 193641523,
+      "sectors": [
+        11
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 194736418,
+      "sectors": [
+        18
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 194795551,
+      "sectors": [
+        66
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 198008005,
+      "sectors": [
+        29
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 198108326,
+      "sectors": [
+        23
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 198385543,
+      "sectors": [
+        17
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 198588220,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 199444169,
+      "sectors": [
+        16
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 199671901,
+      "sectors": [
+        56
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 200322593,
+      "sectors": [
+        4
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 201186294,
+      "sectors": [
+        18
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 201248411,
+      "sectors": [
+        1
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 201604954,
+      "sectors": [
+        13
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 203189770,
+      "sectors": [
+        41
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 203214081,
+      "sectors": [
+        44
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 203214138,
+      "sectors": [
+        44
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 203289099,
+      "sectors": [
+        44
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 204376737,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 204650483,
+      "sectors": [
+        63
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 207141131,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 209459275,
+      "sectors": [
+        31
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 210083929,
+      "sectors": [
+        83
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 211438925,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219015370,
+      "sectors": [
+        40
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219016883,
+      "sectors": [
+        74
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219698776,
+      "sectors": [
+        14
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219698950,
+      "sectors": [
+        10
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219850915,
+      "sectors": [
+        14
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219852584,
+      "sectors": [
+        23
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 219854185,
+      "sectors": [
+        23
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 220076110,
+      "sectors": [
+        98
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 224245334,
+      "sectors": [
+        29
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 229047362,
+      "sectors": [
+        10
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 229400092,
+      "sectors": [
+        23
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 229510866,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 230001847,
+      "sectors": [
+        40
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 230055368,
+      "sectors": [
+        22
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 230982885,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 231670397,
+      "sectors": [
+        1
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 232038798,
+      "sectors": [
+        32
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 232612416,
+      "sectors": [
+        14
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 232941965,
+      "sectors": [
+        75
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 232967440,
+      "sectors": [
+        14
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 232982938,
+      "sectors": [
+        23
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 233087860,
+      "sectors": [
+        14
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 236312126,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 236387002,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 236445129,
+      "sectors": [
+        15
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 236887394,
+      "sectors": [
+        17
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 237104103,
+      "sectors": [
+        23
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 238176110,
+      "sectors": [
+        1
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 239154970,
+      "sectors": [
+        20
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 239816546,
+      "sectors": [
+        44
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 240681314,
+      "sectors": [
+        17
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 240823272,
+      "sectors": [
+        58
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 240968774,
+      "sectors": [
+        17
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 243921117,
+      "sectors": [
+        54
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 244089109,
+      "sectors": [
+        81
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 245392284,
+      "sectors": [
+        58
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 245509452,
+      "sectors": [
+        58
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 248075138,
+      "sectors": [
+        10
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 248853232,
+      "sectors": [
+        55
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 250707118,
+      "sectors": [
+        58
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 252479260,
+      "sectors": [
+        21
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 255930614,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 256364928,
+      "sectors": [
+        41
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 256722647,
+      "sectors": [
+        52
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 257060897,
+      "sectors": [
+        40
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 257567854,
+      "sectors": [
+        4
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 258510872,
+      "sectors": [
+        24
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 258920431,
+      "sectors": [
+        40
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 261867566,
+      "sectors": [
+        12
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 262530407,
+      "sectors": [
+        2
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 263179590,
+      "sectors": [
+        33
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 266980320,
+      "sectors": [
+        1
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 267263253,
+      "sectors": [
+        1
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 267650535,
+      "sectors": [
+        57
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 268403451,
+      "sectors": [
+        25
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 268532343,
+      "sectors": [
+        107
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 268644785,
+      "sectors": [
+        7
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 268766053,
+      "sectors": [
+        3
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 269217040,
+      "sectors": [
+        67
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 270380593,
+      "sectors": [
+        4
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 270468559,
+      "sectors": [
+        8
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 270604417,
+      "sectors": [
+        34
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 271168962,
+      "sectors": [
+        11
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 271169413,
+      "sectors": [
+        11
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 271893367,
+      "sectors": [
+        9
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 272213425,
+      "sectors": [
+        37
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 277833995,
+      "sectors": [
+        8
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 278348461,
+      "sectors": [
+        14
+      ],
+      "priority": 0
+    }
+  ]
+}

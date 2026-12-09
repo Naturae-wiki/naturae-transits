@@ -1,6 +1,7 @@
 //! Command-line front end for the transit-core engine.
 
 mod api;
+mod campaign;
 mod fetch;
 #[cfg(test)]
 #[path = "../tests/support/http_stub.rs"]
@@ -37,6 +38,9 @@ enum Command {
     Dump(DumpArgs),
     /// Download 2-minute light curves of one star from the public TESS bucket.
     Fetch(FetchArgs),
+    /// Build, upload and manage campaigns (a verifier connection).
+    #[command(subcommand)]
+    Campaign(CampaignCommand),
     /// Connect this computer to your naturae.wiki account with a short code.
     Link(LinkArgs),
     /// Disconnect this computer from your account.
@@ -59,6 +63,81 @@ struct ConnectionArgs {
     /// OS keychain, for computers that have none.
     #[arg(long)]
     token_file: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CampaignCommand {
+    /// Write a campaign file from a list of stars (`tic,sector,...` CSV).
+    Build(CampaignBuildArgs),
+    /// Send a campaign file to the site.
+    Upload(CampaignUploadArgs),
+    /// Stop handing out the stars of a campaign, for now.
+    Pause(CampaignNameArgs),
+    /// Hand out the stars of a paused campaign again.
+    Resume(CampaignNameArgs),
+    /// Close a campaign for good.
+    Close(CampaignNameArgs),
+}
+
+#[derive(Args)]
+struct CampaignBuildArgs {
+    /// Campaign name: lower-case letters, digits and dashes.
+    #[arg(long)]
+    name: String,
+    /// Title shown to volunteers.
+    #[arg(long)]
+    title: String,
+    /// Star list: `tic,sector,...` (extra columns are ignored).
+    #[arg(long)]
+    targets: PathBuf,
+    /// Search every sector up to --max-sector for light curves instead of
+    /// using the sector of each line (one bucket listing per star and sector).
+    #[arg(long, requires = "max_sector")]
+    all_sectors: bool,
+    /// Highest sector to probe with --all-sectors.
+    #[arg(long, requires = "all_sectors")]
+    max_sector: Option<u16>,
+    /// Copies of each star that must agree.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=3))]
+    copies: u8,
+    /// Share of agreed stars sent to a trusted verifier anyway, per thousand.
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(0..=1000))]
+    verify_permille: u16,
+    /// Hours a volunteer has to return a copy.
+    #[arg(long, default_value_t = 48, value_parser = clap::value_parser!(u16).range(1..=336))]
+    deadline_hours: u16,
+    /// Campaigns with a higher number are served first.
+    #[arg(long, default_value_t = 0)]
+    priority: i32,
+    /// The campaign file to write.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(Args)]
+struct CampaignUploadArgs {
+    /// The campaign file written by `campaign build`.
+    file: PathBuf,
+    /// Keep the token in this file instead of the OS keychain.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CampaignNameArgs {
+    /// Campaign name.
+    name: String,
+    /// Keep the token in this file instead of the OS keychain.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+}
+
+/// The verifier connection of a campaign command.
+fn verifier_connection(token_file: &Option<PathBuf>) -> ConnectionArgs {
+    ConnectionArgs {
+        verifier: true,
+        token_file: token_file.clone(),
+    }
 }
 
 #[derive(Args)]
@@ -310,6 +389,44 @@ fn main() {
     }
 }
 
+fn run_campaign(cli: &Cli, command: &CampaignCommand) -> anyhow::Result<()> {
+    let out = &mut std::io::stdout();
+    let (token_file, name, state) = match command {
+        CampaignCommand::Build(a) => {
+            let spec = campaign::BuildSpec {
+                name: a.name.clone(),
+                title: a.title.clone(),
+                copies: a.copies,
+                verify_permille: a.verify_permille,
+                deadline_hours: a.deadline_hours,
+                priority: a.priority,
+            };
+            let bucket = fetch::Bucket::public();
+            let sectors = match (a.all_sectors, a.max_sector) {
+                (true, Some(max_sector)) => campaign::Sectors::Probe {
+                    max_sector,
+                    bucket: &bucket,
+                },
+                _ => campaign::Sectors::AsListed,
+            };
+            return campaign::build_file(&a.targets, &a.out, &spec, sectors, out);
+        }
+        CampaignCommand::Upload(a) => {
+            let conn = verifier_connection(&a.token_file);
+            let store = token_store(&conn);
+            let api = coordinator(cli, &conn, &*store, Needs::Token)?;
+            return campaign::upload(&api, &a.file, out);
+        }
+        CampaignCommand::Pause(a) => (&a.token_file, &a.name, "paused"),
+        CampaignCommand::Resume(a) => (&a.token_file, &a.name, "active"),
+        CampaignCommand::Close(a) => (&a.token_file, &a.name, "closed"),
+    };
+    let conn = verifier_connection(token_file);
+    let store = token_store(&conn);
+    let api = coordinator(cli, &conn, &*store, Needs::Token)?;
+    campaign::set_state(&api, name, state, out)
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
     match &cli.command {
         Command::Link(a) => {
@@ -343,10 +460,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let api = coordinator(&cli, c, &*store, Needs::Token)?;
             return link::status(&api, &mut std::io::stdout());
         }
+        Command::Campaign(c) => return run_campaign(&cli, c),
         _ => {}
     }
     match cli.command {
-        Command::Link(_) | Command::Unlink(_) | Command::Status(_) => unreachable!(),
+        Command::Link(_) | Command::Unlink(_) | Command::Status(_) | Command::Campaign(_) => {
+            unreachable!()
+        }
         Command::Analyze(a) => {
             let p = load_params(a.params.as_deref())?;
             match a.tic_dir {
