@@ -16,10 +16,17 @@
 //!   score. The peak is the best score, ties to the lowest
 //!   (period, duration, start) index. `sde` compares the peak with the mean
 //!   and population standard deviation of all scores.
+//! - [`search_by_duration`] keeps, on the same pass, the best box of each
+//!   duration over all periods (ties to the shorter period);
+//!   [`search_noise_aware`] divides each by the noise factor
+//!   ([`crate::noise`]) at its nominal length `m * bin_minutes` and keeps
+//!   the highest corrected `snr`, ties to the earlier duration. Its `sde`
+//!   is still measured against the white spectrum of all scores.
 //! - Sums run in a fixed order and only `+ - * /`, `sqrt`, `floor`,
 //!   `rem_euclid` and comparisons are used, so results are bit-identical
 //!   across platforms.
 
+use crate::noise::{Prefix, factor_at};
 use crate::prepare::median;
 use crate::{LightCurve, Params};
 
@@ -132,7 +139,7 @@ pub(crate) fn box_fit(w_in: f64, h_in: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// Best box of one period.
+/// Best box of one period for one duration.
 #[derive(Clone, Copy)]
 struct Candidate {
     snr: f64,
@@ -154,12 +161,16 @@ struct Folder<'a> {
     /// that a box wrapping past the last bin is a contiguous slice.
     bin_w: Vec<f64>,
     bin_h: Vec<f64>,
+    /// Best box of the last folded period for each entry of
+    /// `duration_bins`; `None` where the duration does not qualify or has
+    /// no valid box.
+    per_m: Vec<Option<Candidate>>,
 }
 
 impl Folder<'_> {
-    /// Best box at one period, with the period's bin count as `f64`; `None`
-    /// if the period is skipped or has no valid box.
-    fn best_box(&mut self, period: f64, duration_bins: &[u32]) -> Option<(f64, Candidate)> {
+    /// Folds one period and fills `per_m`; returns the period's bin count
+    /// as `f64`, or `None` if the period is skipped or has no valid box.
+    fn fold(&mut self, period: f64, duration_bins: &[u32]) -> Option<f64> {
         let nb_f = (period / self.bw).floor();
         if !(nb_f >= 1.0 && nb_f <= MAX_BINS as f64) {
             return None;
@@ -172,7 +183,7 @@ impl Folder<'_> {
         if !duration_bins.iter().any(|&m| qualifies(m as usize)) {
             return None;
         }
-        let (bin_w, bin_h, d) = (&mut self.bin_w, &mut self.bin_h, self.d);
+        let (bin_w, bin_h, per_m, d) = (&mut self.bin_w, &mut self.bin_h, &mut self.per_m, self.d);
         bin_w.clear();
         bin_w.resize(nb, 0.0);
         bin_h.clear();
@@ -187,13 +198,15 @@ impl Folder<'_> {
         bin_w.extend_from_within(..nb);
         bin_h.extend_from_within(..nb);
 
-        let mut period_best: Option<Candidate> = None;
-        let mut top = f64::NEG_INFINITY;
+        per_m.clear();
         for &m in duration_bins {
             let m = m as usize;
             if !qualifies(m) {
+                per_m.push(None);
                 continue;
             }
+            let mut best: Option<Candidate> = None;
+            let mut top = f64::NEG_INFINITY;
             for s in 0..nb {
                 let (Some(ws), Some(hs)) = (bin_w.get(s..s + m), bin_h.get(s..s + m)) else {
                     continue;
@@ -208,10 +221,10 @@ impl Folder<'_> {
                     continue;
                 };
                 let snr = depth / depth_err;
-                // Strict: on a tie the earlier duration, then start bin, stays.
+                // Strict: on a tie the earlier start bin stays.
                 if snr > top {
                     top = snr;
-                    period_best = Some(Candidate {
+                    best = Some(Candidate {
                         snr,
                         depth,
                         depth_err,
@@ -220,17 +233,41 @@ impl Folder<'_> {
                     });
                 }
             }
+            per_m.push(best);
         }
-        period_best.map(|c| (nb_f, c))
+        per_m.iter().any(Option::is_some).then_some(nb_f)
+    }
+
+    /// Best box of the last folded period over all durations. Strict: on a
+    /// tie the earlier duration stays (then the earlier start bin, above).
+    fn period_best(&self) -> Option<Candidate> {
+        let mut best: Option<Candidate> = None;
+        for c in self.per_m.iter().flatten() {
+            if best.is_none_or(|b| c.snr > b.snr) {
+                best = Some(*c);
+            }
+        }
+        best
     }
 }
 
-/// Box least squares over [`period_grid`] of the curve's baseline.
-/// Trial durations longer than `max_duty_cycle` of the period are skipped.
-/// `None` if the grid is empty, `max_duty_cycle` is not finite and positive,
-/// or no period has a valid box.
-pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
-    let d = weighted(lc)?;
+/// A box found at one trial period: `(period, bin count, box)`.
+type Found = (f64, f64, Candidate);
+
+/// Result of one pass over the period grid.
+struct Scan {
+    t_first: f64,
+    /// Best `snr` of every period with a valid box, in grid order.
+    scores: Vec<f64>,
+    /// Best box over all periods and durations.
+    best: Option<Found>,
+    /// Best box over all periods for each entry of `duration_bins`.
+    per_duration: Vec<Option<Found>>,
+}
+
+/// One pass over [`period_grid`]; `None` when no search can run.
+/// Across periods ties keep the shorter (earlier) period.
+fn scan(d: &Weighted, p: &Params) -> Option<Scan> {
     let t_first = *d.time.first()?;
     let t_last = *d.time.last()?;
     let grid = period_grid(t_last - t_first, p);
@@ -240,16 +277,21 @@ pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
     }
     let mut folder = Folder {
         dt: d.time.iter().map(|t| t - t_first).collect(),
-        d: &d,
+        d,
         bw: p.bin_minutes / 1440.0,
         max_duty,
         bin_w: Vec::new(),
         bin_h: Vec::new(),
+        per_m: Vec::with_capacity(p.duration_bins.len()),
     };
     let mut scores: Vec<f64> = Vec::with_capacity(grid.len());
-    let mut best: Option<(f64, f64, Candidate)> = None; // (period, nb, box)
+    let mut best: Option<Found> = None;
+    let mut per_duration: Vec<Option<Found>> = vec![None; p.duration_bins.len()];
     for &period in &grid {
-        let Some((nb_f, c)) = folder.best_box(period, &p.duration_bins) else {
+        let Some(nb_f) = folder.fold(period, &p.duration_bins) else {
+            continue;
+        };
+        let Some(c) = folder.period_best() else {
             continue;
         };
         scores.push(c.snr);
@@ -257,31 +299,116 @@ pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
         if best.is_none_or(|(_, _, b)| c.snr > b.snr) {
             best = Some((period, nb_f, c));
         }
+        for (slot, c) in per_duration.iter_mut().zip(&folder.per_m) {
+            if let Some(c) = c
+                && slot.is_none_or(|(_, _, b)| c.snr > b.snr)
+            {
+                *slot = Some((period, nb_f, *c));
+            }
+        }
     }
-
-    let (period, nb_f, c) = best?;
-    let n = scores.len() as f64;
-    let mut sum = 0.0;
-    for &s in &scores {
-        sum += s;
-    }
-    let mean = sum / n;
-    let mut sq = 0.0;
-    for &s in &scores {
-        let r = s - mean;
-        sq += r * r;
-    }
-    let std = (sq / n).sqrt();
-    let sde = if std > 0.0 { (c.snr - mean) / std } else { 0.0 };
-    Some(BlsPeak {
-        period,
-        t0: t_first + (c.s as f64 + c.m as f64 / 2.0) * period / nb_f,
-        duration: c.m as f64 * period / nb_f,
-        depth: c.depth,
-        depth_err: c.depth_err,
-        snr: c.snr,
-        sde,
+    Some(Scan {
+        t_first,
+        scores,
+        best,
+        per_duration,
     })
+}
+
+impl Scan {
+    /// The peak of a found box; `sde` compares its `snr` with the mean and
+    /// population standard deviation of all period scores.
+    fn peak(&self, (period, nb_f, c): Found) -> BlsPeak {
+        let n = self.scores.len() as f64;
+        let mut sum = 0.0;
+        for &s in &self.scores {
+            sum += s;
+        }
+        let mean = sum / n;
+        let mut sq = 0.0;
+        for &s in &self.scores {
+            let r = s - mean;
+            sq += r * r;
+        }
+        let std = (sq / n).sqrt();
+        let sde = if std > 0.0 { (c.snr - mean) / std } else { 0.0 };
+        BlsPeak {
+            period,
+            t0: self.t_first + (c.s as f64 + c.m as f64 / 2.0) * period / nb_f,
+            duration: c.m as f64 * period / nb_f,
+            depth: c.depth,
+            depth_err: c.depth_err,
+            snr: c.snr,
+            sde,
+        }
+    }
+}
+
+/// Box least squares over [`period_grid`] of the curve's baseline.
+/// Trial durations longer than `max_duty_cycle` of the period are skipped.
+/// `None` if the grid is empty, `max_duty_cycle` is not finite and positive,
+/// or no period has a valid box.
+pub fn search(lc: &LightCurve, p: &Params) -> Option<BlsPeak> {
+    let d = weighted(lc)?;
+    let scan = scan(&d, p)?;
+    Some(scan.peak(scan.best?))
+}
+
+/// The best box of every entry of `duration_bins` over the same grid and
+/// folding as [`search`] (ties keep the shorter period), one entry per
+/// duration, `None` where that duration has no valid box. `sde` is
+/// measured against the same spectrum as in [`search`]: the best `snr` of
+/// each period over all durations.
+pub fn search_by_duration(lc: &LightCurve, p: &Params) -> Vec<Option<BlsPeak>> {
+    weighted(lc)
+        .and_then(|d| scan(&d, p))
+        .map(|scan| {
+            scan.per_duration
+                .iter()
+                .map(|f| f.map(|f| scan.peak(f)))
+                .collect()
+        })
+        .unwrap_or_else(|| vec![None; p.duration_bins.len()])
+}
+
+/// Peak chosen by its snr corrected for correlated noise.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseAwarePeak {
+    /// The white peak of the chosen duration, as [`search_by_duration`]
+    /// reports it.
+    pub peak: BlsPeak,
+    /// `F` at the nominal box length `m * bin_minutes` of the duration.
+    pub noise_factor: f64,
+    /// `peak.snr / noise_factor`.
+    pub snr: f64,
+}
+
+/// Noise-aware search: for each entry of `duration_bins`, the best white
+/// peak's `snr` is divided by the noise factor at the nominal box length
+/// `m * bin_minutes`; the highest corrected `snr` wins, ties to the earlier
+/// entry. `None` when no duration has a peak.
+pub fn search_noise_aware(lc: &LightCurve, p: &Params) -> Option<NoiseAwarePeak> {
+    let d = weighted(lc)?;
+    let scan = scan(&d, p)?;
+    let prefix = Prefix::new(&d);
+    let mut best: Option<NoiseAwarePeak> = None;
+    for (&m, found) in p.duration_bins.iter().zip(&scan.per_duration) {
+        let Some(found) = found else {
+            continue;
+        };
+        let peak = scan.peak(*found);
+        let noise_factor = factor_at(&d, &prefix, m as f64 * p.bin_minutes / 1440.0, p);
+        let snr = peak.snr / noise_factor;
+        // Strict: on a tie the earlier duration stays.
+        if best.is_none_or(|b| snr > b.snr) {
+            best = Some(NoiseAwarePeak {
+                peak,
+                noise_factor,
+                snr,
+            });
+        }
+    }
+    best
 }
 
 /// `(depth, depth_err)` of a fixed box: a point is inside when
@@ -416,6 +543,141 @@ mod tests {
             println!("{name}: duration/period {ratio}");
             assert!(ratio <= 0.15 * (1.0 + 1e-12), "{name}: {peak:?}");
         }
+    }
+
+    fn bits(k: &BlsPeak) -> [u64; 7] {
+        [
+            k.period,
+            k.t0,
+            k.duration,
+            k.depth,
+            k.depth_err,
+            k.snr,
+            k.sde,
+        ]
+        .map(f64::to_bits)
+    }
+
+    #[test]
+    fn per_duration_peaks_agree_with_search() {
+        for p in [
+            Params::default(),
+            Params {
+                duration_bins: vec![4, 3, 3, 18, 9],
+                ..Params::default()
+            },
+        ] {
+            for lc in [injected(1326.3, DEPTH), curve(2)] {
+                let all = search(&lc, &p).unwrap();
+                let per = search_by_duration(&lc, &p);
+                assert_eq!(per.len(), p.duration_bins.len());
+                // The overall peak is the first per-duration peak with the top snr.
+                let mut top: Option<&BlsPeak> = None;
+                for k in per.iter().flatten() {
+                    if top.is_none_or(|b| k.snr > b.snr) {
+                        top = Some(k);
+                    }
+                }
+                assert_eq!(bits(top.unwrap()), bits(&all), "{p:?}");
+                for (&m, k) in p.duration_bins.iter().zip(&per) {
+                    let k = k.unwrap();
+                    let nb = (k.period / (p.bin_minutes / 1440.0)).floor();
+                    assert!((k.duration - m as f64 * k.period / nb).abs() < 1e-12);
+                    assert!(k.snr <= all.snr);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_durations_give_the_same_peak() {
+        let p = Params {
+            duration_bins: vec![6, 6],
+            ..Params::default()
+        };
+        let per = search_by_duration(&injected(1326.3, DEPTH), &p);
+        assert_eq!(bits(&per[0].unwrap()), bits(&per[1].unwrap()));
+    }
+
+    #[test]
+    fn noise_aware_recovers_injected_box() {
+        let lc = injected(1326.3, DEPTH);
+        let p = Params::default();
+        let na = search_noise_aware(&lc, &p).unwrap();
+        println!("{na:?}");
+        let k = na.peak;
+        assert!((k.period - PERIOD).abs() / PERIOD < 2e-3, "{na:?}");
+        assert!(na.noise_factor >= 1.0 && na.noise_factor < 1.15, "{na:?}");
+        assert_eq!(na.snr.to_bits(), (k.snr / na.noise_factor).to_bits());
+        assert!(na.snr > 20.0);
+        // The white peak of the chosen duration, with sde from the white spectrum.
+        let per = search_by_duration(&lc, &p);
+        assert!(per.iter().flatten().any(|x| bits(x) == bits(&k)));
+        // Correcting can only lower the snr.
+        for n in [1, 2, 3] {
+            let na = search_noise_aware(&curve(n), &p).unwrap();
+            assert!(na.snr <= na.peak.snr && na.snr < 7.1, "{na:?}");
+        }
+    }
+
+    #[test]
+    fn noise_aware_choice_uses_the_corrected_snr() {
+        // Correlated noise on 1 to 2 h scales: the white snr is inflated, the
+        // corrected one is not, and the choice is the best corrected snr.
+        let mut lc = curve(21);
+        for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
+            *f += 5e-4 * (std::f64::consts::TAU * t / 0.37).sin();
+        }
+        let p = Params::default();
+        let na = search_noise_aware(&lc, &p).unwrap();
+        let white = search(&lc, &p).unwrap();
+        println!("white {white:?}\nnoise-aware {na:?}");
+        assert!(white.snr > 7.1);
+        assert!(na.noise_factor > 2.0);
+        assert!(na.snr < white.snr);
+        for (&m, k) in p.duration_bins.iter().zip(search_by_duration(&lc, &p)) {
+            let k = k.unwrap();
+            let f = crate::noise::noise_factor(&lc, m as f64 * p.bin_minutes / 1440.0, &p);
+            assert!(k.snr / f <= na.snr, "m {m}");
+        }
+    }
+
+    #[test]
+    fn noise_aware_degenerate_input() {
+        let empty = LightCurve {
+            time: vec![],
+            flux: vec![],
+            flux_err: vec![],
+        };
+        let p = Params::default();
+        assert!(search_noise_aware(&empty, &p).is_none());
+        assert_eq!(search_by_duration(&empty, &p), vec![None; 6]);
+        let lc = curve(11);
+        for q in [
+            Params {
+                duration_bins: vec![],
+                ..Params::default()
+            },
+            Params {
+                bin_minutes: f64::NAN,
+                ..Params::default()
+            },
+            Params {
+                max_duty_cycle: 0.0,
+                ..Params::default()
+            },
+        ] {
+            assert!(search_noise_aware(&lc, &q).is_none(), "{q:?}");
+            assert!(search_by_duration(&lc, &q).iter().all(Option::is_none));
+        }
+        // A duration no period can hold has no peak; the others still do.
+        let q = Params {
+            duration_bins: vec![4000, 3],
+            ..Params::default()
+        };
+        let per = search_by_duration(&lc, &q);
+        assert!(per[0].is_none() && per[1].is_some());
+        assert!(search_noise_aware(&lc, &q).is_some());
     }
 
     #[test]
