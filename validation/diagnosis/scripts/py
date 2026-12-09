@@ -1,0 +1,2 @@
+#!/bin/sh
+exec uv run --offline --with numpy --with astropy --with matplotlib python "$@"
