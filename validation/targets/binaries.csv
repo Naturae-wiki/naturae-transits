@@ -1,0 +1,67 @@
+# Blind test set of known eclipsing binaries for the validation of the transit-search engine (not to be used for tuning).
+# Source: Prsa et al. 2022, TESS eclipsing binary catalogue, VizieR J/ApJS/258/16, table J/ApJS/258/16/tess-ebs.
+#   Retrieved 2026-12-09 from the CfA VizieR mirror (the main VizieR site, cds.unistra.fr, is unreachable):
+#   https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=J/ApJS/258/16/tess-ebs&-out.max=unlimited&-out=TIC&-out=m_TIC&-out=Per&-out=Tmag&-out=Sectors&-out=Morph
+#   -> 4584 rows (4578 distinct TIC).
+# Recipe:
+# 1. Keep rows with a period present and 0.6 <= Per <= 10 days. -> 3186 rows.
+# 2. One ephemeris per star: drop every TIC appearing more than once in the whole table (6 TICs, m_TIC = 2 or repeated). -> 3180 rows.
+# 3. Exclude every TIC listed in planets.csv, planets-b.csv, planets-c.csv, field-s14.csv, field-s27.csv, quiet.csv,
+#    quiet-b.csv, quiet-c.csv (511 distinct TICs; 45 removed). -> 3135 rows.
+# 4. Order by TIC ascending (numeric).
+# 5. For each star in order, the lowest sector of the catalogue `Sectors` list having a 2-minute light curve
+#    (key ending -s_lc.fits, not fast-lc) in https://stpubdata.s3.amazonaws.com/, listing
+#    ?list-type=2&prefix=<mast::sector_prefix(tic, sector)>. Stars with none in any catalogue sector are skipped: none were.
+# 6. First 50 stars that have one.
+# Columns: sector = lowest catalogue sector with a 2-minute file; period_days = catalogue Per (days), verbatim (trimmed).
+tic,sector,period_days
+91961,11,5.2826248
+101462,11,4.1739815
+737546,5,3.0677452
+927579,7,6.0705574
+1045298,4,1.4634139
+1103432,8,3.7260484
+1129452,4,0.7140171
+1190662,8,0.8879691
+1202347,8,4.1505025
+1220444,5,7.1620656
+1230647,8,1.1897403
+1449640,5,3.5017948
+2020964,8,2.9423359
+2234723,19,2.4620690
+2236015,19,4.1346604
+2353789,8,1.8717000
+2372579,13,9.9210976
+2595273,19,2.1129222
+2758565,29,3.7685478
+3311888,19,4.0010398
+3921749,3,5.6112212
+4247738,20,1.3022557
+4254645,6,4.0387948
+4723156,4,9.4901054
+4742129,4,2.0720163
+4957914,21,1.2463608
+4971740,21,0.8677957
+5205367,26,3.9928126
+5506314,9,8.2539175
+5868998,10,0.6356447
+5969274,10,1.0579672
+5981829,10,1.7990760
+6400274,13,1.2112320
+6518047,7,1.8513319
+7211118,7,1.4462609
+7418947,4,1.0078080
+7724421,4,0.6405998
+7851729,26,1.2526446
+7854182,25,0.8660210
+8592033,24,4.3435903
+8624617,24,4.9057067
+8669966,25,3.3944543
+8677671,21,1.1159766
+8766412,21,2.3193330
+8989778,2,0.6127979
+9036901,23,3.4130085
+9054370,2,3.1899595
+9058724,23,3.5605419
+9209932,2,3.5225329
+9361438,21,8.6077407
