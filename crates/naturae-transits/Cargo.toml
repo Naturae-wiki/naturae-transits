@@ -12,12 +12,21 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
+uuid = "1.29.3"
 ureq = "3.6.0"
 
 # Already in the dependency tree (through other crates); used for O_NOFOLLOW and
 # O_NONBLOCK when opening local files.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+
+# The OS keychain, one native backend per platform and nothing else (no default features).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [features]
 # Exposes `fetch::Bucket::local` to the end-to-end harness.

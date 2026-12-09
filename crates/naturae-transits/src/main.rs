@@ -1,11 +1,14 @@
 //! Command-line front end for the transit-core engine.
 
+mod api;
 mod fetch;
 #[cfg(test)]
 #[path = "../tests/support/http_stub.rs"]
 mod http_stub;
+mod link;
 mod mast;
 mod run;
+mod token;
 mod validate;
 
 use std::path::{Path, PathBuf};
@@ -18,6 +21,10 @@ use transit_core::Params;
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// The coordinator (or `NATURAE_SERVER`), for the end-to-end harness only: `http://127.0.0.1:<port>/`.
+    #[cfg(feature = "e2e")]
+    #[arg(long, global = true, hide = true)]
+    server: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -30,10 +37,40 @@ enum Command {
     Dump(DumpArgs),
     /// Download 2-minute light curves of one star from the public TESS bucket.
     Fetch(FetchArgs),
+    /// Connect this computer to your naturae.wiki account with a short code.
+    Link(LinkArgs),
+    /// Disconnect this computer from your account.
+    Unlink(ConnectionArgs),
+    /// Show this computer and what it has sent.
+    Status(ConnectionArgs),
     /// Print the engine's period grid for a baseline, one period per line.
     Grid(GridArgs),
     /// Measure the engine: known planets, binaries, unfiltered stars, injections.
     Validate(ValidateArgs),
+}
+
+/// Where the token is kept: the OS keychain unless a file is named.
+#[derive(Args)]
+struct ConnectionArgs {
+    /// Use the verifier connection instead of the volunteer one.
+    #[arg(long)]
+    verifier: bool,
+    /// Keep the token in this file (created private, mode 0600) instead of the
+    /// OS keychain, for computers that have none.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct LinkArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The name this computer shows on your account; default is its host name.
+    #[arg(long)]
+    name: Option<String>,
+    /// Print the address instead of opening a browser.
+    #[arg(long)]
+    no_browser: bool,
 }
 
 #[derive(Args)]
@@ -205,8 +242,111 @@ fn load_params(path: Option<&Path>) -> anyhow::Result<Params> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+/// The token store the arguments choose.
+fn token_store(conn: &ConnectionArgs) -> Box<dyn token::TokenStore> {
+    match &conn.token_file {
+        Some(path) => Box::new(token::TokenFile(path.clone())),
+        None => Box::new(token::Keychain),
+    }
+}
+
+/// The coordinator's address: the compiled constant, or the loopback test
+/// server when built for the end-to-end harness.
+fn server_url(cli: &Cli) -> String {
+    #[cfg(feature = "e2e")]
+    if let Some(server) = cli
+        .server
+        .clone()
+        .or_else(|| std::env::var("NATURAE_SERVER").ok())
+    {
+        return server;
+    }
+    let _ = cli;
+    api::COORDINATOR.to_string()
+}
+
+/// Whether a command needs this computer's token.
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    /// Not at all (`link`: there is none yet).
+    Nothing,
+    /// If there is one (`unlink` says so itself when there is none).
+    Optional,
+    Token,
+}
+
+/// A client for the coordinator holding this computer's token (if any).
+fn coordinator(
+    cli: &Cli,
+    conn: &ConnectionArgs,
+    store: &dyn token::TokenStore,
+    needs: Needs,
+) -> anyhow::Result<api::HttpCoordinator> {
+    let token = match needs {
+        Needs::Nothing => None,
+        Needs::Optional | Needs::Token => {
+            let found = store.load(token::Slot::from_flag(conn.verifier))?;
+            if found.is_none() && needs == Needs::Token {
+                anyhow::bail!(
+                    "This computer is not linked. Run `naturae-transits link{}`.",
+                    if conn.verifier { " --verifier" } else { "" }
+                );
+            }
+            found
+        }
+    };
+    api::HttpCoordinator::new(&server_url(cli), token)
+}
+
+fn main() {
+    if let Err(error) = run(Cli::parse()) {
+        // "The server needs another program version": exit code 3 (D16).
+        if let Some(update) = error.downcast_ref::<api::UpdateRequired>() {
+            eprintln!("{update}");
+            std::process::exit(3);
+        }
+        eprintln!("Error: {error:?}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> anyhow::Result<()> {
+    match &cli.command {
+        Command::Link(a) => {
+            let store = token_store(&a.connection);
+            let api = coordinator(&cli, &a.connection, &*store, Needs::Nothing)?;
+            let opts = link::LinkOptions {
+                verifier: a.connection.verifier,
+                label: a.name.clone().unwrap_or_else(api::default_label),
+                no_browser: a.no_browser,
+            };
+            let env = link::Env {
+                sleeper: &std::thread::sleep,
+                opener: &link::open_in_browser,
+            };
+            return link::link(
+                &api,
+                api.base(),
+                &*store,
+                &opts,
+                &env,
+                &mut std::io::stdout(),
+            );
+        }
+        Command::Unlink(c) => {
+            let store = token_store(c);
+            let api = coordinator(&cli, c, &*store, Needs::Optional)?;
+            return link::unlink(&api, &*store, c.verifier, &mut std::io::stdout());
+        }
+        Command::Status(c) => {
+            let store = token_store(c);
+            let api = coordinator(&cli, c, &*store, Needs::Token)?;
+            return link::status(&api, &mut std::io::stdout());
+        }
+        _ => {}
+    }
+    match cli.command {
+        Command::Link(_) | Command::Unlink(_) | Command::Status(_) => unreachable!(),
         Command::Analyze(a) => {
             let p = load_params(a.params.as_deref())?;
             match a.tic_dir {

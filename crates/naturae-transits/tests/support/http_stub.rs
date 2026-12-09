@@ -3,10 +3,15 @@
 //! It serves fixed responses keyed by the request's path and query, answers
 //! 404 to anything else, serves each connection on its own thread, closes
 //! every connection after one response and records each request line it
-//! saw (`"GET /path?query"`).
+//! saw (`"GET /path?query"`), and for tests that need more, each request's
+//! headers and body. A route may hold a sequence of replies: the n-th request
+//! gets the n-th reply and the last one repeats. The text `{base}` in a reply
+//! body is replaced by the stub's own address (`http://127.0.0.1:<port>/`).
+
+#![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
@@ -54,24 +59,54 @@ impl Reply {
     }
 }
 
+/// One request as the stub saw it. Header names are lower-cased.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub method: String,
+    pub target: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Seen {
+    /// The first header called `name` (any case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+type Routes = HashMap<String, Vec<Reply>>;
+type Counts = Mutex<HashMap<String, usize>>;
+
 /// A running stub; its thread lives until the test process ends.
 pub struct Stub {
     port: u16,
-    seen: Arc<Mutex<Vec<String>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Stub {
     /// Starts serving `routes` (path and query → reply) on a free port.
     pub fn start(routes: HashMap<String, Reply>) -> Self {
+        Self::start_sequences(routes.into_iter().map(|(k, v)| (k, vec![v])).collect())
+    }
+
+    /// Like [`Stub::start`], with a sequence of replies per route.
+    pub fn start_sequences(routes: Routes) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
         let port = listener.local_addr().expect("stub address").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         let routes = Arc::new(routes);
+        let counts: Arc<Counts> = Arc::new(Mutex::new(HashMap::new()));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (routes, log) = (Arc::clone(&routes), Arc::clone(&log));
-                std::thread::spawn(move || serve(stream, &routes, &log));
+                let counts = Arc::clone(&counts);
+                std::thread::spawn(move || serve(stream, port, &routes, &counts, &log));
             }
         });
         Self { port, seen }
@@ -84,33 +119,77 @@ impl Stub {
 
     /// The request lines seen so far, in order.
     pub fn seen(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.target))
+            .collect()
+    }
+
+    /// The requests seen so far, in order, with headers and bodies.
+    pub fn requests(&self) -> Vec<Seen> {
         self.seen.lock().expect("stub log").clone()
     }
 }
 
-fn serve(stream: TcpStream, routes: &HashMap<String, Reply>, seen: &Mutex<Vec<String>>) {
+fn serve(stream: TcpStream, port: u16, routes: &Routes, counts: &Counts, seen: &Mutex<Vec<Seen>>) {
     let mut reader = BufReader::new(&stream);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
         return;
     }
-    // Skip the headers; requests in these tests carry no body.
+    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) if line == "\r\n" || line == "\n" => break,
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+                }
+            }
         }
     }
+    let length = headers
+        .iter()
+        .find(|(n, _)| n == "content-length")
+        .and_then(|(_, v)| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(64 << 20);
+    let mut body = Vec::new();
+    let _ = reader.by_ref().take(length).read_to_end(&mut body);
     let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("");
-    seen.lock()
-        .expect("stub log")
-        .push(format!("{method} {target}"));
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("").to_string();
+    seen.lock().expect("stub log").push(Seen {
+        method,
+        target: target.clone(),
+        headers,
+        body,
+    });
     let not_found = Reply::new(404, b"not found".to_vec());
-    let reply = routes.get(target).unwrap_or(&not_found);
+    let reply = match routes.get(&target) {
+        Some(list) if !list.is_empty() => {
+            let mut counts = counts.lock().expect("stub counts");
+            let n = counts.entry(target).or_insert(0);
+            let reply = &list[(*n).min(list.len() - 1)];
+            *n += 1;
+            reply
+        }
+        _ => &not_found,
+    };
+    let own = format!("http://127.0.0.1:{port}/");
+    let substituted;
+    let reply = match std::str::from_utf8(&reply.body) {
+        Ok(text) if text.contains("{base}") => {
+            substituted = Reply {
+                body: text.replace("{base}", &own).into_bytes(),
+                ..reply.clone()
+            };
+            &substituted
+        }
+        _ => reply,
+    };
     let mut head = format!("HTTP/1.1 {} Stub\r\nConnection: close\r\n", reply.status);
     if reply.length {
         head.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));

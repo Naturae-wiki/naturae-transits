@@ -1,0 +1,798 @@
+//! The HTTP client of the coordinator on naturae.wiki.
+//!
+//! Safety rules, all enforced here: the base URL is a compiled constant
+//! (tests and the end-to-end harness may also name a loopback server); no
+//! redirect is followed; every request has a timeout; every response body is
+//! read with a size cap; the token lives in a type with a redacted `Debug`,
+//! goes only into the `Authorization` header and is scrubbed from every error
+//! message; text that comes from the server is stripped of control characters
+//! before it is shown.
+
+use std::fmt;
+use std::time::Duration;
+
+use anyhow::bail;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use transit_protocol::{
+    CampaignFile, ClaimRequest, ClaimResponse, ClientInfo, ErrorBody, ErrorCode, LinkGranted,
+    LinkRequest, LinkStart, MAX_LABEL_CHARS, MeResponse, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    PollRequest, ReleaseReason, ReleaseRequest, ResultReceipt, ResultSubmission, TOKEN_PREFIX,
+};
+use uuid::Uuid;
+
+/// The coordinator. Never taken from a server response.
+pub const COORDINATOR: &str = "https://naturae.wiki/";
+
+/// Largest response body read.
+const MAX_RESPONSE_BYTES: u64 = 1 << 20;
+
+/// Overall time allowed for one request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Longest text from the server that is shown.
+const MAX_SHOWN_CHARS: usize = 200;
+
+/// A request that did not give a success answer.
+#[derive(Debug)]
+pub enum ApiError {
+    /// The server answered with an error status. `body` is `Unknown` with no
+    /// fields when the answer was not a protocol error body.
+    Http {
+        status: u16,
+        body: ErrorBody,
+        /// The `Retry-After` header, in seconds, if it was a number.
+        retry_after: Option<u32>,
+    },
+    /// The request did not complete (connection, timeout, TLS).
+    Network(String),
+    /// The answer breaks the protocol (a redirect, too large, not JSON).
+    Protocol(String),
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ApiError::Http { status, body, .. } => {
+                write!(f, "the server answered {status} ({:?})", body.error)?;
+                if let Some(reason) = &body.reason {
+                    write!(f, ": {}", plain(reason))?;
+                }
+                Ok(())
+            }
+            ApiError::Network(why) => write!(f, "network error: {}", plain(why)),
+            ApiError::Protocol(why) => {
+                write!(f, "unexpected answer from the server: {}", plain(why))
+            }
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+/// The server needs a different program version (exit code 3, decision D16).
+#[derive(Debug)]
+pub struct UpdateRequired(pub String);
+
+impl fmt::Display for UpdateRequired {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UpdateRequired {}
+
+/// Text from the server made safe to print: control characters and
+/// bidirectional controls removed, at most [`MAX_SHOWN_CHARS`] characters.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'
+                )
+        })
+        .take(MAX_SHOWN_CHARS)
+        .collect()
+}
+
+/// An API token. Its `Debug` is redacted and it has no `Display`.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    /// A token of the shape the site issues: `nct_` and 43 base64url
+    /// characters. The error never contains the text.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let ok = text.strip_prefix(TOKEN_PREFIX).is_some_and(|rest| {
+            rest.len() == 43
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+        if !ok {
+            bail!("the stored token is not in the form the site issues");
+        }
+        Ok(Self(text.to_string()))
+    }
+
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+/// What the program may ask of the coordinator. The loop and the campaign
+/// commands (later tasks) use the methods the link commands do not.
+#[allow(dead_code)]
+pub trait Coordinator {
+    fn link_start(&self, req: &LinkRequest) -> Result<LinkStart, ApiError>;
+    fn link_poll(&self, device_code: &str) -> Result<LinkGranted, ApiError>;
+    fn claim(&self, req: &ClaimRequest) -> Result<ClaimResponse, ApiError>;
+    fn submit(&self, id: Uuid, sub: &ResultSubmission) -> Result<ResultReceipt, ApiError>;
+    fn release(&self, id: Uuid, reason: ReleaseReason) -> Result<(), ApiError>;
+    fn me(&self) -> Result<MeResponse, ApiError>;
+    fn unlink(&self) -> Result<(), ApiError>;
+    fn upload_campaign(&self, c: &CampaignFile) -> Result<(), ApiError>;
+    /// `state` is `active`, `paused` or `closed`.
+    fn campaign_state(&self, name: &str, state: &str) -> Result<(), ApiError>;
+}
+
+/// The coordinator over HTTPS.
+pub struct HttpCoordinator {
+    base: String,
+    token: Option<Secret>,
+    agent: ureq::Agent,
+}
+
+impl fmt::Debug for HttpCoordinator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpCoordinator")
+            .field("base", &self.base)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
+/// `http://127.0.0.1:<port>/`, the only plain-HTTP server ever accepted.
+#[cfg(any(test, feature = "e2e"))]
+fn is_loopback_base(server: &str) -> bool {
+    server
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|p| p.parse::<u16>().ok())
+        .is_some_and(|p| p != 0)
+}
+
+impl HttpCoordinator {
+    /// A client for `server`, which must be [`COORDINATOR`] (or, in tests and
+    /// the end-to-end build, `http://127.0.0.1:<port>/`). `token` is sent to
+    /// that server only.
+    pub fn new(server: &str, token: Option<String>) -> anyhow::Result<Self> {
+        let token = token.as_deref().map(Secret::parse).transpose()?;
+        let agent = if server == COORDINATOR {
+            crate::mast::public_agent().clone()
+        } else {
+            Self::local_agent(server)?
+        };
+        Ok(Self {
+            base: server.to_string(),
+            token,
+            agent,
+        })
+    }
+
+    #[cfg(any(test, feature = "e2e"))]
+    fn local_agent(server: &str) -> anyhow::Result<ureq::Agent> {
+        if !is_loopback_base(server) {
+            bail!("the server must be {COORDINATOR} (or a loopback test server)");
+        }
+        Ok(crate::mast::local_agent())
+    }
+
+    #[cfg(not(any(test, feature = "e2e")))]
+    fn local_agent(_server: &str) -> anyhow::Result<ureq::Agent> {
+        bail!("the server must be {COORDINATOR}")
+    }
+
+    /// The server this client talks to, with its trailing slash.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// `text` with the token, if it appears, replaced.
+    fn scrub(&self, text: &str) -> String {
+        match &self.token {
+            Some(token) => text.replace(token.expose(), "<redacted>"),
+            None => text.to_string(),
+        }
+    }
+
+    fn decorate<B>(&self, request: ureq::RequestBuilder<B>, auth: bool) -> ureq::RequestBuilder<B> {
+        let mut request = request
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+            .header("User-Agent", user_agent());
+        if auth && let Some(token) = &self.token {
+            request = request.header("Authorization", format!("Bearer {}", token.expose()));
+        }
+        request
+    }
+
+    /// One request; the body of a success answer. `body` makes it a POST,
+    /// otherwise `delete` chooses between DELETE and GET.
+    fn call(
+        &self,
+        path: &str,
+        body: Option<Vec<u8>>,
+        delete: bool,
+        auth: bool,
+    ) -> Result<Vec<u8>, ApiError> {
+        if auth && self.token.is_none() {
+            return Err(ApiError::Protocol(
+                "no token: this computer is not linked".into(),
+            ));
+        }
+        let url = format!("{}{path}", self.base);
+        let timeout = Some(REQUEST_TIMEOUT);
+        let outcome = match body {
+            Some(bytes) => {
+                let request = self
+                    .agent
+                    .post(&url)
+                    .config()
+                    .timeout_global(timeout)
+                    .build();
+                self.decorate(request, auth)
+                    .content_type("application/json")
+                    .send(&bytes[..])
+            }
+            None if delete => {
+                let request = self
+                    .agent
+                    .delete(&url)
+                    .config()
+                    .timeout_global(timeout)
+                    .build();
+                self.decorate(request, auth).call()
+            }
+            None => {
+                let request = self
+                    .agent
+                    .get(&url)
+                    .config()
+                    .timeout_global(timeout)
+                    .build();
+                self.decorate(request, auth).call()
+            }
+        };
+        let mut response = outcome.map_err(|e| ApiError::Network(self.scrub(&e.to_string())))?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u32>().ok());
+        if (300..400).contains(&status) {
+            return Err(ApiError::Protocol(
+                "the server answered with a redirect, which is never followed".into(),
+            ));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_vec()
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => {
+                    ApiError::Protocol(format!("response larger than {MAX_RESPONSE_BYTES} bytes"))
+                }
+                other => ApiError::Network(self.scrub(&other.to_string())),
+            })?;
+        if (200..300).contains(&status) {
+            return Ok(bytes);
+        }
+        if status < 200 {
+            return Err(ApiError::Protocol(format!("status {status}")));
+        }
+        let body = serde_json::from_slice::<ErrorBody>(&bytes).unwrap_or(ErrorBody {
+            error: ErrorCode::Unknown,
+            reason: None,
+            min_protocol: None,
+            max_protocol: None,
+            engines: Vec::new(),
+        });
+        Err(ApiError::Http {
+            status,
+            body,
+            retry_after,
+        })
+    }
+
+    fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        auth: bool,
+    ) -> Result<T, ApiError> {
+        let bytes = self.post_unit(path, body, auth)?;
+        self.parse(&bytes)
+    }
+
+    fn post_unit(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        auth: bool,
+    ) -> Result<Vec<u8>, ApiError> {
+        let json = serde_json::to_vec(body).map_err(|e| ApiError::Protocol(e.to_string()))?;
+        self.call(path, Some(json), false, auth)
+    }
+
+    fn parse<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<T, ApiError> {
+        serde_json::from_slice(bytes)
+            .map_err(|e| ApiError::Protocol(self.scrub(&format!("unreadable answer: {e}"))))
+    }
+}
+
+impl Coordinator for HttpCoordinator {
+    fn link_start(&self, req: &LinkRequest) -> Result<LinkStart, ApiError> {
+        self.post("api/v1/compute/link", req, false)
+    }
+
+    fn link_poll(&self, device_code: &str) -> Result<LinkGranted, ApiError> {
+        let req = PollRequest {
+            device_code: device_code.to_string(),
+        };
+        self.post("api/v1/compute/link/poll", &req, false)
+    }
+
+    fn claim(&self, req: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
+        self.post("api/v1/compute/tasks/claim", req, true)
+    }
+
+    fn submit(&self, id: Uuid, sub: &ResultSubmission) -> Result<ResultReceipt, ApiError> {
+        self.post(&format!("api/v1/compute/tasks/{id}/result"), sub, true)
+    }
+
+    fn release(&self, id: Uuid, reason: ReleaseReason) -> Result<(), ApiError> {
+        self.post_unit(
+            &format!("api/v1/compute/tasks/{id}/release"),
+            &ReleaseRequest { reason },
+            true,
+        )
+        .map(|_| ())
+    }
+
+    fn me(&self) -> Result<MeResponse, ApiError> {
+        let bytes = self.call("api/v1/compute/me", None, false, true)?;
+        self.parse(&bytes)
+    }
+
+    fn unlink(&self) -> Result<(), ApiError> {
+        self.call("api/v1/compute/device", None, true, true)
+            .map(|_| ())
+    }
+
+    fn upload_campaign(&self, c: &CampaignFile) -> Result<(), ApiError> {
+        self.post_unit("api/v1/compute/campaigns", c, true)
+            .map(|_| ())
+    }
+
+    fn campaign_state(&self, name: &str, state: &str) -> Result<(), ApiError> {
+        // The name goes into the path: only what a campaign name may hold.
+        let clean = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !clean {
+            return Err(ApiError::Protocol("not a campaign name".into()));
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            state: &'a str,
+        }
+        self.post_unit(
+            &format!("api/v1/compute/campaigns/{name}/state"),
+            &Body { state },
+            true,
+        )
+        .map(|_| ())
+    }
+}
+
+/// Who is talking: program, engine and platform.
+pub fn client_info() -> ClientInfo {
+    ClientInfo {
+        client: format!("naturae-transits {}", env!("CARGO_PKG_VERSION")),
+        engine: transit_core::ALGORITHM.to_string(),
+        platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+    }
+}
+
+/// `naturae-transits/0.1.0 (transit-core 0.4.0; macos-aarch64)`.
+fn user_agent() -> String {
+    let info = client_info();
+    format!(
+        "naturae-transits/{} ({}; {})",
+        env!("CARGO_PKG_VERSION"),
+        info.engine,
+        info.platform
+    )
+}
+
+/// The error to show the volunteer for a failed request, following the
+/// "Errors" table of the protocol. A server that needs another program
+/// version gives an [`UpdateRequired`] (exit code 3).
+pub fn user_error(err: ApiError) -> anyhow::Error {
+    let ApiError::Http {
+        status,
+        body,
+        retry_after,
+    } = &err
+    else {
+        return anyhow::Error::new(err);
+    };
+    let status = *status;
+    match (status, body.error) {
+        (401, _) => {
+            anyhow::anyhow!("This computer is no longer connected: run `naturae-transits link`")
+        }
+        (403, ErrorCode::Blocked) => {
+            anyhow::anyhow!("This account is blocked from volunteer computing")
+        }
+        (403, ErrorCode::NotInTest) => {
+            anyhow::anyhow!("Volunteer computing is not open to this account yet (closed test)")
+        }
+        (403, _) => anyhow::anyhow!("This computer is not allowed to do that"),
+        (404, ErrorCode::Unknown) => {
+            anyhow::anyhow!("Volunteer computing is not switched on at this server")
+        }
+        (409, ErrorCode::EngineMismatch) => {
+            let engines: Vec<String> = body.engines.iter().map(|e| plain(e)).collect();
+            anyhow::Error::new(UpdateRequired(format!(
+                "This server needs engine {}; this program has {}. Update naturae-transits.",
+                if engines.is_empty() {
+                    "another version".to_string()
+                } else {
+                    engines.join(" or ")
+                },
+                transit_core::ALGORITHM
+            )))
+        }
+        (426, _) => {
+            let message = match body.max_protocol {
+                Some(max) if max < PROTOCOL_VERSION => {
+                    "The server is older than this program: try again later.".to_string()
+                }
+                _ => format!(
+                    "This server needs a newer naturae-transits (it speaks protocol {} to {}, \
+                     this program speaks {PROTOCOL_VERSION}). Update the program.",
+                    body.min_protocol.map_or("?".into(), |v| v.to_string()),
+                    body.max_protocol.map_or("?".into(), |v| v.to_string()),
+                ),
+            };
+            anyhow::Error::new(UpdateRequired(message))
+        }
+        (429 | 503, _) => match retry_after {
+            Some(s) => anyhow::anyhow!("The server is busy: try again in {s} seconds"),
+            None => anyhow::anyhow!("The server is busy: try again later"),
+        },
+        (400, ErrorCode::InvalidRequest) => anyhow::anyhow!(
+            "The server did not understand the request (a bug in this program{})",
+            body.reason
+                .as_deref()
+                .map(|r| format!(": {}", plain(r)))
+                .unwrap_or_default()
+        ),
+        _ => anyhow::Error::new(err),
+    }
+}
+
+/// A computer name for the link: the host name, made safe to show.
+pub fn default_label() -> String {
+    let from_env = ["HOSTNAME", "COMPUTERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|v| !v.trim().is_empty());
+    let raw = from_env.or_else(|| {
+        let out = std::process::Command::new("hostname").output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    });
+    let label = transit_protocol::clean_label(raw.as_deref().unwrap_or(""));
+    debug_assert!(label.chars().count() <= MAX_LABEL_CHARS);
+    label
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::http_stub::{Reply, Stub};
+
+    pub const TOKEN: &str = "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0";
+
+    fn routes(entries: Vec<(&str, Reply)>) -> Stub {
+        Stub::start(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+
+    fn client(stub: &Stub) -> HttpCoordinator {
+        HttpCoordinator::new(&stub.base(), Some(TOKEN.to_string())).unwrap()
+    }
+
+    fn claim_request() -> ClaimRequest {
+        ClaimRequest {
+            client: client_info(),
+        }
+    }
+
+    #[test]
+    fn token_shape_is_checked_without_echoing_it() {
+        assert!(Secret::parse(TOKEN).is_ok());
+        for bad in [
+            "",
+            "nct_short",
+            "abc_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0",
+            "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop\n",
+        ] {
+            let err = Secret::parse(bad).unwrap_err().to_string();
+            assert!(!err.contains(bad) || bad.is_empty());
+        }
+    }
+
+    #[test]
+    fn http_server_refused_unless_loopback() {
+        for refused in [
+            "http://example.com/",
+            "http://naturae.wiki/",
+            "https://evil.example/",
+            "http://localhost:8080/",
+            "http://127.0.0.1.evil.example:80/",
+            "http://127.0.0.1:0/",
+            "http://127.0.0.1:80",
+            "http://127.0.0.1:80/x/",
+        ] {
+            assert!(HttpCoordinator::new(refused, None).is_err(), "{refused}");
+        }
+        assert!(HttpCoordinator::new("http://127.0.0.1:8123/", None).is_ok());
+        assert!(HttpCoordinator::new(COORDINATOR, None).is_ok());
+    }
+
+    #[test]
+    fn redirect_from_server_is_error() {
+        let stub = routes(vec![
+            (
+                "/api/v1/compute/tasks/claim",
+                Reply::redirect("http://127.0.0.1:9/elsewhere"),
+            ),
+            ("/elsewhere", Reply::ok("{}")),
+        ]);
+        let err = client(&stub).claim(&claim_request()).unwrap_err();
+        assert!(matches!(err, ApiError::Protocol(_)), "{err:?}");
+        assert_eq!(stub.seen().len(), 1);
+    }
+
+    #[test]
+    fn oversized_response_is_error() {
+        let stub = routes(vec![("/api/v1/compute/me", Reply::ok(vec![b' '; 2 << 20]))]);
+        let err = client(&stub).me().unwrap_err();
+        assert!(matches!(err, ApiError::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("larger"));
+    }
+
+    #[test]
+    fn error_body_parsed() {
+        let stub = routes(vec![(
+            "/api/v1/compute/tasks/claim",
+            Reply::new(
+                426,
+                r#"{"error":"upgrade_required","min_protocol":2,"max_protocol":3}"#,
+            ),
+        )]);
+        match client(&stub).claim(&claim_request()).unwrap_err() {
+            ApiError::Http { status, body, .. } => {
+                assert_eq!(status, 426);
+                assert_eq!(body.error, ErrorCode::UpgradeRequired);
+                assert_eq!(body.min_protocol, Some(2));
+                assert_eq!(body.max_protocol, Some(3));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn retry_after_header_is_kept() {
+        let mut reply = Reply::new(503, r#"{"error":"unavailable"}"#);
+        reply.headers.push(("Retry-After".into(), "30".into()));
+        let stub = routes(vec![("/api/v1/compute/me", reply)]);
+        match client(&stub).me().unwrap_err() {
+            ApiError::Http { retry_after, .. } => assert_eq!(retry_after, Some(30)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_error_code_is_unknown() {
+        let stub = routes(vec![
+            (
+                "/api/v1/compute/tasks/claim",
+                Reply::new(400, r#"{"error":"something_from_the_future","extra":1}"#),
+            ),
+            ("/api/v1/compute/me", Reply::new(404, "")),
+        ]);
+        let api = client(&stub);
+        match api.claim(&claim_request()).unwrap_err() {
+            ApiError::Http { body, .. } => assert_eq!(body.error, ErrorCode::Unknown),
+            other => panic!("{other:?}"),
+        }
+        // An empty 404 (compute off) is an error body of its own kind too.
+        match api.me().unwrap_err() {
+            ApiError::Http { status, body, .. } => {
+                assert_eq!((status, body.error), (404, ErrorCode::Unknown));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn token_not_in_debug_output() {
+        let api = HttpCoordinator::new("http://127.0.0.1:1/", Some(TOKEN.to_string())).unwrap();
+        let shown = format!("{api:?} {:?}", Secret::parse(TOKEN).unwrap());
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert!(!shown.contains("ABCDEFGH"), "{shown}");
+        assert!(shown.contains("redacted"));
+    }
+
+    #[test]
+    fn token_is_scrubbed_from_errors() {
+        let stub = routes(vec![(
+            "/api/v1/compute/me",
+            Reply::ok(format!("not json {TOKEN}")),
+        )]);
+        let err = client(&stub).me().unwrap_err().to_string();
+        assert!(!err.contains(TOKEN), "{err}");
+    }
+
+    #[test]
+    fn requests_carry_protocol_header_and_user_agent() {
+        let stub = routes(vec![
+            (
+                "/api/v1/compute/tasks/claim",
+                Reply::ok(r#"{"task":null,"retry_after":900}"#),
+            ),
+            (
+                "/api/v1/compute/link",
+                Reply::new(400, r#"{"error":"invalid_request"}"#),
+            ),
+        ]);
+        let api = client(&stub);
+        let answer = api.claim(&claim_request()).unwrap();
+        assert_eq!(answer.retry_after, Some(900));
+        let _ = api.link_start(&LinkRequest {
+            device: "x".into(),
+            scope: transit_protocol::Scope::Volunteer,
+            client: client_info(),
+        });
+        let seen = stub.requests();
+        for request in &seen {
+            assert_eq!(request.header(PROTOCOL_HEADER), Some("1"));
+            let agent = request.header("user-agent").unwrap();
+            assert!(agent.starts_with("naturae-transits/"), "{agent}");
+            assert!(agent.contains("transit-core"), "{agent}");
+        }
+        // The token goes with authenticated calls only.
+        assert_eq!(
+            seen[0].header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str())
+        );
+        assert_eq!(seen[1].header("authorization"), None);
+    }
+
+    #[test]
+    fn unlink_is_a_delete_and_release_posts_its_reason() {
+        let id = Uuid::nil();
+        let stub = routes(vec![
+            ("/api/v1/compute/device", Reply::new(204, "")),
+            (
+                &format!("/api/v1/compute/tasks/{id}/release"),
+                Reply::ok("{}"),
+            ),
+        ]);
+        let api = client(&stub);
+        api.unlink().unwrap();
+        api.release(id, ReleaseReason::BadFile).unwrap();
+        let seen = stub.requests();
+        assert_eq!(seen[0].method, "DELETE");
+        assert_eq!(seen[1].method, "POST");
+        assert_eq!(
+            String::from_utf8_lossy(&seen[1].body),
+            r#"{"reason":"bad_file"}"#
+        );
+    }
+
+    #[test]
+    fn campaign_names_cannot_escape_the_path() {
+        let stub = routes(vec![]);
+        let api = client(&stub);
+        for bad in ["", "../x", "a/b", "A", "a?b", "a b"] {
+            assert!(api.campaign_state(bad, "paused").is_err(), "{bad}");
+        }
+        assert!(stub.seen().is_empty());
+    }
+
+    #[test]
+    fn update_required_and_hints_for_the_volunteer() {
+        let http = |status, body: &str| ApiError::Http {
+            status,
+            body: serde_json::from_str(body).unwrap(),
+            retry_after: None,
+        };
+        let e = user_error(http(
+            426,
+            r#"{"error":"upgrade_required","min_protocol":2,"max_protocol":3}"#,
+        ));
+        assert!(e.downcast_ref::<UpdateRequired>().is_some());
+        let e = user_error(http(
+            409,
+            r#"{"error":"engine_mismatch","engines":["transit-core 9.9.9\u001b[2J"]}"#,
+        ));
+        let text = e.to_string();
+        assert!(e.downcast_ref::<UpdateRequired>().is_some());
+        assert!(
+            text.contains("transit-core 9.9.9") && !text.contains('\u{1b}'),
+            "{text}"
+        );
+        let e = user_error(http(401, r#"{"error":"invalid_token"}"#));
+        assert!(e.to_string().contains("naturae-transits link"));
+        assert!(e.downcast_ref::<UpdateRequired>().is_none());
+        // A client newer than the server is told to wait, not to update.
+        let e = user_error(http(
+            426,
+            r#"{"error":"upgrade_required","min_protocol":0,"max_protocol":0}"#,
+        ));
+        assert!(e.to_string().contains("older than this program"));
+    }
+
+    #[test]
+    fn server_text_is_stripped_of_controls() {
+        assert_eq!(plain("a\u{1b}[31mb\u{202e}c\n"), "a[31mbc");
+        assert_eq!(plain(&"x".repeat(500)).len(), MAX_SHOWN_CHARS);
+    }
+
+    #[test]
+    fn sequences_are_not_needed_for_plain_routes() {
+        // Guards the stub helper used by the link tests.
+        let mut map = HashMap::new();
+        map.insert("/a".to_string(), vec![Reply::ok("1"), Reply::ok("2")]);
+        let stub = Stub::start_sequences(map);
+        let get = |n: usize| {
+            let agent = crate::mast::local_agent();
+            let _ = n;
+            agent
+                .get(format!("{}a", stub.base()))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_to_string()
+                .unwrap()
+        };
+        assert_eq!(
+            (get(0), get(1), get(2)),
+            ("1".into(), "2".into(), "2".into())
+        );
+    }
+}
