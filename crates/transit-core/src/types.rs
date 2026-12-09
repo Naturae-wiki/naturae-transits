@@ -129,7 +129,7 @@ impl Default for Params {
             edge_days: 0.5,
             noise_min_windows: 100,
             detection_noise: DetectionNoise::Whole,
-            vetting_noise: VettingNoise::Whole,
+            vetting_noise: VettingNoise::MaskedBoth,
             variable_snr_min: 30.0,
             variable_min_events: 5,
         }
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(p.edge_days, 0.5);
         assert_eq!(p.noise_min_windows, 100);
         assert_eq!(p.detection_noise, DetectionNoise::Whole);
-        assert_eq!(p.vetting_noise, VettingNoise::Whole);
+        assert_eq!(p.vetting_noise, VettingNoise::MaskedBoth);
         assert_eq!(p.variable_snr_min, 30.0);
         assert_eq!(p.variable_min_events, 5);
     }

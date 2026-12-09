@@ -222,9 +222,9 @@ mod tests {
     // A change to either digest below means the engine's output changed,
     // which requires bumping `ALGORITHM` in `lib.rs`. These values must be
     // identical on Linux, macOS and Windows.
-    const FIXTURE_DIGEST: &str = "0e2c5118c779810dd5c7693357be85165954164241ed29e679785218ed1b0931";
+    const FIXTURE_DIGEST: &str = "d6df6aab809f8a8210b5a760f8729f868f391dcbb95486071ecd056e9aafd109";
     const SYNTHETIC_DIGEST: &str =
-        "2cc6456ba6235ef47616b8ea938e5c6dbdfc3f2ac70042d8e993354544abdec6";
+        "6768fc325b1523ad87cd917b3f706be3fb6f411fdcc2dd0889527e3ccd1c7e5d";
 
     fn sector_file(tic: u64, sector: u16, start: f64, seed: u64, inject: bool) -> Vec<u8> {
         let mut lc: LightCurve = flat_curve(start, 27.0, 2.0, 5e-4, seed);
@@ -562,8 +562,8 @@ mod tests {
 
     /// With `edge_days = 0` the fixture gives the report of engine 0.2,
     /// bit for bit, except for the vetting changes: `odd_even_sigma` and
-    /// `secondary_snr` divided by F, the new `max_event_depth` and the new
-    /// sector `noise_factor`.
+    /// `secondary_snr` divided by the vetting F, the new `max_event_depth`,
+    /// `vetting_noise_factor` and sector `noise_factor`.
     #[test]
     fn edge_days_zero_reproduces_0_2_on_the_fixture() {
         use serde_json::Value;
@@ -576,7 +576,9 @@ mod tests {
         let mut new = serde_json::to_value(&r).unwrap();
         assert_eq!(r.periodic.len(), 1);
         let s = &r.periodic[0];
-        let f = s.noise_factor;
+        // The checks are divided by the vetting factor (MaskedBoth by
+        // default), the snr by the detection one.
+        let f = s.vetting_noise_factor;
         let old_s = &old["periodic"][0];
         let old_f = |k: &str| old_s[k].as_f64().unwrap();
         assert_eq!(
