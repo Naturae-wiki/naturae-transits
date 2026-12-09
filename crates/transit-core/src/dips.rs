@@ -1,6 +1,7 @@
 //! Single-dip search.
 
 use crate::bls::{box_fit, weighted};
+use crate::edges::Edges;
 use crate::noise::{BoxStat, Prefix, box_series, factor_of};
 use crate::types::SingleDip;
 use crate::vet::has_gap_near;
@@ -18,10 +19,11 @@ struct Candidate {
 
 /// Finds one-off dips: a box of every trial duration is centred on every
 /// point (the single-box series of [`crate::noise`]); its `snr` is divided
-/// by the noise factor of that duration; windows with corrected
-/// `snr >= single_snr_min` are taken best first, skipping those that
-/// overlap an accepted one, up to `max_single_dips`. The result is sorted
-/// by time.
+/// by the noise factor of that duration (measured on the whole series);
+/// windows whose centre is at an orbit edge ([`crate::edges`]) are dropped;
+/// the others with corrected `snr >= single_snr_min` are taken best first,
+/// skipping those that overlap an accepted one, up to `max_single_dips`.
+/// The result is sorted by time.
 pub fn search(
     sector: u16,
     lc: &LightCurve,
@@ -35,6 +37,7 @@ pub fn search(
         return Vec::new();
     };
     let prefix = Prefix::new(&d);
+    let edges = Edges::new(lc, p);
 
     let mut found: Vec<Candidate> = Vec::new();
     for &hours in &p.single_durations_hours {
@@ -43,7 +46,7 @@ pub fn search(
         let noise_factor = factor_of(&series);
         for b in series {
             let snr = b.snr / noise_factor;
-            if snr.is_finite() && snr >= p.single_snr_min {
+            if snr.is_finite() && snr >= p.single_snr_min && !edges.at_edge(b.t0) {
                 found.push(Candidate {
                     snr,
                     t0: b.t0,
@@ -168,6 +171,7 @@ mod tests {
             secondary_snr: 0.0,
             shape_ratio: 0.0,
             gap_fraction: 0.0,
+            max_event_depth: 0.0,
             flags: Vec::new(),
         }
     }
@@ -264,6 +268,77 @@ mod tests {
         assert_eq!(dips.len(), 1, "{dips:?}");
         assert!((dips[0].t0_btjd - 13.3).abs() < 0.05);
         assert!(dips[0].near_gap);
+    }
+
+    /// `lc` without the points in `[a, b)`.
+    fn cut(lc: &LightCurve, a: f64, b: f64) -> LightCurve {
+        let keep: Vec<usize> = (0..lc.time.len())
+            .filter(|&i| !(a <= lc.time[i] && lc.time[i] < b))
+            .collect();
+        LightCurve {
+            time: keep.iter().map(|&i| lc.time[i]).collect(),
+            flux: keep.iter().map(|&i| lc.flux[i]).collect(),
+            flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
+        }
+    }
+
+    #[test]
+    fn dips_at_orbit_edges_are_dropped() {
+        // Orbits [0, 12) and [13.2, 27): a dip 0.1 d after the second
+        // starts, two well inside.
+        let mut lc = curve(5);
+        for t in [13.3, 15.0, 20.0] {
+            inject_box(&mut lc, 1000.0, t, DURATION, DEPTH);
+        }
+        let lc = cut(&lc, 12.0, 13.2);
+        let at = |edge_days: f64| {
+            let p = Params {
+                edge_days,
+                ..Params::default()
+            };
+            search(3, &lc, None, &p)
+        };
+        let near = |dips: &[SingleDip], t: f64| {
+            dips.iter().find(|d| (d.t0_btjd - t).abs() < 0.05).cloned()
+        };
+        let all = at(0.0);
+        assert!(near(&all, 13.3).is_some(), "{all:?}");
+        for edge_days in [0.25, 0.5] {
+            let some = at(edge_days);
+            assert!(
+                some.iter().all(|d| d.t0_btjd - 13.2 >= edge_days),
+                "{edge_days}: {some:?}"
+            );
+            // The dips inside are the same records: F unchanged.
+            for t in [15.0, 20.0] {
+                assert!(near(&some, t).is_some(), "{edge_days}: {some:?}");
+                assert_eq!(near(&some, t), near(&all, t));
+            }
+        }
+        // Disabled rule: identical to no rule.
+        for off in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(at(off), all);
+        }
+    }
+
+    #[test]
+    fn edge_candidate_does_not_hide_an_overlapping_one() {
+        // A deep dip right at the start of the second orbit and a shallower
+        // one overlapping it further in: with the rule the second is kept.
+        let mut lc = curve(6);
+        inject_box(&mut lc, 1000.0, 13.25, DURATION, 3.0 * DEPTH);
+        inject_box(&mut lc, 1000.0, 13.45, DURATION, DEPTH);
+        let lc = cut(&lc, 12.0, 13.2);
+        let p = Params {
+            edge_days: 0.2,
+            ..Params::default()
+        };
+        let dips = search(3, &lc, None, &p);
+        assert!(dips.iter().all(|d| d.t0_btjd - 13.2 >= 0.2), "{dips:?}");
+        assert!(
+            dips.iter().any(|d| (d.t0_btjd - 13.45).abs() < 0.1),
+            "{dips:?}"
+        );
     }
 
     #[test]

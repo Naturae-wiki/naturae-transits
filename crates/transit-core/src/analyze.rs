@@ -2,11 +2,15 @@
 
 use sha2::{Digest, Sha256};
 
+use crate::edges::Edges;
 use crate::fits::FitsError;
 use crate::types::{
     LightCurve, Params, PeriodicSignal, Report, SectorData, SectorStatus, SectorSummary, SingleDip,
 };
-use crate::{bls, dips, events, fits, prepare, vet};
+use crate::{bls, dips, events, fits, noise, prepare, vet};
+
+/// Box duration of the sector noise factor: 2 hours.
+pub const SECTOR_NOISE_DURATION_DAYS: f64 = 2.0 / 24.0;
 
 /// Why a star could not be analysed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -34,12 +38,16 @@ pub struct SectorAnalysis {
     pub baseline_days: f64,
     pub signal: Option<PeriodicSignal>,
     pub dips: Vec<SingleDip>,
+    /// Noise factor of a 2-hour box ([`SECTOR_NOISE_DURATION_DAYS`]) on the
+    /// cleaned curve; 1 when the sector has insufficient data.
+    pub noise_factor: f64,
     /// The cleaned curve; `None` when the sector has insufficient data.
     pub clean: Option<LightCurve>,
 }
 
 /// The per-sector pipeline: clean; noise-aware box search, threshold on the
-/// corrected snr, two-event rule, vetting; dips.
+/// corrected snr, two-event rule over the events not at an orbit edge
+/// ([`crate::edges`]), vetting; dips; the sector noise factor.
 pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
     let Some(lc) = prepare::clean_sector(raw, p) else {
         return SectorAnalysis {
@@ -48,6 +56,7 @@ pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
             baseline_days: 0.0,
             signal: None,
             dips: Vec::new(),
+            noise_factor: 1.0,
             clean: None,
         };
     };
@@ -55,20 +64,24 @@ pub fn analyze_sector(raw: &SectorData, p: &Params) -> SectorAnalysis {
         (Some(first), Some(last)) => last - first,
         _ => 0.0,
     };
+    let edges = Edges::new(&lc, p);
     let signal = bls::search_noise_aware(&lc, p)
         .filter(|na| na.snr >= p.periodic_snr_min)
         .filter(|na| {
             let k = &na.peak;
-            events::two_event_ok(&events::events(&lc, k.period, k.t0, k.duration, p), p)
+            let all = events::events(&lc, k.period, k.t0, k.duration, p);
+            events::two_event_ok(&events::away_from_edges(&all, k.period, k.t0, &edges), p)
         })
         .map(|na| vet::vet_periodic(raw.sector, &lc, &na.peak, na.noise_factor, p));
     let dips = dips::search(raw.sector, &lc, signal.as_ref(), p);
+    let noise_factor = noise::noise_factor(&lc, SECTOR_NOISE_DURATION_DAYS, p);
     SectorAnalysis {
         status: SectorStatus::Analysed,
         n_points: lc.time.len(),
         baseline_days,
         signal,
         dips,
+        noise_factor,
         clean: Some(lc),
     }
 }
@@ -113,6 +126,7 @@ pub fn analyze(files: &[&[u8]], p: &Params) -> Result<Report, AnalyzeError> {
             status: a.status,
             n_points: a.n_points,
             baseline_days: a.baseline_days,
+            noise_factor: a.noise_factor,
         });
         dips.extend(a.dips);
         periodic.extend(a.signal);
@@ -165,9 +179,9 @@ mod tests {
     // A change to either digest below means the engine's output changed,
     // which requires bumping `ALGORITHM` in `lib.rs`. These values must be
     // identical on Linux, macOS and Windows.
-    const FIXTURE_DIGEST: &str = "faaaf6585d2a577c25f3a43b9f2cf7886042d49510d3d9799cafa6760d9c8ad9";
+    const FIXTURE_DIGEST: &str = "2c8aaee3e406f7ac4db55149b4827235bc2299040639bfa449f6f79eadc34d78";
     const SYNTHETIC_DIGEST: &str =
-        "5a0ad1a989eea0c4879c621c2d2b2f7fefcad18b7bd1847c0aab953daa7e3d5b";
+        "7075bc04e7c85c7315a0a97412ec00e0f5dbb4dcb933fe3f360f69435c3470fa";
 
     fn sector_file(tic: u64, sector: u16, start: f64, seed: u64, inject: bool) -> Vec<u8> {
         let mut lc: LightCurve = flat_curve(start, 27.0, 2.0, 5e-4, seed);
@@ -438,6 +452,110 @@ mod tests {
         assert!(na.peak.snr < white.snr);
         assert!((na.peak.period - 2.3).abs() / 2.3 < 0.01, "{na:?}");
         assert!(na.snr >= p.periodic_snr_min, "{na:?}");
+    }
+
+    /// A star with two orbits, [1325, 1337.5] and [1339, 1351] (2-min
+    /// cadence), and a box of 12 d: two events, at 1327.1 (mid-orbit) and
+    /// at 1339.1, 0.1 d after the second orbit starts.
+    fn edge_star() -> SectorData {
+        let mut lc = flat_curve(1325.0, 26.0, 2.0, 5e-4, 41);
+        inject_box(&mut lc, 12.0, 1327.1, 0.125, 0.003);
+        let keep: Vec<usize> = (0..lc.time.len())
+            .filter(|&i| !(lc.time[i] > 1337.5 && lc.time[i] < 1339.0))
+            .collect();
+        sector(LightCurve {
+            time: keep.iter().map(|&i| lc.time[i]).collect(),
+            flux: keep.iter().map(|&i| lc.flux[i]).collect(),
+            flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
+        })
+    }
+
+    fn with_edge(edge_days: f64) -> Params {
+        Params {
+            edge_days,
+            ..Params::default()
+        }
+    }
+
+    #[test]
+    fn an_event_at_an_orbit_edge_does_not_count() {
+        let raw = edge_star();
+        let off = analyze_sector(&raw, &with_edge(0.0));
+        let s = off.signal.as_ref().expect("signal without the edge rule");
+        assert!((s.period_days - 12.0).abs() / 12.0 < 0.01, "{s:?}");
+        let near = |a: &SectorAnalysis, t: f64| a.dips.iter().any(|d| (d.t0_btjd - t).abs() < 0.05);
+        assert!(near(&off, 1327.1) && near(&off, 1339.1), "{:?}", off.dips);
+
+        // 0.1 d from the start of the orbit: at an edge for 0.25, not for
+        // 0.05.
+        let on = analyze_sector(&raw, &with_edge(0.25));
+        assert_eq!(on.signal, None);
+        assert!(near(&on, 1327.1) && !near(&on, 1339.1), "{:?}", on.dips);
+        assert!(on.dips.iter().all(|d| !d.matches_periodic));
+        let short = analyze_sector(&raw, &with_edge(0.05));
+        assert_eq!(short.signal, off.signal);
+        assert_eq!(short.dips, off.dips);
+
+        // F, the cleaned curve and the counts are not touched by the rule.
+        assert_eq!(on.noise_factor.to_bits(), off.noise_factor.to_bits());
+        assert_eq!(on.clean, off.clean);
+        assert_eq!(on.n_points, off.n_points);
+    }
+
+    #[test]
+    fn sector_noise_factor_is_f_at_two_hours() {
+        let p = Params::default();
+        let raw = sector(wiggly(51, 0.7));
+        let a = analyze_sector(&raw, &p);
+        let lc = a.clean.as_ref().unwrap();
+        let f = noise::noise_factor(lc, 2.0 / 24.0, &p);
+        assert!(f > 1.5, "{f}");
+        assert_eq!(a.noise_factor.to_bits(), f.to_bits());
+        let nan = nan_file(5, 1);
+        let r = analyze(&[&nan], &p).unwrap();
+        assert_eq!(r.sectors[0].noise_factor, 1.0);
+        assert_eq!(r.sectors[0].status, SectorStatus::InsufficientData);
+    }
+
+    /// With `edge_days = 0` the fixture gives the report of engine 0.2,
+    /// bit for bit, except for the vetting changes: `odd_even_sigma` and
+    /// `secondary_snr` divided by F, the new `max_event_depth` and the new
+    /// sector `noise_factor`.
+    #[test]
+    fn edge_days_zero_reproduces_0_2_on_the_fixture() {
+        use serde_json::Value;
+        let old: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/pimen_s0001_report_0.2.json"
+        ))
+        .unwrap();
+        assert_eq!(old["algorithm"], "transit-core 0.2.0");
+        let r = analyze(&[FIXTURE], &with_edge(0.0)).unwrap();
+        let mut new = serde_json::to_value(&r).unwrap();
+        assert_eq!(r.periodic.len(), 1);
+        let s = &r.periodic[0];
+        let f = s.noise_factor;
+        let old_s = &old["periodic"][0];
+        let old_f = |k: &str| old_s[k].as_f64().unwrap();
+        assert_eq!(
+            s.odd_even_sigma.to_bits(),
+            (old_f("odd_even_sigma") / f).to_bits()
+        );
+        assert_eq!(
+            s.secondary_snr.to_bits(),
+            (old_f("secondary_snr") / f).to_bits()
+        );
+        assert!((s.max_event_depth - s.depth).abs() < 2e-4, "{s:?}");
+        assert!(s.flags.is_empty());
+        let sig = new["periodic"][0].as_object_mut().unwrap();
+        sig.insert("odd_even_sigma".into(), old_s["odd_even_sigma"].clone());
+        sig.insert("secondary_snr".into(), old_s["secondary_snr"].clone());
+        assert!(sig.remove("max_event_depth").is_some());
+        let sec = new["sectors"][0].as_object_mut().unwrap();
+        assert!(sec.remove("noise_factor").is_some());
+        for k in ["tic", "sectors", "periodic", "dips"] {
+            assert_eq!(new[k], old[k], "{k}");
+        }
+        assert!(!r.dips.is_empty());
     }
 
     #[test]

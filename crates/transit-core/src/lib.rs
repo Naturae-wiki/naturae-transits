@@ -3,6 +3,7 @@
 pub mod analyze;
 pub mod bls;
 pub mod dips;
+pub mod edges;
 pub mod events;
 pub mod fits;
 pub mod noise;
@@ -14,4 +15,4 @@ pub mod vet;
 pub use types::*;
 
 /// Identifies the algorithm version in every report.
-pub const ALGORITHM: &str = "transit-core 0.2.0";
+pub const ALGORITHM: &str = "transit-core 0.3.0";

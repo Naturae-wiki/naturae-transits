@@ -21,8 +21,10 @@ pub struct LightCurve {
     pub flux_err: Vec<f64>,
 }
 
-/// Tunable parameters of the search and the vetting checks.
+/// Tunable parameters of the search and the vetting checks. Read from JSON,
+/// every field is required and unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Params {
     pub min_points: usize,
     pub detrend_window_days: f64,
@@ -53,6 +55,13 @@ pub struct Params {
     /// Fewest points a box centred on a point must hold to enter the
     /// single-box statistic (noise factor and dip search).
     pub noise_min_points: usize,
+    /// A step between consecutive times of the cleaned curve longer than
+    /// this ends a segment ([`crate::edges`]).
+    pub segment_gap_days: f64,
+    /// Events of the two-event rule and single-dip candidates centred
+    /// closer than this to a segment end are not counted
+    /// ([`crate::edges`]); not finite and positive disables the rule.
+    pub edge_days: f64,
 }
 
 impl Default for Params {
@@ -80,6 +89,8 @@ impl Default for Params {
             event_depth_ratio_min: 0.5,
             cadence_minutes: 2.0,
             noise_min_points: 5,
+            segment_gap_days: 0.5,
+            edge_days: 0.0,
         }
     }
 }
@@ -97,6 +108,9 @@ pub struct SectorSummary {
     pub status: SectorStatus,
     pub n_points: usize,
     pub baseline_days: f64,
+    /// Noise factor `F` of a 2-hour box on the cleaned curve
+    /// ([`crate::noise`]); 1 when the sector has insufficient data.
+    pub noise_factor: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,11 +142,16 @@ pub struct PeriodicSignal {
     pub n_transits: u32,
     pub odd_depth: f64,
     pub even_depth: f64,
+    /// Leave-one-event-out odd/even sigma divided by `noise_factor`.
     pub odd_even_sigma: f64,
     pub secondary_depth: f64,
+    /// White snr of the box at half phase divided by `noise_factor`.
     pub secondary_snr: f64,
     pub shape_ratio: f64,
     pub gap_fraction: f64,
+    /// Depth of the deepest event with `cover >= event_cover_min`
+    /// ([`crate::events`]); 0 when there is no such event.
+    pub max_event_depth: f64,
     pub flags: Vec<Flag>,
 }
 
@@ -202,6 +221,7 @@ mod tests {
             secondary_snr: 0.0,
             shape_ratio: 1.0,
             gap_fraction: 0.1,
+            max_event_depth: 0.011,
             flags,
         }
     }
@@ -231,6 +251,26 @@ mod tests {
         assert_eq!(p.event_depth_ratio_min, 0.5);
         assert_eq!(p.cadence_minutes, 2.0);
         assert_eq!(p.noise_min_points, 5);
+        assert_eq!(p.segment_gap_days, 0.5);
+        assert_eq!(p.edge_days, 0.0);
+    }
+
+    #[test]
+    fn params_json_is_complete_and_strict() {
+        let p = Params::default();
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Params>(&json).unwrap(), p);
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["edge_days"] = serde_json::json!(0.25);
+        let q: Params = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(q.edge_days, 0.25);
+        // Unknown and missing fields are refused.
+        v["edge_day"] = serde_json::json!(0.1);
+        assert!(serde_json::from_value::<Params>(v.clone()).is_err());
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("edge_day");
+        obj.remove("segment_gap_days");
+        assert!(serde_json::from_value::<Params>(v).is_err());
     }
 
     #[test]
@@ -245,6 +285,7 @@ mod tests {
                 status: SectorStatus::Analysed,
                 n_points: 17000,
                 baseline_days: 26.5,
+                noise_factor: 1.3,
             }],
             periodic: vec![signal(vec![Flag::VShaped, Flag::FewTransits])],
             dips: vec![SingleDip {

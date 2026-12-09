@@ -1,9 +1,13 @@
 //! Checks on a periodic signal: transit count, odd/even depths, secondary
-//! eclipse, shape and gap coverage. Depths are measured against the median
-//! level with the weights of [`crate::bls`]. `odd_depth` and `even_depth`
-//! pool every in-box point of each parity; `odd_even_sigma` is the
-//! leave-one-event-out minimum of [`odd_even_loo`], over the events of
-//! [`crate::events`].
+//! eclipse, shape, gap coverage and depth. Depths are measured against the
+//! median level with the weights of [`crate::bls`]. `odd_depth` and
+//! `even_depth` pool every in-box point of each parity; `odd_even_sigma` is
+//! the leave-one-event-out minimum of [`odd_even_loo`], over the events of
+//! [`crate::events`]. `odd_even_sigma` and `secondary_snr` are divided by
+//! the noise factor of the box duration, as the detection `snr` is (a
+//! factor that is not finite and positive counts as 1 there). `TooDeep`
+//! fires when the box depth, or the depth of the deepest event with
+//! `cover >= event_cover_min` ([`max_event_depth`]), exceeds `depth_max`.
 
 use crate::bls::{BlsPeak, box_fit, box_stats, weighted};
 use crate::events::{Event, events};
@@ -22,6 +26,7 @@ struct Metrics {
     secondary_snr: f64,
     shape_ratio: f64,
     gap_fraction: f64,
+    max_event_depth: f64,
 }
 
 impl Metrics {
@@ -35,12 +40,14 @@ impl Metrics {
             secondary_snr: 0.0,
             shape_ratio: 1.0,
             gap_fraction: 0.0,
+            max_event_depth: 0.0,
         }
     }
 }
 
 /// Runs the checks on the peak found by the box search. `peak` holds the
-/// white statistics; the reported `snr` is `peak.snr / noise_factor`.
+/// white statistics; the reported `snr` is `peak.snr / noise_factor`, and
+/// `odd_even_sigma` and `secondary_snr` are divided by the same factor.
 pub fn vet_periodic(
     sector: u16,
     lc: &LightCurve,
@@ -48,7 +55,14 @@ pub fn vet_periodic(
     noise_factor: f64,
     p: &Params,
 ) -> PeriodicSignal {
-    let m = metrics(lc, peak, p);
+    let mut m = metrics(lc, peak, p);
+    let f = if noise_factor > 0.0 && noise_factor.is_finite() {
+        noise_factor
+    } else {
+        1.0
+    };
+    m.odd_even_sigma /= f;
+    m.secondary_snr /= f;
     let mut flags = Vec::new();
     if m.odd_even_sigma > p.odd_even_sigma_max {
         flags.push(Flag::OddEvenMismatch);
@@ -59,7 +73,7 @@ pub fn vet_periodic(
     if m.shape_ratio > p.shape_ratio_max {
         flags.push(Flag::VShaped);
     }
-    if peak.depth > p.depth_max {
+    if peak.depth > p.depth_max || m.max_event_depth > p.depth_max {
         flags.push(Flag::TooDeep);
     }
     if m.gap_fraction > p.gap_fraction_max {
@@ -87,6 +101,7 @@ pub fn vet_periodic(
         secondary_snr: m.secondary_snr,
         shape_ratio: m.shape_ratio,
         gap_fraction: m.gap_fraction,
+        max_event_depth: m.max_event_depth,
         flags,
     }
 }
@@ -152,7 +167,9 @@ fn metrics(lc: &LightCurve, peak: &BlsPeak, p: &Params) -> Metrics {
         m.odd_depth = od;
         m.even_depth = ed;
     }
-    m.odd_even_sigma = odd_even_loo(&events(lc, period, t0, duration, p));
+    let ev = events(lc, period, t0, duration, p);
+    m.odd_even_sigma = odd_even_loo(&ev);
+    m.max_event_depth = max_event_depth(&ev, p);
 
     let (sd, se) = box_stats(lc, period, t0 + period / 2.0, duration);
     m.secondary_depth = sd;
@@ -166,6 +183,21 @@ fn metrics(lc: &LightCurve, peak: &BlsPeak, p: &Params) -> Metrics {
 
     m.gap_fraction = gap_fraction(lc, period, t0, duration, p);
     m
+}
+
+/// Depth of the deepest event with `cover >= event_cover_min` and a finite
+/// depth; 0 when there is none.
+pub(crate) fn max_event_depth(events: &[Event], p: &Params) -> f64 {
+    let mut deepest: Option<f64> = None;
+    for e in events {
+        if e.cover >= p.event_cover_min
+            && e.depth.is_finite()
+            && deepest.is_none_or(|d| e.depth > d)
+        {
+            deepest = Some(e.depth);
+        }
+    }
+    deepest.unwrap_or(0.0)
 }
 
 /// Odd/even sigma without each event in turn, the smallest of them:
@@ -302,6 +334,117 @@ mod tests {
         assert_eq!(s.noise_factor, 2.5);
         assert_eq!(s.snr, 8.0);
         assert_eq!(s.depth_err, 1e-5);
+    }
+
+    #[test]
+    fn binary_checks_are_divided_by_the_noise_factor() {
+        let p = Params::default();
+        let mut lc = curve(12);
+        inject_box(&mut lc, 2.0 * PERIOD, T0, DURATION, 0.004);
+        inject_box(&mut lc, 2.0 * PERIOD, T0 + PERIOD, DURATION, 0.002);
+        inject_box(&mut lc, PERIOD, T0 + PERIOD / 2.0, DURATION, 0.001);
+        let pk = peak(PERIOD, T0, 0.003);
+        let white = vet_periodic(7, &lc, &pk, 1.0, &p);
+        assert!(white.flags.contains(&Flag::OddEvenMismatch), "{white:?}");
+        assert!(white.flags.contains(&Flag::SecondaryEclipse), "{white:?}");
+        let f = 1e3;
+        let s = vet_periodic(7, &lc, &pk, f, &p);
+        assert_eq!(
+            s.odd_even_sigma.to_bits(),
+            (white.odd_even_sigma / f).to_bits()
+        );
+        assert_eq!(
+            s.secondary_snr.to_bits(),
+            (white.secondary_snr / f).to_bits()
+        );
+        // Thresholds unchanged: a large factor removes both flags; the
+        // depths are not scaled.
+        assert!(!s.flags.contains(&Flag::OddEvenMismatch), "{s:?}");
+        assert!(!s.flags.contains(&Flag::SecondaryEclipse), "{s:?}");
+        assert_eq!(s.odd_depth, white.odd_depth);
+        assert_eq!(s.secondary_depth, white.secondary_depth);
+        // A factor that is not finite and positive counts as 1.
+        for bad in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            let b = vet_periodic(7, &lc, &pk, bad, &p);
+            assert_eq!(b.odd_even_sigma, white.odd_even_sigma, "{bad}");
+            assert_eq!(b.secondary_snr, white.secondary_snr, "{bad}");
+        }
+    }
+
+    #[test]
+    fn deepest_event_flags_too_deep() {
+        let mut lc = curve(24);
+        inject_box(&mut lc, PERIOD, T0, DURATION, 0.03);
+        // Epoch 2 only is deeper: about 1 - 0.97 * 0.96.
+        inject_box(&mut lc, 100.0, T0 + 2.0 * PERIOD, DURATION, 0.04);
+        let s = vet(&lc, &peak(PERIOD, T0, 0.03));
+        assert!((s.max_event_depth - 0.0688).abs() < 2e-3, "{s:?}");
+        assert!(s.flags.contains(&Flag::TooDeep), "{s:?}");
+        assert!(s.likely_eclipsing_binary());
+        // Without the deeper epoch: the box depth, no flag.
+        let mut plain = curve(24);
+        inject_box(&mut plain, PERIOD, T0, DURATION, 0.03);
+        let s = vet(&plain, &peak(PERIOD, T0, 0.03));
+        assert!((s.max_event_depth - 0.03).abs() < 2e-3, "{s:?}");
+        assert!(!s.flags.contains(&Flag::TooDeep), "{s:?}");
+    }
+
+    #[test]
+    fn deep_event_with_low_cover_is_not_counted() {
+        let mut lc = curve(25);
+        inject_box(&mut lc, PERIOD, T0, DURATION, 0.03);
+        let deep = T0 + 2.0 * PERIOD;
+        inject_box(&mut lc, 100.0, deep, DURATION, 0.04);
+        // Keep only the last 30 % of epoch 2: cover 0.3.
+        let keep: Vec<usize> = (0..lc.time.len())
+            .filter(|&i| {
+                let off = lc.time[i] - deep;
+                !(-DURATION..DURATION / 2.0 - 0.3 * DURATION).contains(&off)
+            })
+            .collect();
+        let gapped = LightCurve {
+            time: keep.iter().map(|&i| lc.time[i]).collect(),
+            flux: keep.iter().map(|&i| lc.flux[i]).collect(),
+            flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
+        };
+        let ev = events(&gapped, PERIOD, T0, DURATION, &Params::default());
+        let e2 = ev.iter().find(|e| e.epoch == 2).unwrap();
+        assert!(e2.cover < 0.5 && e2.depth > 0.06, "{e2:?}");
+        let s = vet(&gapped, &peak(PERIOD, T0, 0.03));
+        assert!((s.max_event_depth - 0.03).abs() < 2e-3, "{s:?}");
+        assert!(!s.flags.contains(&Flag::TooDeep), "{s:?}");
+    }
+
+    #[test]
+    fn max_event_depth_by_hand() {
+        let e = |epoch: i64, cover: f64, depth: f64| Event {
+            epoch,
+            n: 10,
+            cover,
+            w: 1.0,
+            h: -depth,
+            depth,
+            depth_err: 1.0,
+            snr: depth,
+        };
+        let p = Params::default();
+        assert_eq!(max_event_depth(&[], &p), 0.0);
+        assert_eq!(max_event_depth(&[e(0, 0.4, 0.2)], &p), 0.0);
+        assert_eq!(
+            max_event_depth(&[e(0, 0.5, 0.01), e(1, 1.0, 0.03), e(2, 0.2, 0.5)], &p),
+            0.03
+        );
+        // Only brightenings: the deepest is still the largest depth.
+        assert_eq!(
+            max_event_depth(&[e(0, 1.0, -0.02), e(1, 1.0, -0.01)], &p),
+            -0.01
+        );
+        assert_eq!(max_event_depth(&[e(0, 1.0, f64::NAN)], &p), 0.0);
+        let nan_cover = Params {
+            event_cover_min: f64::NAN,
+            ..Params::default()
+        };
+        assert_eq!(max_event_depth(&[e(0, 1.0, 0.03)], &nan_cover), 0.0);
     }
 
     #[test]
@@ -513,6 +656,7 @@ mod tests {
         assert_eq!(s.shape_ratio, 1.0);
         assert_eq!(s.gap_fraction, 0.0);
         assert_eq!(s.depth, 0.003);
+        assert_eq!(s.max_event_depth, 0.0);
         assert_eq!(s.flags, vec![Flag::FewTransits]);
         let lc = curve(18);
         for (per, dur) in [
@@ -528,6 +672,7 @@ mod tests {
             assert_eq!(s.n_transits, 0);
             assert_eq!(s.shape_ratio, 1.0);
             assert_eq!(s.odd_even_sigma, 0.0);
+            assert_eq!(s.max_event_depth, 0.0);
         }
     }
 

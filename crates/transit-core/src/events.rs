@@ -8,12 +8,16 @@
 //!   not finite and positive, so the event never counts), sums `w` and `h = sum w*y` in
 //!   point order (weights and median level of [`crate::bls`]), `depth` and
 //!   `depth_err` from [`crate::bls::box_fit`], `snr = depth / depth_err`.
+//! - The centre of an event is `t0 + epoch * period`. The engine leaves out
+//!   the events whose centre is at an orbit edge ([`crate::edges`],
+//!   [`away_from_edges`]) before applying the two-event rule.
 //! - Two-event rule: of the events with `cover >= event_cover_min`, sorted
 //!   by `snr` descending (ties to the earlier epoch), at least two exist,
 //!   the first has a positive depth and the second at least
 //!   `event_depth_ratio_min` of it.
 
 use crate::bls::{box_fit, weighted};
+use crate::edges::Edges;
 use crate::{LightCurve, Params};
 
 /// One transit epoch of a periodic box.
@@ -94,6 +98,22 @@ pub fn events(lc: &LightCurve, period: f64, t0: f64, duration: f64, p: &Params) 
         .collect()
 }
 
+impl Event {
+    /// Centre of the event: `t0 + epoch * period`.
+    pub fn centre(&self, period: f64, t0: f64) -> f64 {
+        t0 + self.epoch as f64 * period
+    }
+}
+
+/// The events whose centre is not at an edge, in their order.
+pub fn away_from_edges(events: &[Event], period: f64, t0: f64, edges: &Edges) -> Vec<Event> {
+    events
+        .iter()
+        .filter(|e| !edges.at_edge(e.centre(period, t0)))
+        .copied()
+        .collect()
+}
+
 /// The two-event rule; see the module documentation.
 pub fn two_event_ok(events: &[Event], p: &Params) -> bool {
     let mut kept: Vec<&Event> = events
@@ -167,6 +187,60 @@ mod tests {
             &[ev(0, 1.0, 1e-3, 20.0), ev(1, 1.0, 1e-3, 20.0)],
             &p
         ));
+    }
+
+    #[test]
+    fn events_at_edges_are_left_out() {
+        // Two orbits: [0, 10] and [11, 20], points every 0.01 d.
+        let mut time: Vec<f64> = (0..=1000).map(|i| i as f64 * 0.01).collect();
+        time.extend((0..=900).map(|i| 11.0 + i as f64 * 0.01));
+        let n = time.len();
+        let lc = LightCurve {
+            time,
+            flux: vec![1.0; n],
+            flux_err: vec![1e-3; n],
+        };
+        let p = Params {
+            edge_days: 0.25,
+            ..Params::default()
+        };
+        let edges = Edges::new(&lc, &p);
+        // Centres 0.1, 3.1, ..., 18.1 with period 3 and t0 0.1; 9.1 and
+        // 12.1 are inside, 10.1 does not occur.
+        let (period, t0) = (3.0, 0.1);
+        let all: Vec<Event> = (0..7).map(|k| ev(k, 1.0, 1e-3, 10.0)).collect();
+        let kept = away_from_edges(&all, period, t0, &edges);
+        let epochs: Vec<i64> = kept.iter().map(|e| e.epoch).collect();
+        assert_eq!(epochs, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(all[2].centre(period, t0), t0 + 2.0 * period);
+        // Centre in the gap, 0.2 d from the end of the first orbit; and
+        // 0.5 d from both ends.
+        let gap = [ev(0, 1.0, 1e-3, 10.0), ev(1, 1.0, 1e-3, 10.0)];
+        assert!(away_from_edges(&gap, 10.2, 0.0, &edges).is_empty());
+        assert_eq!(away_from_edges(&gap, 10.5, 0.0, &edges).len(), 1);
+        let wide = Edges::new(
+            &lc,
+            &Params {
+                edge_days: 0.5,
+                ..Params::default()
+            },
+        );
+        // Epoch 0 (centre 0) is at the start; 10.5 is exactly 0.5 away from
+        // both ends: not at an edge.
+        let kept: Vec<i64> = away_from_edges(&gap, 10.5, 0.0, &wide)
+            .iter()
+            .map(|e| e.epoch)
+            .collect();
+        assert_eq!(kept, vec![1]);
+        // Disabled rule: everything is kept, bit for bit.
+        let off = Edges::new(&lc, &Params::default());
+        assert_eq!(away_from_edges(&all, period, t0, &off), all);
+        // Two good events, one of them at an edge: the rule fails.
+        let two = [ev(0, 1.0, 1e-3, 20.0), ev(3, 1.0, 1e-3, 20.0)];
+        assert!(ok(&two));
+        let kept = away_from_edges(&two, 3.2, 0.1, &edges);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(!two_event_ok(&kept, &p));
     }
 
     #[test]
