@@ -1,5 +1,6 @@
 //! Tasks and reports: parsing limits, canonical JSON, digests, sums, budget, tampering.
 
+use lattice_core::bigint::BigInt;
 use lattice_core::series::next_count;
 use lattice_core::task::{MAX_REPORT_BYTES, max_count, worst_case_report_bytes};
 use lattice_core::{
@@ -331,10 +332,10 @@ fn tampering_is_detected() {
     let full = enumerate(Lattice::Sq, 9).unwrap();
     assert_eq!(
         next_count(&good, 8).unwrap(),
-        u128::from(full.total(9).unwrap())
+        BigInt::from(full.total(9).unwrap())
     );
     assert_ne!(
         next_count(&bad, 8).ok(),
-        Some(u128::from(full.total(9).unwrap()))
+        Some(BigInt::from(full.total(9).unwrap()))
     );
 }

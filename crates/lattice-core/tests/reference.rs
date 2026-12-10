@@ -15,6 +15,7 @@ mod common;
 use std::time::Instant;
 
 use common::{a338210_rows, at, fixture, trim};
+use lattice_core::bigint::BigInt;
 use lattice_core::series::{
     mean_cluster_coefficient, mean_cluster_coefficient_with_count, next_count,
 };
@@ -54,7 +55,7 @@ fn validate(lattice: Lattice, n: u32) -> usize {
     for k in 1..n {
         assert_eq!(
             next_count(&g, k as usize).unwrap(),
-            u128::from(table.total(k + 1).unwrap()),
+            BigInt::from(table.total(k + 1).unwrap()),
             "{lattice:?} identity (7) for A({})",
             k + 1
         );
@@ -74,14 +75,17 @@ fn validate(lattice: Lattice, n: u32) -> usize {
         let x = mean_cluster_coefficient(&g, r).unwrap();
         if r >= 1 {
             let a = u128::from(table.total(r as u32 + 1).unwrap());
-            assert_eq!(mean_cluster_coefficient_with_count(&g, r, a).unwrap(), x);
+            assert_eq!(
+                mean_cluster_coefficient_with_count(&g, r, &BigInt::from(a)).unwrap(),
+                x
+            );
         }
         b.push(x);
     }
-    b.push(mean_cluster_coefficient_with_count(&g, n as usize, a_next).unwrap());
+    b.push(mean_cluster_coefficient_with_count(&g, n as usize, &a_next).unwrap());
     if let Some(file) = series_file {
         let series = fixture(file);
-        for (r, &x) in b.iter().enumerate() {
+        for (r, x) in b.iter().enumerate() {
             if let Some(want) = at(&series, r as u64) {
                 assert_eq!(x.to_string(), want, "{lattice:?} b({r}) vs {file}");
                 checks += 1;
@@ -95,7 +99,7 @@ fn validate(lattice: Lattice, n: u32) -> usize {
     };
     if let Some(file) = lm_file {
         let lm = fixture(file);
-        for (r, &x) in b.iter().enumerate() {
+        for (r, x) in b.iter().enumerate() {
             if let Some(want) = at(&lm, r as u64) {
                 assert_eq!(
                     x.to_string(),

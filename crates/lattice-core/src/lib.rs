@@ -15,7 +15,8 @@
 //! - [`task`]: the volunteer task and its canonical JSON result with SHA-256 digest;
 //! - [`series`]: the identities used to validate tables (Luther–Mertens (7) and (20));
 //! - [`plan`]: the deterministic task planner (prefix ranges of equal estimated work);
-//! - [`campaign`]: the verifier's coverage check and sum over reports.
+//! - [`campaign`]: the verifier's coverage check and sum over reports;
+//! - [`bigint`]: the verifier's arbitrary-precision integers.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -27,6 +28,7 @@
 )]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
+pub mod bigint;
 pub mod campaign;
 pub mod engine;
 pub mod lattice;

@@ -383,7 +383,7 @@ fn sum_reports() -> R {
     }
     println!(
         "b({n}) = {}",
-        mean_cluster_coefficient_with_count(&sum, n, a_next)?
+        mean_cluster_coefficient_with_count(&sum, n, &a_next)?
     );
     Ok(())
 }
