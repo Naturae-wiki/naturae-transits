@@ -17,6 +17,9 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.105"
 iced = { version = "0.14.0", features = ["advanced", "canvas", "svg", "smol"] }
+# Draws a window with no window, for pictures (src/shot.rs; already in
+# the dependency tree, under iced).
+iced_runtime = "0.14.0"
 # The volunteer client (token, API, fetcher, work loop). Its features are
 # this crate's own, passed on below.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
@@ -56,9 +59,6 @@ libc = "0.2"
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 
 [dev-dependencies]
-# The first-run tests run the tasks the app returns, as iced would
-# (already in the dependency tree, under iced).
-iced_runtime = "0.14.0"
 # The runner's tests serve a light curve from a local bucket, and the
 # first-run tests link against a site that is an HTTP stub.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket", "local-server"] }

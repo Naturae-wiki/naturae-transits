@@ -4,6 +4,8 @@
 //!   naturae-app [--theme night|day]
 //!   naturae-app --screenshot OUT.png --fixture STATE [--events FILE.jsonl]
 //!               [--theme night|day] [--at SECONDS] [--size WIDTHxHEIGHT]
+//!   naturae-app --screenshot OUT.png --fixture STATE --headless
+//!               [--theme night|day] [--scale 1|2]
 //!   naturae-app --mark-sheet
 //!
 //! Without options the app works for naturae.wiki with this computer's
@@ -12,6 +14,9 @@
 //! saves a PNG made by iced itself, and quits; `--at` sets the time of the
 //! brand mark's animation in it, and `--size` the window's size in points
 //! (1180x760 by default; at least the smallest the window allows). `--mark-sheet` shows only the brand mark.
+//! With `--headless` no window is made at all: the picture is drawn in
+//! memory by the software renderer, the same every time (it is what the
+//! golden tests compare, tests/screens.rs), at 1 or 2 pixels to a point.
 //! A state named `panel-STATE` is drawn in the small panel that hangs
 //! under the menu-bar icon, at the panel's own size; `panel-notice-STATE`
 //! is the panel as it comes down the first time the window is closed.
@@ -52,6 +57,7 @@ use time::UtcOffset;
 
 const USAGE: &str = "usage: naturae-app [--theme night|day] [--background]
        naturae-app --screenshot OUT.png --fixture STATE [--events FILE.jsonl] [--theme night|day] [--at SECONDS] [--size WxH]
+       naturae-app --screenshot OUT.png --fixture STATE --headless [--theme night|day] [--scale 1|2]
        naturae-app --mark-sheet";
 
 #[cfg(feature = "e2e")]
@@ -67,6 +73,9 @@ struct Args {
     at: Option<f32>,
     size: Option<iced::Size>,
     mark_sheet: bool,
+    /// A picture made with no window, and its pixels to a point.
+    headless: bool,
+    scale: Option<f32>,
     /// Started at login: no window, only the icon.
     background: bool,
     #[cfg(feature = "e2e")]
@@ -145,6 +154,14 @@ fn parse_args() -> Result<Args, String> {
                     min.width, min.height
                 ))?);
             }
+            "--headless" => args.headless = true,
+            "--scale" => {
+                args.scale = match value("1 or 2")?.as_str() {
+                    "1" => Some(1.0),
+                    "2" => Some(2.0),
+                    _ => return Err("--scale takes 1 or 2".into()),
+                }
+            }
             "--mark-sheet" => args.mark_sheet = true,
             naturae_app::login::BACKGROUND_FLAG => args.background = true,
             #[cfg(feature = "e2e")]
@@ -185,6 +202,21 @@ fn parse_args() -> Result<Args, String> {
         && args.screenshot.is_none()
     {
         return Err("--at, --events and --size only work with --screenshot".into());
+    }
+    if (args.headless || args.scale.is_some())
+        && (args.fixture.is_none()
+            || args.at.is_some()
+            || args.events.is_some()
+            || args.size.is_some())
+    {
+        return Err(
+            "--headless and --scale go with --screenshot and --fixture, \
+             without --at, --events and --size"
+                .into(),
+        );
+    }
+    if args.scale.is_some() && !args.headless {
+        return Err("--scale only works with --headless".into());
     }
     Ok(args)
 }
@@ -353,34 +385,28 @@ fn main() -> iced::Result {
             Some(file) => Recording::load(file),
             None => Recording::repository(),
         };
-        // `panel-STATE`: that state, in the panel under the icon;
-        // `panel-notice-STATE`: as the panel comes down the first time
-        // the window is closed.
-        let (state, panel) = match state.strip_prefix("panel-") {
-            Some(of) => match of.strip_prefix("notice-") {
-                Some(of) => (of.to_string(), Some(true)),
-                None => (of.to_string(), Some(false)),
-            },
-            None => (state, None),
-        };
-        // A Read screen is drawn over the computing state it would sit
-        // beside most often: a star being searched.
-        let read = naturae_app::wiki::fixtures::reading(&state);
-        let scene = recording
+        if args.headless {
+            // No window: the picture the golden tests compare, and out.
+            let made = naturae_app::shot::render_fixture(
+                &state,
+                args.mode.unwrap_or(Mode::Night),
+                args.scale.unwrap_or(1.0),
+            )
+            .and_then(|picture| picture.png())
+            .and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string()));
+            match made {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}\n\nstates:\n{}", states());
+                    std::process::exit(2);
+                }
+            }
+        }
+        let start = recording
             .map_err(|e| format!("{e:#}"))
-            .and_then(|r| fixtures::scene(if read.is_some() { "searching" } else { &state }, &r))
-            .and_then(|scene| Ok((scene, read.transpose()?)));
-        match scene {
-            Ok((scene, read)) => Start::Screenshot {
-                model: Box::new(scene.model),
-                path,
-                read: read.map(Box::new),
-                site: None,
-                screen: scene.screen,
-                records: scene.records,
-                open: scene.open,
-                panel,
-            },
+            .and_then(|recording| naturae_app::shot::start(&state, &recording, path));
+        match start {
+            Ok(start) => start,
             Err(e) => {
                 eprintln!("{e}\n\nstates:\n{}", states());
                 std::process::exit(2);

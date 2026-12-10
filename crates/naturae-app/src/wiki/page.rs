@@ -656,15 +656,31 @@ impl Operation<f32> for FindAnchor {
     }
 }
 
-/// Scrolls the page to the heading `id`; nothing when it has none.
-pub fn scroll_to_anchor(id: &str) -> Task<Message> {
-    operate(FindAnchor {
+/// Finds how far down the page the heading `id` is.
+pub fn find_anchor(id: &str) -> impl Operation<f32> + use<> {
+    FindAnchor {
         anchor: anchor_id(id),
         scroll: Id::from(SCROLL),
         content_top: None,
         found: None,
-    })
-    .then(scroll_to)
+    }
+}
+
+/// Scrolls the page to `y` from its top, as an operation on the widgets
+/// (a picture made with no window runs it itself).
+pub fn scroll_operation(y: f32) -> impl Operation + use<> {
+    iced::advanced::widget::operation::scrollable::scroll_to(
+        Id::from(SCROLL),
+        AbsoluteOffset {
+            x: None,
+            y: Some(y),
+        },
+    )
+}
+
+/// Scrolls the page to the heading `id`; nothing when it has none.
+pub fn scroll_to_anchor(id: &str) -> Task<Message> {
+    operate(find_anchor(id)).then(scroll_to)
 }
 
 // ------------------------------------------------------------------ view

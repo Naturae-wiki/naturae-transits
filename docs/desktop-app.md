@@ -20,7 +20,7 @@ cargo run --release -p naturae-app                 # the app
 cargo run --release -p naturae-app -- --theme day  # in the day theme
 ```
 
-Pictures of single screens, with no network and no window left open, come from recorded states: `naturae-app --screenshot OUT.png --fixture STATE` (the states are named in `crates/naturae-app/src/fixtures.rs`; the options are at the top of `crates/naturae-app/src/main.rs`).
+Pictures of single screens, with no network and no window left open, come from recorded states: `naturae-app --screenshot OUT.png --fixture STATE` (the states are named in `crates/naturae-app/src/fixtures.rs`; the options are at the top of `crates/naturae-app/src/main.rs`). With `--headless` no window is made at all and the picture is the same every time: it is what the golden tests compare (below).
 
 ## Demo
 
@@ -39,6 +39,21 @@ Quit is in the panel, in the icon's menu and under Cmd-Q. Every way out, SIGTERM
 One app works in one app folder. It holds `instance.lock` there and listens on `instance.sock` (this user only); a second launch says `show` on it, which opens the first one's window, and exits. The socket takes no other word.
 
 Not yet checked by a person, or not at all: a real click on the icon (the panel taking the keyboard and closing when it loses it), the look of the icon in a light and a dark menu bar, the app launched a second time from Finder as a bundle. The Windows and Linux halves (tray, named pipe, KSNI, the question asked where no tray exists) were written without those systems and have never been compiled or run. `crates/naturae-app/src/tray.rs` records where the icon is made in iced's start-up and why.
+
+## Keyboard
+
+iced 0.14 has no order of focus across buttons and no accessibility tree, so the app has its own keys and its own ring, and a screen reader cannot read the window (the icon's native menu, the window's title and the command line are what it can read).
+
+- Cmd/Ctrl-1 to 4: Now, My stars, Signals, This computer. Cmd/Ctrl-comma: This computer. Cmd/Ctrl-[ and ]: back and forward among the Read screens.
+- Space: Pause or Resume (on the computing screens and in the panel, not while a field is typed in or a page is read). Esc: closes the panel.
+- Tab and Shift-Tab move a blue ring, Enter presses what it is on. The ring reaches: the entries of the side bar, Night and Day, the button beside the state on Now, the buttons of the first run, the chips of This computer, "Try again" of a list that failed, the panel's Pause, Quit and Open window, and the three answers when the window is closed where no icon can be shown.
+- Not reachable by keyboard yet: the links inside a page and its list of contents, the lists of Read (subjects, pages, search results; the search field itself takes the keyboard when Search opens), Back, Forward and Open in browser as buttons, the rows of My stars and the sector chips of a star, the "How this works" links, "Show" beside a folder, the first run's "start at login" switch, and scrolling (the mouse or the trackpad scrolls).
+
+"This computer" has two switches under Appearance: Larger text (everything a quarter larger) and Reduce motion (the mark stops moving and only grows dimmer and brighter; the system's own setting is followed too, read at start on macOS and GNOME, not on Windows).
+
+## Golden pictures
+
+`crates/naturae-app/tests/screens.rs` draws each state with no window (`shot::render_fixture`: bundled fonts, the usual window size, the mark at a fixed time, the software renderer) in night and day and compares it, pixel for pixel, with the picture kept in `crates/naturae-app/tests/golden/` (computing) or `tests/goldens/wiki/` (reading). A picture that is not there fails the test. After a change that is meant to be seen, look at what the failing test wrote under `target/tmp`, then record: `NATURAE_UPDATE_GOLDEN=1 cargo test -p naturae-app --test screens`. The comparison is exact on macOS on Apple silicon only; elsewhere the tests check that each picture is drawn. Formulas make the reader's pictures depend on the version of the typesetter: an update of it re-records them in its own commit.
 
 ## Build and test
 
