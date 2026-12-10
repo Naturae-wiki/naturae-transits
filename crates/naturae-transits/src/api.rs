@@ -111,7 +111,10 @@ impl Secret {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
         if !ok {
-            bail!("the stored token is not in the form the site issues");
+            bail!(
+                "the stored token is not in the form the site issues; run `naturae-transits \
+                 unlink` (with --verifier for that connection) to delete it, then link again"
+            );
         }
         Ok(Self(text.to_string()))
     }
