@@ -445,12 +445,30 @@ fn clean_label_rules() {
     );
 }
 
+/// Engine reports kept beside these tests, so that a vendored copy of the
+/// crate (see `tools/sync-protocol.sh`) runs them without the engine.
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!(
-        "{}/../transit-core/tests/fixtures/{name}",
+        "{}/tests/reports/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()
+}
+
+#[test]
+fn report_fixtures_match_the_engine_copies() {
+    // In the engine's repository only; a vendored copy has no engine beside it.
+    let engine = format!(
+        "{}/../transit-core/tests/fixtures",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    if !std::path::Path::new(&engine).is_dir() {
+        return;
+    }
+    for name in ["pimen_s0001_report_0.2.json", "pimen_s0001_report_0.3.json"] {
+        let original = std::fs::read_to_string(format!("{engine}/{name}")).unwrap();
+        assert_eq!(fixture(name), original, "{name}");
+    }
 }
 
 #[test]
@@ -729,4 +747,219 @@ fn granted_token_is_redacted_in_debug() {
         device_code: "secretsecret".into(),
     };
     assert!(!format!("{p:?}").contains("secretsecret"));
+}
+
+// -- tightened rules (security review) ----------------------------------------
+
+#[test]
+fn check_submission_refuses_a_report_with_no_sector() {
+    // Every sector missing: not a result (the client gives such a task back).
+    let text = report(261136679, &[], PARAMS, "transit-core 0.4.0").replace(
+        r#""periodic":[{"sector":1,"period_days":1.5}]"#,
+        r#""periodic":[]"#,
+    );
+    let mut sub = with_report(text);
+    sub.files.clear();
+    sub.missing_sectors = vec![1];
+    assert_eq!(refusal(&sub, &[1]), Refusal::NoSectors);
+    assert_eq!(Refusal::NoSectors.code(), "no_sectors");
+}
+
+/// A report of sector 1 with `n` periodic signals and `m` dips in `sector`.
+fn report_with_signals(n: usize, m: usize, sector: u16) -> String {
+    let one = format!(r#"{{"sector":{sector},"period_days":1.5}}"#);
+    let list = |k: usize| vec![one.clone(); k].join(",");
+    report(261136679, &[1], PARAMS, "transit-core 0.4.0").replace(
+        r#""periodic":[{"sector":1,"period_days":1.5}],"dips":[]"#,
+        &format!(r#""periodic":[{}],"dips":[{}]"#, list(n), list(m)),
+    )
+}
+
+#[test]
+fn check_submission_caps_signals_per_sector() {
+    let at_cap = with_report(report_with_signals(1, MAX_SIGNALS_PER_SECTOR - 1, 1));
+    assert!(check_submission(&spec_of(&[1]), &at_cap).is_ok());
+    let over = with_report(report_with_signals(1, MAX_SIGNALS_PER_SECTOR, 1));
+    assert_eq!(refusal(&over, &[1]), Refusal::TooManySignals);
+    assert_eq!(Refusal::TooManySignals.code(), "too_many_signals");
+}
+
+#[test]
+fn check_submission_refuses_a_signal_of_another_sector() {
+    let sub = with_report(report_with_signals(0, 1, 2));
+    assert_eq!(refusal(&sub, &[1]), Refusal::StraySignal);
+    assert_eq!(Refusal::StraySignal.code(), "stray_signal");
+}
+
+#[test]
+fn check_submission_refuses_deep_or_padded_reports() {
+    // Nesting beyond serde_json's limit, hidden in a field the envelope ignores.
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let text = submission()
+        .report
+        .replacen('{', &format!(r#"{{"deep":{deep},"#), 1);
+    assert!(
+        parse_envelope(&text).is_ok(),
+        "the envelope alone accepts it"
+    );
+    assert_eq!(refusal(&with_report(text), &[1]), Refusal::BadReport);
+    let shallow = format!("{}{}", "[".repeat(100), "]".repeat(100));
+    let text = submission()
+        .report
+        .replacen('{', &format!(r#"{{"deep":{shallow},"#), 1);
+    assert!(check_submission(&spec_of(&[1]), &with_report(text)).is_ok());
+    for padded in [
+        format!(" {}", submission().report),
+        format!("{}\n", submission().report),
+        format!("\t{}\r", submission().report),
+    ] {
+        assert_eq!(refusal(&with_report(padded), &[1]), Refusal::BadReport);
+    }
+}
+
+#[test]
+fn check_submission_refuses_bad_file_digests_and_sizes() {
+    let mut sub = submission();
+    sub.files[0].sha256 = sub.files[0].sha256.to_uppercase().replace('0', "A");
+    assert_eq!(refusal(&sub, &[1]), Refusal::WrongFiles);
+    for bytes in [0, FILE_BYTES_CEILING + 1, u64::MAX] {
+        let mut sub = submission();
+        sub.files[0].bytes = bytes;
+        assert_eq!(refusal(&sub, &[1]), Refusal::WrongFiles, "{bytes}");
+    }
+    let mut sub = submission();
+    sub.files[0].bytes = FILE_BYTES_CEILING;
+    assert!(check_submission(&spec_of(&[1]), &sub).is_ok());
+    assert_eq!(FILE_BYTES_CEILING, 256 << 20);
+}
+
+#[test]
+fn check_submission_refuses_bad_client_strings() {
+    let cases: Vec<Case<ResultSubmission>> = vec![
+        (
+            "client empty",
+            Box::new(|s| s.client.client = String::new()),
+        ),
+        ("client 65", Box::new(|s| s.client.client = "c".repeat(65))),
+        (
+            "client newline",
+            Box::new(|s| s.client.client = "a\nb".into()),
+        ),
+        (
+            "client escape",
+            Box::new(|s| s.client.client = "a\u{1b}[2J".into()),
+        ),
+        (
+            "client non-ascii",
+            Box::new(|s| s.client.client = "naturae é".into()),
+        ),
+        (
+            "platform empty",
+            Box::new(|s| s.client.platform = String::new()),
+        ),
+        (
+            "platform 65",
+            Box::new(|s| s.client.platform = "p".repeat(65)),
+        ),
+        (
+            "platform bidi",
+            Box::new(|s| s.client.platform = "a\u{202e}b".into()),
+        ),
+    ];
+    for (name, change) in cases {
+        let mut sub = submission();
+        change(&mut sub);
+        assert_eq!(refusal(&sub, &[1]), Refusal::BadClient, "{name}");
+    }
+    let mut sub = submission();
+    sub.client.client = "c".repeat(64);
+    sub.client.platform = "p".repeat(64);
+    assert!(check_submission(&spec_of(&[1]), &sub).is_ok());
+    assert_eq!(Refusal::BadClient.code(), "bad_client");
+}
+
+#[test]
+fn refusal_codes_are_snake_case_and_distinct() {
+    let all = [
+        Refusal::TooLarge,
+        Refusal::DigestMismatch,
+        Refusal::BadReport,
+        Refusal::BadClient,
+        Refusal::WrongEngine,
+        Refusal::WrongParams,
+        Refusal::WrongStar,
+        Refusal::NoSectors,
+        Refusal::WrongSectors,
+        Refusal::TooManySignals,
+        Refusal::StraySignal,
+        Refusal::WrongFiles,
+        Refusal::BadTiming,
+    ];
+    let codes: std::collections::HashSet<&str> = all.iter().map(Refusal::code).collect();
+    assert_eq!(codes.len(), all.len());
+    for code in codes {
+        assert!(
+            code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn clean_label_drops_invisible_characters() {
+    for (class, c) in [
+        ("arabic letter mark", '\u{061C}'),
+        ("zero width space", '\u{200B}'),
+        ("zero width non-joiner", '\u{200C}'),
+        ("zero width joiner", '\u{200D}'),
+        ("word joiner", '\u{2060}'),
+        ("invisible plus", '\u{2064}'),
+        ("byte order mark", '\u{FEFF}'),
+        ("line separator", '\u{2028}'),
+        ("paragraph separator", '\u{2029}'),
+        ("tag begin", '\u{E0001}'),
+        ("tag letter", '\u{E0041}'),
+        ("cancel tag", '\u{E007F}'),
+        ("hangul choseong filler", '\u{115F}'),
+        ("hangul jungseong filler", '\u{1160}'),
+        ("hangul filler", '\u{3164}'),
+        ("halfwidth hangul filler", '\u{FFA0}'),
+    ] {
+        assert_eq!(clean_label(&format!("Mac{c}Book")), "MacBook", "{class}");
+        assert_eq!(clean_label(&format!("{c}{c}")), "Computer", "{class}");
+        assert_eq!(visible_text(&format!("a{c}b")), "ab", "{class}");
+    }
+}
+
+#[test]
+fn clean_label_caps_combining_marks() {
+    let zalgo = format!("e{}x", "\u{0301}".repeat(10));
+    assert_eq!(clean_label(&zalgo), format!("e{}x", "\u{0301}".repeat(3)));
+    assert_eq!(
+        visible_text(&format!("a{}", "\u{20D0}\u{1DC0}\u{FE20}\u{0483}\u{1AB0}")),
+        "a\u{20D0}\u{1DC0}\u{FE20}"
+    );
+    // Marks alone are invisible: the default name.
+    assert_eq!(clean_label("\u{0301}\u{0302}"), "Computer");
+    assert_eq!(clean_label("\u{3000}"), "Computer");
+    // Ordinary accents stay.
+    assert_eq!(clean_label("Café"), "Café");
+}
+
+#[test]
+fn campaign_title_refuses_invisible_characters() {
+    for title in [
+        "a\u{200B}b".to_string(),
+        "a\u{E0041}".to_string(),
+        "a\u{2028}b".to_string(),
+        "\u{3164}".to_string(),
+        format!("e{}", "\u{0301}".repeat(4)),
+    ] {
+        let mut c = campaign();
+        c.title = title.clone();
+        assert!(c.validate().is_err(), "{title:?}");
+    }
+    let mut c = campaign();
+    c.title = format!("Café e{}", "\u{0301}".repeat(3));
+    assert_eq!(c.validate(), Ok(()));
 }

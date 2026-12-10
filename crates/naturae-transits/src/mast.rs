@@ -7,15 +7,14 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 
 // The bucket address, the bounds, the bucket layout, the key rules and the
-// digest come from the `transit-protocol` crate. The byte ceilings below
-// are this client's own policy: the protocol names no value for them.
+// digest come from the `transit-protocol` crate, as does the per-file byte
+// ceiling (a result naming a larger file is refused). The task ceiling below
+// is this client's own policy: the protocol names no value for it.
 pub use transit_protocol::{
-    BUCKET, MAX_SECTOR, MAX_SECTORS, MAX_TIC, sector_prefix, sha256_hex, valid_light_curve_key,
+    BUCKET, FILE_BYTES_CEILING, MAX_SECTOR, MAX_SECTORS, MAX_TIC, sector_prefix, sha256_hex,
+    valid_light_curve_key,
 };
 
-/// Highest per-file byte cap a client may be configured with (four times
-/// the default of 64 MiB; the plan names no value).
-pub const FILE_BYTES_CEILING: u64 = 256 << 20;
 /// Highest per-task byte cap a client may be configured with (four times
 /// the default of 1 GiB; the plan names no value).
 pub const TASK_BYTES_CEILING: u64 = 4 << 30;

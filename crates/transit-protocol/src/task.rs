@@ -79,8 +79,14 @@ fn check_name(name: &str) -> Result<(), ProtocolError> {
     }
 }
 
+/// 1 to 64 printable ASCII characters: the rule of the engine string, and of
+/// the program and platform strings of a result.
+pub(crate) fn printable_ascii_64(text: &str) -> bool {
+    (1..=64).contains(&text.len()) && text.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
 fn check_engine(engine: &str) -> Result<(), ProtocolError> {
-    if (1..=64).contains(&engine.len()) && engine.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+    if printable_ascii_64(engine) {
         Ok(())
     } else {
         invalid("engine must be 1 to 64 printable ASCII characters")
@@ -132,8 +138,11 @@ impl CampaignFile {
     pub fn validate(&self) -> Result<(), ProtocolError> {
         check_name(&self.name)?;
         let title_len = self.title.chars().count();
-        if !(1..=120).contains(&title_len) || self.title.chars().any(char::is_control) {
-            return invalid("title must be 1 to 120 characters without control characters");
+        if !(1..=120).contains(&title_len) || crate::label::has_hidden(&self.title) {
+            return invalid(
+                "title must be 1 to 120 characters without control, invisible or \
+                 bidirectional characters and at most 3 combining marks in a row",
+            );
         }
         check_engine(&self.engine)?;
         check_params(&self.params)?;

@@ -11,6 +11,8 @@ shared by the `naturae-transits` client and the site.
 - `Task::validate`, `CampaignFile::validate`, `check_submission` and
   `valid_light_curve_key` are the rules both sides apply.
 
-The site vendors a copy: run `tools/sync-protocol.sh <site-checkout>` from
-the transits repository. Golden files in `tests/golden/` pin the wire format
-(`BLESS_GOLDEN=1 cargo test -p transit-protocol` rewrites them).
+The site vendors a copy, tests included: run
+`tools/sync-protocol.sh <site-checkout>` from the transits repository.
+Golden files in `tests/golden/` pin the wire format
+(`BLESS_GOLDEN=1 cargo test -p transit-protocol` rewrites them); the engine
+reports in `tests/reports/` are copies of the engine's fixtures.

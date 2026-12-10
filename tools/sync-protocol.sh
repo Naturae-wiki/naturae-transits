@@ -4,6 +4,8 @@
 #
 #   tools/sync-protocol.sh <site-checkout>
 #
+# The tests come too (tests/golden.rs, the golden files and the engine reports
+# it reads); `cargo test` in the copy runs them.
 # Cargo.toml gets literal version, edition and license (the site has no
 # workspace to inherit them from). SOURCE.txt records the commit of this
 # repository ("uncommitted" if the crate differs from HEAD or there is no
@@ -54,6 +56,9 @@ rm -rf "$dest"
 mkdir -p "$dest"
 cp "$crate/README.md" "$dest/README.md"
 cp -R "$crate/src" "$dest/src"
+# The golden tests, their golden files and the engine reports they read, so
+# that the vendored copy is tested where it is used.
+cp -R "$crate/tests" "$dest/tests"
 sed -e "s/^version\\.workspace = true/version = \"$version\"/" \
     -e "s/^edition\\.workspace = true/edition = \"$edition\"/" \
     -e "s/^license\\.workspace = true/license = \"$license\"/" \

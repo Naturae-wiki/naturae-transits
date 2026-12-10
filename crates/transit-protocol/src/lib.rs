@@ -16,7 +16,7 @@ mod task;
 mod wire;
 
 pub use check::{Refusal, TaskSpec, check_submission};
-pub use label::clean_label;
+pub use label::{clean_label, visible_text};
 pub use report::{EnvelopeSector, ReportEnvelope, SignalRef, parse_envelope, sha256_hex};
 pub use task::{sector_prefix, valid_light_curve_key};
 pub use wire::*;
@@ -43,6 +43,10 @@ pub const MAX_REPORT_BYTES: usize = 1 << 20;
 pub const MAX_LABEL_CHARS: usize = 60;
 /// Most tasks in one campaign file.
 pub const MAX_CAMPAIGN_TASKS: usize = 100_000;
+/// Largest light-curve file a result may name, in bytes.
+pub const FILE_BYTES_CEILING: u64 = 256 << 20;
+/// Most signals (periodic plus dips) a report may hold per analysed sector.
+pub const MAX_SIGNALS_PER_SECTOR: usize = 16;
 /// Longest parameter string, in bytes.
 pub const MAX_PARAMS_BYTES: usize = 16 * 1024;
 
