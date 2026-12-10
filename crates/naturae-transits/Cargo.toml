@@ -7,37 +7,31 @@ version.workspace = true
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+# The volunteer client (link, token, API, fetcher, work loop). Its features
+# are this crate's own, passed on below.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 uuid = "1.29.3"
-# Already in the dependency tree (the protocol's dates); `status` prints a deadline.
-time = "0.3.55"
-# rustls only (ureq's default TLS provider and roots): no gzip, nothing asks for it.
+
+[dev-dependencies]
+# The campaign tests list a local bucket.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket"] }
+# The end-to-end harness's own HTTP client.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
-directories = "6.0.0"
 
-# Already in the dependency tree (through other crates); used for O_NOFOLLOW and
-# O_NONBLOCK when opening local files.
-[target.'cfg(unix)'.dependencies]
+# The end-to-end harness signals the processes it started.
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
-
-# The OS keychain (feature `keychain`), one native backend per platform and
-# nothing else (no default features). On Linux it links the system libdbus.
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native"], optional = true }
-[target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["windows-native"], optional = true }
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"], optional = true }
 
 [features]
 default = ["keychain"]
 # Keep the token in the OS keychain. Without it only `--token-file` works,
 # and the program needs no system library to start.
-keychain = ["dep:keyring"]
-# Exposes `fetch::Bucket::local` to the end-to-end harness.
-e2e = []
-
+keychain = ["naturae-client/keychain"]
+# The end-to-end build: the hidden `--server` and `--bucket` options, the
+# local bucket and the e2e keychain service (tests/keychain_service.rs).
+e2e = ["naturae-client/e2e"]

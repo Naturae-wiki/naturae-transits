@@ -1,17 +1,17 @@
 //! Command-line front end for the transit-core engine.
 
-mod api;
 mod campaign;
-mod fetch;
 #[cfg(test)]
-#[path = "../tests/support/http_stub.rs"]
+#[path = "../../naturae-client/tests/support/http_stub.rs"]
 mod http_stub;
-mod link;
-mod mast;
 mod run;
-mod token;
 mod validate;
-mod work;
+
+use naturae_client::{api, fetch, link, mast, token, work};
+
+// An end-to-end build must use the e2e keychain service, never the real one.
+#[cfg(feature = "e2e")]
+const _: () = assert!(token::E2E, "the e2e feature must reach naturae-client");
 
 use std::path::{Path, PathBuf};
 

@@ -223,7 +223,7 @@ static NEXT_PART: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh random token of 16 lowercase hex digits (std only: a randomly
 /// keyed hash of the time, the process id and a counter).
-pub(crate) fn part_token() -> String {
+pub fn part_token() -> String {
     let mut h = RandomState::new().build_hasher();
     SystemTime::now().hash(&mut h);
     std::process::id().hash(&mut h);
@@ -460,7 +460,7 @@ impl Bucket {
     }
 
     /// A local test server. `base` must be `http://127.0.0.1:<port>/`.
-    #[cfg(any(test, feature = "e2e"))]
+    #[cfg(any(test, feature = "e2e", feature = "local-bucket"))]
     pub fn local(base: &str) -> Self {
         let port = base
             .strip_prefix("http://127.0.0.1:")

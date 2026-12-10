@@ -61,6 +61,16 @@ const SERVICE: &str = PRODUCTION_SERVICE;
 #[cfg_attr(not(feature = "keychain"), allow(dead_code))]
 const SERVICE: &str = "wiki.naturae.compute.e2e";
 
+/// Whether this crate was built with `e2e`, for crates that check at compile
+/// time that they pass their own `e2e` feature on.
+pub const E2E: bool = cfg!(feature = "e2e");
+
+/// The keychain service of this build. Public so that the crates using this
+/// one can test that their `e2e` feature reaches it.
+pub fn service_name() -> &'static str {
+    SERVICE
+}
+
 /// What a build without the keychain says.
 #[cfg(not(feature = "keychain"))]
 const NO_KEYCHAIN: &str = "this build of naturae-transits has no OS keychain support: \
@@ -496,6 +506,15 @@ mod tests {
         assert!(!file_is_private(0o100600, 0, 501));
         assert!(!file_is_private(0o100640, 501, 501));
         assert!(!file_is_private(0o100602, 501, 501));
+    }
+
+    #[test]
+    fn e2e_service_follows_the_feature() {
+        if cfg!(feature = "e2e") {
+            assert_eq!(service_name(), "wiki.naturae.compute.e2e");
+        } else {
+            assert_eq!(service_name(), "wiki.naturae.compute");
+        }
     }
 
     #[test]

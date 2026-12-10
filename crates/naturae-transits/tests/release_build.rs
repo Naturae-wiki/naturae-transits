@@ -7,7 +7,7 @@
 
 #![cfg(not(feature = "e2e"))]
 
-#[path = "support/http_stub.rs"]
+#[path = "../../naturae-client/tests/support/http_stub.rs"]
 mod http_stub;
 
 use std::collections::HashMap;

@@ -2327,11 +2327,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "naturae-transits"
+name = "naturae-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
  "directories",
  "keyring",
  "libc",
@@ -2339,6 +2338,23 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "transit-core",
+ "transit-protocol",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
+name = "naturae-transits"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "naturae-client",
+ "rayon",
+ "serde",
+ "serde_json",
  "transit-core",
  "transit-protocol",
  "ureq",

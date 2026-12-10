@@ -84,7 +84,7 @@ pub fn public_agent() -> &'static ureq::Agent {
 }
 
 /// The agent for a local test server: plain HTTP, never through a proxy.
-#[cfg(any(test, feature = "e2e"))]
+#[cfg(any(test, feature = "e2e", feature = "local-bucket"))]
 pub fn local_agent() -> ureq::Agent {
     agent_config().proxy(None).build().into()
 }

@@ -1,0 +1,48 @@
+[package]
+name = "naturae-client"
+description = "The volunteer client of naturae.wiki: link, token, API, light-curve fetcher and work loop."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+transit-core = { version = "0.1.0", path = "../transit-core" }
+transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
+uuid = "1.29.3"
+# Already in the dependency tree (the protocol's dates); `status` prints a deadline.
+time = "0.3.55"
+# rustls only (ureq's default TLS provider and roots): no gzip, nothing asks for it.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+directories = "6.0.0"
+
+# Already in the dependency tree (through other crates); used for O_NOFOLLOW and
+# O_NONBLOCK when opening local files.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# The OS keychain (feature `keychain`), one native backend per platform and
+# nothing else (no default features). On Linux it links the system libdbus.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"], optional = true }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"], optional = true }
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"], optional = true }
+
+[features]
+default = ["keychain"]
+# Keep the token in the OS keychain. Without it only token files work, and
+# the program needs no system library to start.
+keychain = ["dep:keyring"]
+# The end-to-end build: its own keychain service (`wiki.naturae.compute.e2e`),
+# so it can never read the real token, and `fetch::Bucket::local`. Every
+# crate that uses this one must pass its own `e2e` feature on to it.
+e2e = []
+# `fetch::Bucket::local` alone, for the unit tests of other crates (a
+# dev-dependency feature: never in a build volunteers get).
+local-bucket = []
