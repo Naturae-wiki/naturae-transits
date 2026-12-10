@@ -4,6 +4,9 @@ read-*.png           drawn from recorded answers of the demo world's site
                      (crates/naturae-wiki/tests/fixtures), with no network:
                      naturae-app --screenshot OUT --fixture read-home --theme night
                      (*-small.png: --size 980x640, the smallest window).
+                     Home, a subject and the two searches at the usual size
+                     are now the golden pictures of the tests
+                     (crates/naturae-app/tests/goldens/wiki), not kept here.
 read-tags-*.png      a subject as it would look if the site's lists said each
                      page's status. They do not today: no other picture has tags.
 demo-world/*.png     the demo build asking the demo world's site on this
@@ -12,8 +15,9 @@ demo-world/*.png     the demo build asking the demo world's site on this
 reader/*.png         a page read in the window (task W10), each asked of the demo
                      world's site on this computer by the demo build:
                      naturae-app --screenshot OUT --server http://127.0.0.1:PORT/ --read page:ID[#HEADING]
-                     kepler-*: the top of a page (-small: --size 980x640);
-                     figure-table-night: a table and a figure; noether-*: formulas.
+                     kepler-night-small: the top of a page at --size 980x640.
+                     The pages at the usual size are now golden pictures too
+                     (page-*.png in the same folder of the tests).
 
 The titles, summaries and page text in these pictures are text of wiki pages:
 Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0

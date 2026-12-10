@@ -1,6 +1,7 @@
-//! Golden pictures of the app's states (plan, Task 13). Every state is
-//! drawn with no window by `shot::render_fixture` in both palettes and
-//! compared, pixel for pixel, with the picture kept under `tests/golden`.
+//! Golden pictures of the app's states (plan, Task 13; the wiki plan, W5
+//! and W12). Every state is drawn with no window by `shot::render_fixture`
+//! in both palettes and compared, pixel for pixel, with the picture kept
+//! under `tests/golden` (computing) or `tests/goldens/wiki` (reading).
 //!
 //! A picture that is not there fails the test: nothing is ever recorded
 //! by a plain run. To record or re-record, after a look at the result:
@@ -41,9 +42,32 @@ const COMPUTE: [&str; 19] = [
     "panel-paused",
 ];
 
+/// The Read screens (W5).
+const READ: [&str; 4] = [
+    "read-home",
+    "read-subject",
+    "read-search",
+    "read-search-none",
+];
+
+/// The reader: four pages, each from its top and at a heading (W12).
+const READER: [&str; 8] = [
+    "page-clausius",
+    "page-clausius-middle",
+    "page-ideal-gas",
+    "page-ideal-gas-middle",
+    "page-kepler",
+    "page-kepler-middle",
+    "page-noether",
+    "page-noether-middle",
+];
+
 /// The folders of goldens (`true`: the wiki's) and the states of each.
 fn groups() -> Vec<(bool, Vec<&'static str>)> {
-    vec![(false, COMPUTE.to_vec())]
+    vec![
+        (false, COMPUTE.to_vec()),
+        (true, [READ.to_vec(), READER.to_vec()].concat()),
+    ]
 }
 
 const MODES: [(Mode, &str); 2] = [(Mode::Night, "night"), (Mode::Day, "day")];
@@ -134,8 +158,16 @@ fn goldens(states: &[&str], wiki: bool) {
 #[test]
 fn rendering_twice_is_identical() {
     // One of each kind: a chart and the mark, the first run, the panel
-    // (clear corners), a list.
-    for state in ["signals", "connect-code", "panel-searching", "my-stars"] {
+    // (clear corners), a list of the wiki, a page with formulas scrolled
+    // to a heading, a page with a figure.
+    for state in [
+        "signals",
+        "connect-code",
+        "panel-searching",
+        "read-subject",
+        "page-kepler-middle",
+        "page-ideal-gas",
+    ] {
         for (mode, palette) in MODES {
             let first = shot::render_fixture(state, mode, 1.0).expect(state);
             let second = shot::render_fixture(state, mode, 1.0).expect(state);
@@ -262,4 +294,14 @@ fn every_golden_is_of_a_state() {
 #[test]
 fn golden_screens_of_computing() {
     goldens(&COMPUTE, false);
+}
+
+#[test]
+fn golden_screens_of_reading() {
+    goldens(&READ, true);
+}
+
+#[test]
+fn golden_pages_of_the_reader() {
+    goldens(&READER, true);
 }

@@ -1,0 +1,13 @@
+Golden pictures of the Read screens and of the reader (tests/screens.rs),
+drawn with no network from the answers kept in
+crates/naturae-wiki/tests/fixtures and the figure kept in
+tools/e2e/wiki-demo/figures (see the CREDITS.txt of both).
+
+The titles, summaries, page text and the figure in these pictures are
+content of wiki pages:
+
+  Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: the content is shown by the desktop app, as lists and as pages in
+its own layout and typefaces; nothing else.
