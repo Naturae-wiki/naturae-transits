@@ -92,6 +92,13 @@ impl TokenStore for Keychain {
 #[cfg(feature = "keychain")]
 impl Keychain {
     fn entry(slot: Slot) -> Result<keyring::Entry> {
+        // Unit tests use `fake::MemoryStore`; a stray use fails loudly.
+        #[cfg(test)]
+        panic!(
+            "tests must not touch the OS keychain (slot {})",
+            slot.user()
+        );
+        #[cfg(not(test))]
         keyring::Entry::new(SERVICE, slot.user()).map_err(|e| anyhow!("keychain: {e}"))
     }
 }
@@ -524,6 +531,13 @@ mod tests {
         } else {
             assert_eq!(SERVICE, PRODUCTION_SERVICE);
         }
+    }
+
+    #[cfg(feature = "keychain")]
+    #[test]
+    #[should_panic(expected = "tests must not touch the OS keychain")]
+    fn tests_cannot_reach_the_os_keychain() {
+        let _ = Keychain.load(Slot::Volunteer);
     }
 
     #[cfg(not(feature = "keychain"))]
