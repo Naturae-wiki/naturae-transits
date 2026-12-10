@@ -91,7 +91,8 @@ const MIN_WAIT: u64 = 5;
 const MAX_DEADLINE_AHEAD: i64 = 15 * 24 * 3600;
 const MAX_DEADLINE_BEHIND: i64 = 24 * 3600;
 /// A result the site answers 404 is dropped only once it was refused that
-/// way this many times, a claim having succeeded in the same run.
+/// way this many times, and the site said after the last of them that
+/// computing is on (see `Worker::settle_unknown`).
 const NOT_FOUND_DROP: u32 = 3;
 /// Shortest time between two claims, in seconds, whatever their outcome. It
 /// doubles with each task in a row that ends without a result sent, up to
@@ -233,7 +234,8 @@ pub enum Stopped {
     Limit,
     /// Ctrl-C (or a termination signal).
     Interrupted,
-    /// The site answered 404 to a claim: computing is switched off there.
+    /// The site answered 404 to a claim (or, when no star may be asked for,
+    /// to the computer's own counts): computing is switched off there.
     ComputeOff,
 }
 
@@ -818,7 +820,6 @@ pub fn run_with(
         held: HashMap::new(),
         summary: Summary::default(),
         last_claim: None,
-        claimed_ok: false,
         barren: 0,
     };
     worker.recover()?;
@@ -841,9 +842,13 @@ struct Turn {
     worked: bool,
     /// Something failed in a way that calls for a back-off.
     failed: bool,
-    /// A result was kept back (answered 404): back off after this turn, but
-    /// still ask for a star, whose answer tells whether computing is on.
-    held: bool,
+    /// The result of this assignment was kept back (answered 404): back off
+    /// after this turn, but first find out whether computing is on.
+    held: Option<Uuid>,
+    /// The site answered a claim this turn, so computing is on there now
+    /// (results are sent before stars are asked for: the answer is newer
+    /// than any 404 of this turn).
+    answered: bool,
     /// The longest `Retry-After` an error carried.
     retry_after: Option<u32>,
     /// The server said there is nothing to do, and when to ask again.
@@ -877,8 +882,6 @@ struct Worker<'a> {
     summary: Summary,
     /// When the last claim went out.
     last_claim: Option<Instant>,
-    /// A claim was answered in this run: the site is up and computing is on.
-    claimed_ok: bool,
     /// Tasks in a row that ended without a result sent (given back or dropped).
     barren: u32,
 }
@@ -1081,7 +1084,10 @@ impl Worker<'_> {
             if self.stopping() {
                 continue;
             }
-            if !turn.failed && self.claim_more(&mut turn)? == Claimed::Off {
+            if !turn.failed
+                && (self.claim_more(&mut turn)? == Claimed::Off
+                    || self.settle_unknown(&mut turn)? == Claimed::Off)
+            {
                 self.summary.stopped = Stopped::ComputeOff;
                 return Ok(());
             }
@@ -1092,7 +1098,7 @@ impl Worker<'_> {
                 continue;
             }
             // Wait, if there is a reason to.
-            let wait = if turn.failed || turn.held {
+            let wait = if turn.failed || turn.held.is_some() {
                 failures = failures.saturating_add(1);
                 let base = (self.hooks.jitter)(backoff_seconds(failures)).max(MIN_WAIT);
                 let asked = u64::from(turn.retry_after.unwrap_or(0)).min(RETRY_MAX);
@@ -1234,35 +1240,21 @@ impl Worker<'_> {
                         turn.progress = true;
                     }
                     Class::NotFound => {
-                        let refusals = match self.entry_index(id) {
-                            Some(i) => {
-                                let e = &mut self.state.entries[i];
-                                e.not_found = e.not_found.saturating_add(1);
-                                let n = e.not_found;
-                                self.save()?;
-                                n
-                            }
-                            None => 0,
-                        };
-                        if self.claimed_ok && refusals >= NOT_FOUND_DROP {
-                            say(&format!(
-                                "the site does not know the assignment of {} ({refusals} times, \
-                                 while it hands out stars); dropped the result",
-                                star(tic, id)
-                            ));
-                            self.forget(id)?;
-                            remove_sent(&path)?;
-                            self.dropped();
-                            turn.progress = true;
-                        } else {
-                            say(&format!(
-                                "the site does not know the result for {} just now (computing \
-                                 may be switched off there); keeping it for later",
-                                star(tic, id)
-                            ));
-                            turn.held = true;
-                            break;
+                        // Counted and kept: whether it may ever be dropped is
+                        // decided after the site has said that computing is
+                        // on (`settle_unknown`), never on this answer alone.
+                        if let Some(i) = self.entry_index(id) {
+                            let e = &mut self.state.entries[i];
+                            e.not_found = e.not_found.saturating_add(1);
+                            self.save()?;
                         }
+                        say(&format!(
+                            "the site does not know the result for {} just now (computing \
+                             may be switched off there); keeping it for later",
+                            star(tic, id)
+                        ));
+                        turn.held = Some(id);
+                        break;
                     }
                     Class::TooLarge => {
                         say(&format!(
@@ -1331,6 +1323,71 @@ impl Worker<'_> {
         Ok(())
     }
 
+    /// A result was answered 404 this turn. The site gives that answer both
+    /// when computing is switched off and when it does not know the
+    /// assignment, and only the second is a reason to delete finished work.
+    /// So the site must have said, after the 404, that computing is on: a
+    /// claim answered this turn has; when no star could be asked for
+    /// (`--once`, enough in hand), the computer's own counts are asked for
+    /// instead, which takes nothing. An answered claim from earlier in the
+    /// run says nothing about now.
+    fn settle_unknown(&mut self, turn: &mut Turn) -> Result<Claimed> {
+        let Some(id) = turn.held else {
+            return Ok(Claimed::Some);
+        };
+        if !turn.answered {
+            if turn.failed || self.stopping() {
+                return Ok(Claimed::Some);
+            }
+            if let Err(error) = self.api.me() {
+                match classify(&error) {
+                    Class::Stop => return Err(user_error(error)),
+                    Class::NotFound => {
+                        say("computing is switched off on naturae.wiki at the moment; \
+                             the finished work is kept here. Try again later.");
+                        return Ok(Claimed::Off);
+                    }
+                    Class::Retry(after) => {
+                        say(&format!(
+                            "could not ask the site: {}",
+                            plain(&error.to_string())
+                        ));
+                        turn.fail(after);
+                    }
+                    _ => {
+                        say(&format!(
+                            "unexpected answer from the site: {}",
+                            plain(&error.to_string())
+                        ));
+                        turn.fail(None);
+                    }
+                }
+                return Ok(Claimed::Some);
+            }
+        }
+        // Computing is on, and the site did not know the assignment.
+        let Some(i) = self.entry_index(id) else {
+            return Ok(Claimed::Some);
+        };
+        let refusals = self.state.entries[i].not_found;
+        if refusals >= NOT_FOUND_DROP {
+            let tic = Some(self.state.entries[i].task.tic);
+            say(&format!(
+                "the site does not know the assignment of {} ({refusals} times, while \
+                 computing is on there); dropped the result",
+                star(tic, id)
+            ));
+            let path = self.dirs.result(id);
+            self.forget(id)?;
+            remove_sent(&path)?;
+            self.dropped();
+            // Nothing is held back any more: the next turn comes at once.
+            turn.held = None;
+            turn.progress = true;
+        }
+        Ok(Claimed::Some)
+    }
+
     // -- step 2: claim ----------------------------------------------------
 
     fn claim_more(&mut self, turn: &mut Turn) -> Result<Claimed> {
@@ -1353,7 +1410,7 @@ impl Worker<'_> {
                 client: client_info(),
             });
             if answer.is_ok() {
-                self.claimed_ok = true;
+                turn.answered = true;
             }
             let task = match answer {
                 Ok(response) => match response.task {
@@ -2098,6 +2155,7 @@ mod tests {
         Claim,
         Submit(Uuid, Box<ResultSubmission>),
         Release(Uuid, ReleaseReason),
+        Me,
     }
 
     /// An in-memory coordinator with scripted answers that records its calls.
@@ -2108,6 +2166,8 @@ mod tests {
         claims: RefCell<VecDeque<Result<ClaimResponse, ApiError>>>,
         submits: RefCell<VecDeque<Result<ResultReceipt, ApiError>>>,
         releases: RefCell<VecDeque<Result<(), ApiError>>>,
+        /// Answers to "what do you know of me"; unscripted, the counts come.
+        mes: RefCell<VecDeque<Result<(), ApiError>>>,
         calls: RefCell<Vec<Call>>,
     }
 
@@ -2152,6 +2212,10 @@ mod tests {
         fn claim_count(&self) -> usize {
             self.calls().iter().filter(|c| **c == Call::Claim).count()
         }
+
+        fn me_count(&self) -> usize {
+            self.calls().iter().filter(|c| **c == Call::Me).count()
+        }
     }
 
     impl Coordinator for Fake {
@@ -2190,7 +2254,25 @@ mod tests {
             self.releases.borrow_mut().pop_front().unwrap_or(Ok(()))
         }
         fn me(&self) -> Result<transit_protocol::MeResponse, ApiError> {
-            unimplemented!()
+            self.calls.borrow_mut().push(Call::Me);
+            self.mes.borrow_mut().pop_front().unwrap_or(Ok(()))?;
+            Ok(transit_protocol::MeResponse {
+                device: transit_protocol::MeDevice {
+                    id: fresh_id(),
+                    label: "a computer".into(),
+                    scope: transit_protocol::Scope::Volunteer,
+                },
+                account: transit_protocol::MeAccount {
+                    name: "a reader".into(),
+                },
+                stars_analysed: 0,
+                results_pending: 0,
+                results_agreed: 0,
+                results_outvoted: 0,
+                signals: 0,
+                experimental: true,
+                campaigns: Vec::new(),
+            })
         }
         fn unlink(&self) -> Result<(), ApiError> {
             unimplemented!()
@@ -2669,6 +2751,93 @@ mod tests {
         let bytes = std::fs::read(dir.state().join("state.json")).unwrap();
         let state: State = serde_json::from_slice(&bytes).unwrap();
         assert!(state.entries[0].not_found > NOT_FOUND_DROP);
+    }
+
+    #[test]
+    fn a_result_is_kept_when_computing_goes_off_after_its_claim_under_once() {
+        // The star was claimed in this very run, then computing was switched
+        // off. With `--once` no other star may be asked for, so an earlier
+        // answered claim is all the loop has: it is no evidence that
+        // computing is on now, and finished work is not deleted on it.
+        let dir = TempDir::new("404-once-off");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        for _ in 0..20 {
+            fake.submits.borrow_mut().push_back(Err(http(404, "{}")));
+            fake.mes.borrow_mut().push_back(Err(http(404, "{}")));
+        }
+        let (result, waits) = run_engine(&fake, &stub, &settings(&dir), 10, &|| {}, quick_engine());
+        let summary = result.unwrap();
+        assert_eq!((summary.sent, summary.dropped), (0, 0));
+        // The site was asked, said computing is off, and the run ended there.
+        assert_eq!(summary.stopped, Stopped::ComputeOff);
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+        assert_eq!(state_entries(&dir), 1);
+        assert_eq!(
+            (
+                fake.claim_count(),
+                fake.submissions().len(),
+                fake.me_count()
+            ),
+            (1, 1, 1)
+        );
+        assert!(waits.is_empty(), "{waits:?}");
+    }
+
+    #[test]
+    fn a_result_is_kept_under_once_when_computing_is_off_from_the_start() {
+        let (dir, stub, t, _) = saved_result("404-once-start");
+        let fake = Fake::default();
+        fake.submits.borrow_mut().push_back(Err(http(404, "{}")));
+        fake.mes.borrow_mut().push_back(Err(http(404, "{}")));
+        let (result, waits) = run_loop(&fake, &stub, &settings(&dir), 10, &|| {});
+        let summary = result.unwrap();
+        assert_eq!((summary.dropped, summary.stopped), (0, Stopped::ComputeOff));
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+        // It ends instead of asking again for ever, and takes no star.
+        assert!(waits.is_empty(), "{waits:?}");
+        assert_eq!(fake.claim_count(), 0);
+    }
+
+    #[test]
+    fn a_result_the_site_does_not_know_is_dropped_under_once_while_computing_is_on() {
+        // No star may be asked for, but the site says computing is on (it
+        // answers the computer's own counts) after each 404.
+        let (dir, stub, t, _) = saved_result("404-once-on");
+        let fake = Fake::default();
+        for _ in 0..NOT_FOUND_DROP {
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(http(404, r#"{"error":"not_found"}"#)));
+        }
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 10, &|| {});
+        let summary = result.unwrap();
+        assert_eq!((summary.sent, summary.dropped), (0, 1));
+        assert_eq!(fake.submissions().len(), NOT_FOUND_DROP as usize);
+        assert!(fake.submissions().iter().all(|(id, _)| *id == t.id));
+        assert_eq!(fake.me_count(), NOT_FOUND_DROP as usize);
+        assert!(dir.names("results").is_empty());
+        assert_eq!(state_entries(&dir), 0);
+    }
+
+    #[test]
+    fn a_result_refused_with_404_is_kept_under_once_while_the_site_cannot_be_asked() {
+        let (dir, stub, t, _) = saved_result("404-once-down");
+        let fake = Fake::default();
+        for _ in 0..20 {
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(http(404, r#"{"error":"not_found"}"#)));
+            fake.mes
+                .borrow_mut()
+                .push_back(Err(ApiError::Network("down".into())));
+        }
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 8, &|| {});
+        assert_eq!(result.unwrap().dropped, 0);
+        assert!(fake.submissions().len() > NOT_FOUND_DROP as usize);
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+        assert_eq!(fake.claim_count(), 0);
     }
 
     #[test]
