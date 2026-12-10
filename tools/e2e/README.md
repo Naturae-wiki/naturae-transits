@@ -1,0 +1,109 @@
+# End-to-end run
+
+The real `naturae-transits` program, as a child process, against the real
+site server (the other repository), a throwaway Postgres database and a fake
+bucket. Everything stays on this machine: nothing is asked of naturae.wiki,
+of GitHub, of arXiv or of the real bucket, and the OS keychain is never
+touched.
+
+```sh
+tools/e2e/run.sh <site-checkout>                 # every scenario
+tools/e2e/run.sh <site-checkout> e2e_link e2e_unlink   # only some
+```
+
+`<site-checkout>` is a checkout of the site with volunteer computing
+(`src/compute`, `migrations`). `E2E_SITE=<site-checkout>` works too.
+
+The script
+
+1. builds the site (`cargo build --locked` there);
+2. builds this program twice: plain, as volunteers get it, and with the
+   `e2e` feature (the only build that has `--server` and `--bucket`);
+3. creates a database `naturae_e2e_<random>` on the local Postgres server;
+4. runs the ignored tests of `crates/naturae-transits/tests/e2e.rs`, one at
+   a time, in release mode (the engine is slow otherwise);
+5. drops the database, stops every process it started and removes its
+   temporary folder, also when a scenario fails or the run is interrupted.
+
+It exits non-zero when a build or a scenario fails. It can be run again at
+once: nothing is left behind. After the builds, a run takes a few minutes.
+
+## What it needs
+
+- `cargo` and `psql`;
+- a Postgres server on this machine where the current OS user may create and
+  drop databases. Another server or user: `E2E_ADMIN_URL`
+  (default `postgres://localhost/postgres`). Only the run's own database is
+  ever touched; no role is made, no setting changed.
+
+| Variable        | Meaning                                                        |
+|-----------------|----------------------------------------------------------------|
+| `E2E_SITE`      | the site checkout, when it is not the first argument           |
+| `E2E_ADMIN_URL` | where the run's database is created and dropped                |
+| `E2E_DATA_DIR`  | optional folder of real light curves, `<dir>/<tic>/*.fits`: the first scenario adds the stars it finds there (TIC 183985250 and 184240683 sector 2, TIC 186812530 sector 7) |
+| `E2E_KEEP=1`    | keep the temporary folder (site logs, state folders) and print its path |
+
+## How it is put together
+
+Each scenario gets a site of its own: the site's binary with its dev
+settings (`NATURAE_CONTENT_REPO=""`, `NATURAE_ARXIV_URL=""`), compute on, a
+random `NATURAE_TOKEN_KEY`, one account on the verifier list, and a free
+port. The program reaches it through a small relay on `127.0.0.1`, which a
+scenario can close and open again (a site that is out of reach, a deploy),
+and reads its light curves from a fake bucket on `127.0.0.1`.
+
+The stars: the π Mensae light curve of the engine's own test data (it has a
+transit), and quiet stars made on the spot (flat noise in a minimal FITS
+file), which the engine finds nothing in. With `E2E_DATA_DIR`, a few real
+light curves of known planets as well.
+
+Shortcuts, all on the site's side of the database and all by SQL:
+
+- accounts are inserted (signing in needs an OAuth provider);
+- most linked computers are inserted with the hash of a random token (the
+  token goes into a `--token-file`); one scenario links with the real
+  device-code flow instead;
+- a link is approved by setting its account, as the site's own tests do
+  (approving on `/link` needs a signed-in browser); the site checks the
+  rights again when the program asks for its token;
+- one reader session is inserted, to remove a computer the way the account
+  page does;
+- what the site stored is read back.
+
+Everything else is HTTP between the real program and the real site. The
+volunteers that break the rules are played by a small client inside the
+tests, made of the protocol crate and plain HTTP requests.
+
+## The scenarios
+
+| Test | What it shows |
+|------|---------------|
+| `e2e_campaign_two_volunteers_and_verifier` | `campaign build` and `upload`; two volunteers on two accounts work the campaign at once; equal digests; stars without signals are done, stars with signals wait for the verifier and are finished by `work --verifier`; candidates exist only after that; `me`, `status` and the public counts agree; `campaign close` |
+| `e2e_same_account_never_two_copies` | two computers of one account never hold or send two copies of one star |
+| `e2e_killed_volunteer_resumes` | SIGKILL after the claim, after the download and after the analysis: the next start goes on from what was saved, downloads nothing twice and sends the saved result without computing it again |
+| `e2e_forged_result_is_outvoted` | an invented signal in a report that passes every check: a third copy is asked for and the forger is outvoted; also the refusals on the way (wrong digest, stray signal, another computer's assignment, a second different result) |
+| `e2e_three_different_results_are_disputed` | three copies, no two alike: the task waits for a person, only a verifier sees the list |
+| `e2e_compute_switched_off_mid_run` | the site restarted without `NATURAE_COMPUTE` between a claim and its result, with `--once` and without a limit: the result is kept, the program says computing is off and ends without an error, and sends the result once computing is back |
+| `e2e_site_restart_between_claim_and_result` | a deploy between a claim and its result loses nothing |
+| `e2e_deadline_passed_star_goes_to_another` | a star whose deadline passed (set in the database) goes to another account; the late result is still taken while it is needed, and the copy handed out meanwhile is told it is gone and drops its work |
+| `e2e_unlink_frees_the_work_and_kills_the_token` | `unlink` frees the star at once and the token gets 401; a computer removed on the account page is told to link again; compute tokens and reader sessions never stand in for each other |
+| `e2e_plain_build_refuses_server_and_bucket` | the build without the `e2e` feature has no `--server` and no `--bucket` |
+| `e2e_sampled_task_goes_to_verifier` | a sampled task goes to the verifier even with nothing found |
+| `e2e_link_by_code` | `link` with the real device-code flow (approved by SQL), the token file, `status`; a verifier link approved by an account that is not listed is refused |
+| `e2e_bucket_redirect_and_bad_file` | a redirect from the bucket is not followed; a file that is not the star's light curve is fetched once more, then the star is given back as a bad file |
+| `e2e_engine_mismatch_exits_3` | a campaign for another engine ends `work` with exit code 3; protocol versions (426) and tokens (401) |
+
+## What it does not exercise
+
+- approving a link in a signed-in browser on `/link`, and signing in at all;
+- the OS keychain (every connection uses `--token-file`);
+- the real bucket, TLS, proxies, and a download that takes minutes;
+- Windows and Linux (the tests are `cfg(unix)` and were only run on macOS);
+- many volunteers at once, long campaigns, and a deadline that really
+  passes (two days at the least: the scenario moves it in the database);
+- the release build volunteers download (the plain build here is a debug
+  build of the default features).
+
+While a scenario runs, its site listens on every interface of this machine
+(the site binds `0.0.0.0`) on a random port, with an empty database of its
+own and a key that exists only for that run.
