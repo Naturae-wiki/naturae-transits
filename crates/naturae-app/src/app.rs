@@ -17,9 +17,9 @@ use transit_protocol::MeResponse;
 
 use crate::brand::PRODUCT_NAME;
 use crate::mark;
-use crate::model::{Curves, Model, Status};
+use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
 use crate::preview::{self, SectorCurve, StarCurves};
-use crate::runner::{self, Control, FromLoop, MeFailure, Setup};
+use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, Outside, Setup};
 use crate::style::Mode;
 use crate::text;
 
@@ -91,6 +91,11 @@ pub struct Options {
     pub offset: UtcOffset,
     /// The demo build, against a test site on this computer.
     pub demo: bool,
+    /// The browser and the clock of a link (tests hand in their own).
+    pub outside: Outside,
+    /// The name offered for this computer at the first run; `None` asks
+    /// the system for the host name.
+    pub computer_name: Option<String>,
 }
 
 pub struct App {
@@ -107,6 +112,14 @@ pub struct App {
     control: Option<Control>,
     /// Counts the runs, so events of an old run are told apart.
     run: u64,
+    outside: Outside,
+    /// The link in progress, and its number (as `run` for the loop).
+    linking: Option<LinkControl>,
+    link_run: u64,
+    /// The name offered for this computer, once known, and whether the
+    /// person typed another.
+    computer_name: Option<String>,
+    name_typed: bool,
     me_asked: Option<Instant>,
     sent_since_me: bool,
     /// The site said "no star" since the counts were last asked for.
@@ -123,6 +136,27 @@ pub struct App {
 pub enum Message {
     Opened(window::Id),
     Token(Result<Option<String>, String>),
+    /// This computer's host name was read, to offer as its name.
+    ComputerName(String),
+    /// The person typed in the name field of the first run.
+    NameChanged(String),
+    /// "Connect this computer", "Try again", "Get a new code".
+    Connect,
+    Link(u64, FromLink),
+    /// The person gave up the code on screen.
+    CancelLink,
+    /// "Open the page again": the code's page, in the browser.
+    OpenLinkPage,
+    OpenAccountPage,
+    /// A page was asked of the browser; `false` when it could not open.
+    PageOpened(bool),
+    StartAtLogin(bool),
+    /// "Start working", at the end of the first run.
+    StartWorking,
+    /// "Connect again", when the site no longer knows this computer.
+    ConnectAgain,
+    /// The old token was deleted here (or could not be).
+    Forgot(Result<(), String>),
     Loop(u64, FromLoop),
     Me(Result<MeResponse, MeFailure>),
     /// The curves of a downloaded star were read.
@@ -135,6 +169,8 @@ pub enum Message {
     SetMode(Mode),
     SystemMode(theme::Mode),
     CloseRequested(window::Id),
+    /// Stop the work and leave.
+    Quit,
     Frame,
     Shot(Screenshot),
 }
@@ -202,6 +238,13 @@ impl App {
                 runner::blocking(move || setup.load_token()),
                 Message::Token,
             ));
+            if options.computer_name.is_none() {
+                // Asks the system (a command on some): not on this thread.
+                tasks.push(Task::perform(
+                    runner::blocking(naturae_client::api::default_label),
+                    Message::ComputerName,
+                ));
+            }
         }
         let app = App {
             model,
@@ -215,6 +258,11 @@ impl App {
             token: None,
             control: None,
             run: 0,
+            outside: options.outside,
+            linking: None,
+            link_run: 0,
+            computer_name: options.computer_name,
+            name_typed: false,
             me_asked: None,
             sent_since_me: false,
             no_star_since_me: false,
@@ -242,11 +290,69 @@ impl App {
         }
     }
 
+    /// Whether the work loop runs.
+    pub fn is_working(&self) -> bool {
+        self.control.is_some()
+    }
+
+    /// Reads this computer's token off the window's thread.
+    fn load_token(&self) -> Task<Message> {
+        let Some(setup) = self.setup.clone() else {
+            return Task::none();
+        };
+        Task::perform(runner::blocking(move || setup.load_token()), Message::Token)
+    }
+
+    /// The name of the first run's field: the one offered, until the
+    /// person types another.
+    fn offer_name(&mut self) {
+        if self.name_typed {
+            return;
+        }
+        if let (Some(name), Some(connecting)) = (&self.computer_name, &self.model.connecting)
+            && connecting.name.is_empty()
+        {
+            let name = name.clone();
+            self.model.set_name(&name);
+        }
+    }
+
+    /// Asks the site for a code and waits for the owner, on a thread of
+    /// its own. An earlier link is given up.
+    fn start_link(&mut self) -> Task<Message> {
+        let Some(setup) = self.setup.clone() else {
+            return Task::none();
+        };
+        if self.model.connecting.is_none() || self.control.is_some() {
+            return Task::none();
+        }
+        self.link_run += 1;
+        let run = self.link_run;
+        let label = self.model.name_to_send();
+        self.model.code_asked();
+        let (control, events) = runner::spawn_link(setup, label, self.outside.clone());
+        self.linking = Some(control);
+        Task::run(events, move |item| Message::Link(run, item))
+    }
+
+    /// Opens `url` in the browser, off the window's thread.
+    fn open_page(&self, url: String) -> Task<Message> {
+        let opener = Arc::clone(&self.outside.opener);
+        Task::perform(
+            runner::blocking(move || opener(&url).is_ok()),
+            Message::PageOpened,
+        )
+    }
+
     /// Starts a run of the loop with the token read at start.
     fn start_loop(&mut self) -> Task<Message> {
+        if self.control.is_some() {
+            return Task::none();
+        }
         let (Some(setup), Some(token)) = (self.setup.clone(), self.token.clone()) else {
             return Task::none();
         };
+        self.linking = None;
         self.run += 1;
         let run = self.run;
         self.model.started(now());
@@ -289,6 +395,7 @@ impl App {
 
     fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
+        self.linking = None;
         if let Some(control) = &self.control
             && !control.quit(QUIT_WAIT)
         {
@@ -322,12 +429,132 @@ impl App {
         match message {
             Message::Opened(_) => {}
             Message::Token(Ok(Some(token))) => {
+                // At start, a computer that is connected works at once.
+                // During the first run the token is read only after
+                // "Start working".
                 self.token = Some(token);
                 return self.start_loop();
             }
-            Message::Token(Ok(None)) => self.model.not_connected(),
+            Message::Token(Ok(None)) => {
+                self.token = None;
+                self.model.not_connected();
+                self.offer_name();
+            }
             Message::Token(Err(why)) => {
+                self.model.connecting = None;
                 self.model.status = Status::Error(format!("reading the token: {why}"));
+            }
+            Message::ComputerName(name) => {
+                self.computer_name = Some(name);
+                self.offer_name();
+            }
+            Message::NameChanged(name) => {
+                self.name_typed = true;
+                self.model.set_name(&name);
+            }
+            Message::Connect => {
+                // From the welcome or from a failure; not over a code that
+                // still waits, and not once connected.
+                let from = self.model.connecting.as_ref().map(|c| &c.stage);
+                if matches!(from, Some(FirstRun::Welcome | FirstRun::Failed(_))) {
+                    return self.start_link();
+                }
+            }
+            Message::Link(run, item) => {
+                if run != self.link_run || self.linking.is_none() {
+                    return Task::none();
+                }
+                match item {
+                    FromLink::Code {
+                        user_code,
+                        page,
+                        page_with_code,
+                        expires_in,
+                    } => {
+                        self.model
+                            .code_arrived(user_code, page, page_with_code, expires_in, now())
+                    }
+                    FromLink::BrowserFailed => self.model.browser_failed(),
+                    FromLink::Linked { label } => {
+                        self.linking = None;
+                        self.model.connected(Some(label));
+                    }
+                    FromLink::AlreadyLinked => {
+                        self.linking = None;
+                        self.model.connected(None);
+                    }
+                    FromLink::UpdateNeeded(text) => {
+                        self.linking = None;
+                        self.model.link_needs_update(text);
+                    }
+                    FromLink::Failed(failure) => {
+                        self.linking = None;
+                        self.model.link_failed(failure);
+                    }
+                }
+            }
+            Message::CancelLink => {
+                self.linking = None;
+                self.model.link_cancelled();
+            }
+            Message::OpenLinkPage => {
+                if let Some(FirstRun::Code(code)) = self.model.connecting.as_ref().map(|c| &c.stage)
+                {
+                    return self.open_page(code.page_with_code.clone());
+                }
+            }
+            Message::OpenAccountPage => {
+                if let Some(setup) = &self.setup {
+                    return self.open_page(setup.account_page());
+                }
+            }
+            Message::PageOpened(opened) => {
+                if !opened {
+                    self.model.browser_failed();
+                }
+            }
+            Message::StartAtLogin(on) => self.model.set_start_at_login(on),
+            Message::StartWorking => {
+                // Only from "connected": the token saved by the link (or by
+                // the command line) is read, and the work starts with it.
+                let done = matches!(
+                    self.model.connecting.as_ref().map(|c| &c.stage),
+                    Some(FirstRun::Done { .. })
+                );
+                if done && self.control.is_none() {
+                    return self.load_token();
+                }
+            }
+            Message::ConnectAgain => {
+                if self.model.status == Status::Disconnected
+                    && self.control.is_none()
+                    && let Some(setup) = self.setup.clone()
+                {
+                    // The dead token goes first (as `unlink --local`): with
+                    // it here, a new link would stop at "already connected".
+                    self.token = None;
+                    self.me_asked = None;
+                    self.model.connect_again();
+                    self.offer_name();
+                    return Task::perform(
+                        runner::blocking(move || setup.forget_token()),
+                        Message::Forgot,
+                    );
+                }
+            }
+            Message::Forgot(Ok(())) => {
+                if matches!(
+                    self.model.connecting.as_ref().map(|c| &c.stage),
+                    Some(FirstRun::Asking)
+                ) && self.linking.is_none()
+                {
+                    return self.start_link();
+                }
+            }
+            Message::Forgot(Err(why)) => {
+                self.model.link_failed(LinkFailure::Other(format!(
+                    "the old connection could not be removed from this computer: {why}"
+                )));
             }
             Message::Loop(run, item) => {
                 if run != self.run {
@@ -402,7 +629,7 @@ impl App {
                     });
                 }
             }
-            Message::CloseRequested(_) => {
+            Message::CloseRequested(_) | Message::Quit => {
                 // Until the app keeps working in the menu bar, closing the
                 // window quits.
                 return self.quit();
@@ -446,7 +673,14 @@ impl App {
             // the account's counts. While a newer finished star waits for
             // its turn (D3), a little more often. Nothing else ticks: the
             // brand mark paces its own redraws.
-            let every = if self.model.next.is_some() { 5 } else { 30 };
+            // While a code is shown, its time left is counted by the second.
+            let every = if self.model.code_time_left().is_some() {
+                1
+            } else if self.model.next.is_some() {
+                5
+            } else {
+                30
+            };
             subs.push(iced::time::every(Duration::from_secs(every)).map(|_| Message::Tick));
         }
         if !self.mode_chosen {

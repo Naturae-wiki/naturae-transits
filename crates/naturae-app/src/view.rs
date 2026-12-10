@@ -39,20 +39,26 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
     .center_x(Fill)
     .center_y(44);
 
-    let main = match app.screen {
-        Screen::Now => crate::screens::now::view(app, t),
-        other => later(other, t),
+    // The first run takes the whole window: there is no account, no
+    // campaign and no star to put in a sidebar yet.
+    let body: El<'_> = if let Some(connecting) = &app.model.connecting {
+        crate::screens::first_run::view(app, connecting, t)
+    } else {
+        let main = match app.screen {
+            Screen::Now => crate::screens::now::view(app, t),
+            other => later(other, t),
+        };
+        row![
+            sidebar(app, t),
+            container(space())
+                .width(1)
+                .height(Fill)
+                .style(move |_| fill(t.rule)),
+            main,
+        ]
+        .height(Fill)
+        .into()
     };
-
-    let body = row![
-        sidebar(app, t),
-        container(space())
-            .width(1)
-            .height(Fill)
-            .style(move |_| fill(t.rule)),
-        main,
-    ]
-    .height(Fill);
 
     container(column![title, body])
         .width(Fill)

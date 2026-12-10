@@ -1706,6 +1706,8 @@ fn e2e_library_drives_the_loop() {
 /// verifier's copy settles a star alone.
 ///
 /// `tools/e2e/app-demo.sh` starts it (with `E2E_APP_WORLD=1`) and the app;
+/// with `E2E_APP_LINK=1` the app's computer starts unlinked and every code
+/// the app asks for is approved here after a few seconds;
 /// in a run of every scenario it does nothing, so `run.sh` never waits on
 /// it.
 #[test]
@@ -1741,8 +1743,28 @@ fn e2e_app_world() {
         2,
         0,
     );
-    let c = w.volunteer();
-    let args = w.app_args(&c);
+    // With E2E_APP_LINK=1 (`app-demo.sh --link-by-code`) the app's computer
+    // is not linked: the app asks the site for a code itself, and this
+    // world approves it by SQL for `owner`, as `e2e_link_by_code` does, in
+    // place of the signed-in browser.
+    let link_by_code = std::env::var("E2E_APP_LINK").as_deref() == Ok("1");
+    let owner = w.account();
+    let args = if link_by_code {
+        let (token_file, state_dir) = w.computer_paths();
+        let path = |p: &std::path::Path| p.to_str().expect("a UTF-8 path").to_string();
+        vec![
+            "--server".to_string(),
+            w.server(),
+            "--bucket".to_string(),
+            w.bucket.base(),
+            "--token-file".to_string(),
+            path(&token_file),
+            "--state-dir".to_string(),
+            path(&state_dir),
+        ]
+    } else {
+        w.app_args(&w.computer(owner, false))
+    };
     // One `NAME='value'` per line, for a POSIX shell to read: the values
     // are the harness's own loopback addresses and paths.
     let mut env = String::new();
@@ -1780,6 +1802,21 @@ fn e2e_app_world() {
     let mut turn = 0;
     let mut busy: Option<(Running, &str)> = None;
     while !stop.exists() {
+        if link_by_code {
+            // A code is approved once it has been on the screen for a few
+            // seconds, so that the window is seen waiting first.
+            let approved = sql(&format!(
+                "update compute_links set account_id = '{owner}', approved_at = now() \
+                 where approved_at is null and denied_at is null and created_at < now() - interval '5 seconds' \
+                 returning label"
+            ));
+            for row in approved {
+                note(&format!(
+                    "demo world: approved the link of \"{}\"",
+                    row.first().map_or("", String::as_str)
+                ));
+            }
+        }
         let ended = busy.as_mut().map(|(running, _)| running.ended());
         match ended {
             Some(false) => {}

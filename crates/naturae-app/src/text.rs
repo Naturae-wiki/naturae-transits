@@ -123,11 +123,7 @@ pub fn status_line(model: &Model) -> String {
         Status::Busy => "The command-line program is working in this folder. Stop it to work \
                          from here."
             .into(),
-        Status::NotConnected => format!(
-            "This computer is not connected to a {site} account. Connecting from this \
-             window comes in a later version of {PRODUCT_NAME}; until then the command line \
-             connects it: naturae-transits link"
-        ),
+        Status::NotConnected => format!("This computer is not connected to a {site} account."),
         Status::Error(_) => "Something stopped the work. Nothing finished is lost.".into(),
     }
 }
@@ -207,6 +203,7 @@ pub fn campaign_progress(c: &CampaignProgress) -> (String, &'static str) {
 pub fn action(status: &Status) -> Option<&'static str> {
     match status {
         Status::Pausing | Status::NotConnected | Status::UpdateNeeded(_) => None,
+        Status::Disconnected => Some("Connect again"),
         Status::Paused => Some("Resume"),
         s if s.is_running() => Some("Pause"),
         _ => Some("Try again"),
@@ -385,6 +382,167 @@ pub mod chart {
     }
 }
 
+/// The first run: connecting this computer with a short code.
+pub mod first_run {
+    use time::Duration;
+
+    use super::{site, site_first};
+    use crate::brand::PRODUCT_NAME;
+    use crate::model::LinkFailure;
+
+    pub const WELCOME: &str = "Connect this computer";
+    pub const CONFIRM: &str = "Confirm this code";
+    pub const NAME_LABEL: &str = "This computer's name on your account";
+    pub const NAME_HINT: &str = "For example: Kitchen computer";
+    pub const CONNECT: &str = "Connect this computer";
+    pub const CODE_LABEL: &str = "Your code";
+    pub const OPEN_AGAIN: &str = "Open the page again";
+    pub const CANCEL: &str = "Cancel";
+    pub const START: &str = "Start working";
+    pub const TRY_AGAIN: &str = "Try again";
+    pub const OTHER: &str = "Connecting did not work.";
+    /// What every signal comes with, also before the first star.
+    pub const NOT_A_PLANET: &str = "A signal is not a planet: most are stars eclipsing each \
+                                    other, spots, or noise of the telescope.";
+    /// The box does nothing yet, and says so.
+    pub const LOGIN_NOTE: &str = "Not in this version yet: ticking it changes nothing for now.";
+
+    /// What the app does, in three sentences.
+    pub fn what_it_does(demo: bool) -> [String; 3] {
+        let site = site(demo);
+        [
+            format!(
+                "{PRODUCT_NAME} takes stars from {site}, one at a time, and downloads how \
+                 bright the TESS telescope saw each one."
+            ),
+            "It searches each star for small dips in brightness that repeat.".into(),
+            format!(
+                "It sends a report of what it found back to {site}, where it is compared \
+                 with the report of another volunteer."
+            ),
+        ]
+    }
+
+    /// What the app uses of the computer: only what this version does.
+    pub const WHAT_IT_USES: [&str; 3] = [
+        "One star at a time.",
+        "About 2 MB downloaded for each star and sector.",
+        "You can pause it whenever you want.",
+    ];
+
+    /// Under the button of the welcome.
+    pub fn connect_note(demo: bool) -> String {
+        format!(
+            "You confirm it in your browser, signed in to your {} account.",
+            site(demo)
+        )
+    }
+
+    pub fn asking(demo: bool) -> String {
+        format!("Asking {} for a code.", site(demo))
+    }
+
+    /// Under the heading of the code.
+    pub fn confirm(demo: bool) -> String {
+        format!("Sign in on {} and confirm.", site(demo))
+    }
+
+    /// "9:42", from the time the code still works.
+    pub fn countdown(left: Duration) -> String {
+        let seconds = left.whole_seconds().max(0);
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+
+    /// "The code works for 9:42 more."
+    pub fn code_works_for(left: Duration) -> String {
+        if left <= Duration::ZERO {
+            "The code's time is over.".into()
+        } else {
+            format!("The code works for {} more.", countdown(left))
+        }
+    }
+
+    /// Whether the browser opened, and where to go if it did not.
+    pub fn browser(failed: bool, page: &str) -> String {
+        if failed {
+            format!("The browser could not be opened. Open {page} yourself and enter the code.")
+        } else {
+            format!("The page was opened in your browser. If it was not: {page}")
+        }
+    }
+
+    pub fn listed_as(name: &str) -> String {
+        format!("This computer will be listed on your account as “{name}”.")
+    }
+
+    /// The heading once connected; without a name when the computer was
+    /// connected before (by the command line).
+    pub fn connected(label: Option<&str>) -> String {
+        match label {
+            Some(label) => format!("Connected as {label}."),
+            None => "This computer is already connected.".into(),
+        }
+    }
+
+    pub const NOTHING_YET: &str = "Nothing has started yet. The work begins when you say so.";
+
+    pub fn start_at_login() -> String {
+        format!("Start {PRODUCT_NAME} when I log in")
+    }
+
+    /// Why connecting did not work, in one short sentence.
+    pub fn failure(failure: &LinkFailure, demo: bool) -> String {
+        let (site, first) = (site(demo), site_first(demo));
+        match failure {
+            LinkFailure::Refused => format!("The link was refused on {site}."),
+            LinkFailure::Expired => "The code expired.".into(),
+            LinkFailure::Offline => format!("{first} cannot be reached."),
+            LinkFailure::TooManyDevices => {
+                "Your account has as many computers as it can have.".into()
+            }
+            LinkFailure::NotInTest => "This account is not in the closed test.".into(),
+            LinkFailure::Blocked => "This account is blocked from volunteer computing.".into(),
+            LinkFailure::NotSaved => "The connection could not be kept on this computer.".into(),
+            LinkFailure::Other(_) => OTHER.into(),
+        }
+    }
+
+    /// A second, smaller line for some failures: what it means, or what
+    /// to do.
+    pub fn failure_detail(failure: &LinkFailure, demo: bool) -> Option<String> {
+        match failure {
+            LinkFailure::Expired => Some("Nothing was connected.".into()),
+            LinkFailure::Refused => Some("Nothing was connected.".into()),
+            LinkFailure::Offline => {
+                Some("It was asked several times. Check the connection of this computer.".into())
+            }
+            LinkFailure::TooManyDevices => Some("Remove one on your account page.".into()),
+            LinkFailure::NotSaved => Some(format!(
+                "{} accepted the link, but what it sent could not be kept here. The computer \
+                 may now appear on your account page: remove it there, then connect again.",
+                site_first(demo)
+            )),
+            LinkFailure::Other(text) if !text.is_empty() => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    /// The one action of a failure.
+    pub fn failure_action(failure: &LinkFailure) -> &'static str {
+        match failure {
+            LinkFailure::Expired => "Get a new code",
+            LinkFailure::TooManyDevices | LinkFailure::NotSaved => "Open account page",
+            _ => TRY_AGAIN,
+        }
+    }
+
+    /// Whether the action opens the account page (then "Try again" is
+    /// offered beside it, to come back from the browser).
+    pub fn opens_account_page(failure: &LinkFailure) -> bool {
+        matches!(failure, LinkFailure::TooManyDevices | LinkFailure::NotSaved)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +562,51 @@ mod tests {
         assert_eq!(sectors(&[12]).as_deref(), Some("sector 12"));
         assert_eq!(sectors(&[3, 4]).as_deref(), Some("sectors 3, 4"));
         assert_eq!(sectors(&[]), None);
+    }
+
+    #[test]
+    fn the_code_counts_down_in_minutes_and_seconds() {
+        use time::Duration;
+        assert_eq!(first_run::countdown(Duration::seconds(600)), "10:00");
+        assert_eq!(first_run::countdown(Duration::seconds(582)), "9:42");
+        assert_eq!(first_run::countdown(Duration::seconds(-3)), "0:00");
+        assert_eq!(
+            first_run::code_works_for(Duration::seconds(61)),
+            "The code works for 1:01 more."
+        );
+        assert_eq!(
+            first_run::code_works_for(Duration::ZERO),
+            "The code's time is over."
+        );
+    }
+
+    /// The window's words for a failed link are its own: none sends the
+    /// person to the command line, and none has an exclamation mark.
+    #[test]
+    fn link_failures_speak_the_windows_words() {
+        use crate::model::LinkFailure as F;
+        for failure in [
+            F::Refused,
+            F::Expired,
+            F::Offline,
+            F::TooManyDevices,
+            F::NotInTest,
+            F::Blocked,
+            F::NotSaved,
+            F::Other("the server answered 500".into()),
+        ] {
+            for demo in [false, true] {
+                let words = format!(
+                    "{} {}",
+                    first_run::failure(&failure, demo),
+                    first_run::failure_detail(&failure, demo).unwrap_or_default()
+                );
+                assert!(!words.contains("naturae-transits"), "{words}");
+                assert!(!words.contains('!'), "{words}");
+                // The demo build never names the real site.
+                assert!(!(demo && words.contains("naturae.wiki")), "{words}");
+            }
+            assert!(!first_run::failure_action(&failure).is_empty());
+        }
     }
 }

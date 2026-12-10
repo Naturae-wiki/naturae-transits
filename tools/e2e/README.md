@@ -102,6 +102,7 @@ tests, made of the protocol crate and plain HTTP requests.
 ```sh
 tools/e2e/app-demo.sh <site-checkout>
 E2E_DATA_DIR=<folder of real light curves> tools/e2e/app-demo.sh <site-checkout>
+tools/e2e/app-demo.sh --link-by-code <site-checkout>
 ```
 
 The same preamble as `run.sh` (site build, a database of its own,
@@ -126,6 +127,16 @@ once it is checked), and the app's "confirmed" count and its agreement move
 while you watch: about six minutes without real curves, longer with them.
 When the app has done every star it can take, it waits and says why, as it
 would on naturae.wiki.
+
+With `--link-by-code` the app's computer is not linked when the app opens.
+The window offers to connect it; "Connect this computer" asks the test site
+for a short code with the real device-code flow and shows it, and the app
+opens the test site's `/link` page in your browser (there is nothing to do
+on it: nobody is signed in there). The world approves every pending code by
+SQL once it is five seconds old, as `e2e_link_by_code` does, the app
+receives its token, keeps it in the token file of the run, and waits: no
+star is taken before "Start working". The world's log (`world.log`, kept
+with `E2E_KEEP=1`) names each link it approved.
 
 Quit the app (close its window), press Ctrl-C, or send the script a
 SIGTERM; the script then stops the app, the site and the second volunteer,

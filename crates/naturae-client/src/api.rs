@@ -170,7 +170,7 @@ impl fmt::Debug for HttpCoordinator {
 }
 
 /// `http://127.0.0.1:<port>/`, the only plain-HTTP server ever accepted.
-#[cfg(any(test, feature = "e2e"))]
+#[cfg(any(test, feature = "e2e", feature = "local-server"))]
 fn is_loopback_base(server: &str) -> bool {
     server
         .strip_prefix("http://127.0.0.1:")
@@ -198,7 +198,7 @@ impl HttpCoordinator {
         })
     }
 
-    #[cfg(any(test, feature = "e2e"))]
+    #[cfg(any(test, feature = "e2e", feature = "local-server"))]
     fn local_agent(server: &str) -> anyhow::Result<ureq::Agent> {
         if !is_loopback_base(server) {
             bail!("the server must be {COORDINATOR} (or a loopback test server)");
@@ -206,7 +206,7 @@ impl HttpCoordinator {
         Ok(crate::mast::local_agent())
     }
 
-    #[cfg(not(any(test, feature = "e2e")))]
+    #[cfg(not(any(test, feature = "e2e", feature = "local-server")))]
     fn local_agent(_server: &str) -> anyhow::Result<ureq::Agent> {
         bail!("the server must be {COORDINATOR}")
     }

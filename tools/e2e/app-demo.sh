@@ -9,9 +9,17 @@
 # naturae.wiki or of the real TESS bucket, and the OS keychain is never
 # touched (the computer's token is in a file of the run).
 #
-#   tools/e2e/app-demo.sh <site-checkout>
+#   tools/e2e/app-demo.sh [--link-by-code] <site-checkout>
 #
 # (or E2E_SITE=<site-checkout>). See tools/e2e/README.md.
+#
+# With --link-by-code the computer is not linked when the app opens: the
+# window offers to connect it, asks the site for a short code and shows it,
+# and the world approves that code by SQL a few seconds later (in place of
+# a signed-in browser, as the scenario e2e_link_by_code does). The app then
+# keeps its token in the file of the run and waits for "Start working".
+# The app opens the test site's /link page in your browser; there is
+# nothing to do on it.
 #
 # The program is the desktop app, built with its `e2e` feature into a
 # target folder of its own (target/demo, or $CARGO_TARGET_DIR/demo), so the
@@ -37,9 +45,14 @@
 #                  arguments (for checking this script without a window)
 set -eu
 
+link_by_code=0
+if [ "${1:-}" = --link-by-code ]; then
+    link_by_code=1
+    shift
+fi
 site=${1:-${E2E_SITE:-}}
 if [ -z "$site" ]; then
-    echo "usage: $0 <site-checkout>" >&2
+    echo "usage: $0 [--link-by-code] <site-checkout>" >&2
     exit 2
 fi
 if [ ! -f "$site/Cargo.toml" ] || [ ! -d "$site/src/compute" ] || [ ! -d "$site/migrations" ]; then
@@ -144,6 +157,7 @@ echo "== starting the world"
 cd "$root"
 # The plain build is not used here; the harness only wants the variable.
 E2E_APP_WORLD=1 \
+    E2E_APP_LINK=$link_by_code \
     E2E_SITE_BIN=$site_bin \
     E2E_SITE_DIR=$site \
     E2E_DATABASE_URL=$db_url \
@@ -166,7 +180,11 @@ done
 . "$env_file"
 grep '^\[e2e\] demo world ready' "$tmp/world.log" || true
 
-echo "== the app works against the demo world; quit it to end the demo"
+if [ "$link_by_code" = 1 ]; then
+    echo "== the app opens not connected: press Connect; the world approves the code after a few seconds"
+else
+    echo "== the app works against the demo world; quit it to end the demo"
+fi
 "$program" --server "$DEMO_SERVER" --bucket "$DEMO_BUCKET" \
     --token-file "$DEMO_TOKEN_FILE" --state-dir "$DEMO_STATE_DIR" &
 app_pid=$!

@@ -184,6 +184,73 @@ pub enum Link {
     Disconnected,
 }
 
+/// Why connecting this computer did not work. Each has its own words and
+/// one action (`text::first_run`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkFailure {
+    /// The owner refused the link on the site.
+    Refused,
+    /// The code's time is over.
+    Expired,
+    /// The site could not be reached, also after trying again.
+    Offline,
+    /// The account has as many computers as the site allows.
+    TooManyDevices,
+    /// The account is not in the closed test.
+    NotInTest,
+    /// The account is blocked from volunteer computing.
+    Blocked,
+    /// The site connected this computer, but what it sent could not be
+    /// kept here (or was not what was asked for).
+    NotSaved,
+    /// Anything else, in the words of the error.
+    Other(String),
+}
+
+/// The code on screen while the owner confirms it on the site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeShown {
+    pub user_code: String,
+    /// The site's link page, where the code can be typed.
+    pub page: String,
+    /// The same page with the code filled in: the one the browser opens.
+    pub page_with_code: String,
+    /// When the code stops working.
+    pub expires_at: OffsetDateTime,
+    /// The browser could not be opened: the page's address is shown.
+    pub browser_failed: bool,
+}
+
+/// Where the first run is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstRun {
+    /// What the app does and uses, and the computer's name to choose.
+    Welcome,
+    /// The site is being asked for a code.
+    Asking,
+    /// The code is shown and the site is asked, now and then, whether the
+    /// owner confirmed it.
+    Code(CodeShown),
+    /// Connected, under `label` on the account (`None` when the computer
+    /// was connected already, by the command line). The work waits for
+    /// "Start working".
+    Done {
+        label: Option<String>,
+    },
+    Failed(LinkFailure),
+}
+
+/// Connecting this computer to an account, in the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connecting {
+    pub stage: FirstRun,
+    /// The computer's name on the account, as typed.
+    pub name: String,
+    /// "Start when I log in": off unless the person ticks it (D14). Kept
+    /// here only; nothing reads it yet.
+    pub start_at_login: bool,
+}
+
 /// Everything the window shows.
 #[derive(Debug, Clone)]
 pub struct Model {
@@ -216,6 +283,9 @@ pub struct Model {
     /// The sector the person chose to see, for the star shown; `None`
     /// opens on [`report_view::first_sector`].
     pub sector: Option<u16>,
+    /// The first run (or "Connect again"), while this computer has no
+    /// token or has not started working with a new one.
+    pub connecting: Option<Connecting>,
 }
 
 impl Model {
@@ -237,6 +307,7 @@ impl Model {
             sent_since_me: 0,
             last_campaign: None,
             sector: None,
+            connecting: None,
         }
     }
 
@@ -262,6 +333,10 @@ impl Model {
         self.tick(now);
         self.status = Status::Starting;
         self.pause_asked = false;
+        self.connecting = None;
+        if self.link == Link::NotConnected {
+            self.link = Link::Unknown;
+        }
     }
 
     /// The person asked to pause.
@@ -272,10 +347,139 @@ impl Model {
         }
     }
 
-    /// No token on this computer.
+    /// No token on this computer: the first run opens at its welcome,
+    /// with the name typed so far.
     pub fn not_connected(&mut self) {
         self.status = Status::NotConnected;
         self.link = Link::NotConnected;
+        self.me = None;
+        self.in_hand.clear();
+        match &mut self.connecting {
+            Some(connecting) => connecting.stage = FirstRun::Welcome,
+            None => {
+                self.connecting = Some(Connecting {
+                    stage: FirstRun::Welcome,
+                    name: String::new(),
+                    start_at_login: false,
+                });
+            }
+        }
+    }
+
+    /// The computer's name, as the person types it; at most as long as
+    /// the site keeps.
+    pub fn set_name(&mut self, name: &str) {
+        if let Some(connecting) = &mut self.connecting {
+            connecting.name = name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(transit_protocol::MAX_LABEL_CHARS)
+                .collect();
+        }
+    }
+
+    /// The name this computer is connected under: what was typed, as the
+    /// site cleans it.
+    pub fn name_to_send(&self) -> String {
+        let typed = self.connecting.as_ref().map_or("", |c| c.name.as_str());
+        transit_protocol::clean_label(typed)
+    }
+
+    pub fn set_start_at_login(&mut self, on: bool) {
+        if let Some(connecting) = &mut self.connecting {
+            connecting.start_at_login = on;
+        }
+    }
+
+    fn stage(&mut self, stage: FirstRun) {
+        if let Some(connecting) = &mut self.connecting {
+            connecting.stage = stage;
+        }
+    }
+
+    /// The site is being asked for a code.
+    pub fn code_asked(&mut self) {
+        self.stage(FirstRun::Asking);
+    }
+
+    /// The site gave a code that works for `expires_in` from `now`.
+    pub fn code_arrived(
+        &mut self,
+        user_code: String,
+        page: String,
+        page_with_code: String,
+        expires_in: std::time::Duration,
+        now: OffsetDateTime,
+    ) {
+        self.now = now;
+        let expires_at = now + Duration::try_from(expires_in).unwrap_or(Duration::ZERO);
+        self.stage(FirstRun::Code(CodeShown {
+            user_code,
+            page,
+            page_with_code,
+            expires_at,
+            browser_failed: false,
+        }));
+    }
+
+    /// The browser could not be opened on the code's page.
+    pub fn browser_failed(&mut self) {
+        if let Some(Connecting {
+            stage: FirstRun::Code(code),
+            ..
+        }) = &mut self.connecting
+        {
+            code.browser_failed = true;
+        }
+    }
+
+    /// The token is saved (or was there already): connected. The work
+    /// waits for the person.
+    pub fn connected(&mut self, label: Option<String>) {
+        self.stage(FirstRun::Done { label });
+    }
+
+    /// Connecting did not work. A site that needs a newer version is the
+    /// "update needed" state of the whole app, not of this flow.
+    pub fn link_failed(&mut self, failure: LinkFailure) {
+        self.stage(FirstRun::Failed(failure));
+    }
+
+    /// The site answered the link with "update required".
+    pub fn link_needs_update(&mut self, text: String) {
+        self.connecting = None;
+        self.status = Status::UpdateNeeded(text);
+    }
+
+    /// The person gave up the code on screen: back to the welcome.
+    pub fn link_cancelled(&mut self) {
+        self.stage(FirstRun::Welcome);
+    }
+
+    /// "Connect again", from the disconnected state: the flow opens
+    /// straight at asking for a code, under the name the account had for
+    /// this computer when the site last said it.
+    pub fn connect_again(&mut self) {
+        let name = self
+            .me
+            .as_ref()
+            .map(|me| me.device.label.clone())
+            .unwrap_or_default();
+        self.not_connected();
+        if let Some(connecting) = &mut self.connecting {
+            if connecting.name.is_empty() {
+                connecting.name = name;
+            }
+            connecting.stage = FirstRun::Asking;
+        }
+    }
+
+    /// How long the code on screen still works; zero once its time is over.
+    pub fn code_time_left(&self) -> Option<Duration> {
+        match &self.connecting.as_ref()?.stage {
+            FirstRun::Code(code) => Some((code.expires_at - self.now).max(Duration::ZERO)),
+            _ => None,
+        }
     }
 
     /// One event of the loop, seen at `now`.

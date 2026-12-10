@@ -221,6 +221,8 @@ fn main() -> iced::Result {
         launched,
         offset,
         demo: cfg!(feature = "e2e"),
+        outside: naturae_app::runner::Outside::real(),
+        computer_name: None,
     };
     let mut app = iced::daemon(move || App::boot(options.clone()), App::update, view::view)
         .title(App::title)

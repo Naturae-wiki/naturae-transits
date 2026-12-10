@@ -9,6 +9,11 @@
 //! it ends when the star is done (seconds), and that attempt does not
 //! count. Resuming is a new run, which picks up the work in hand from the
 //! state folder.
+//!
+//! [`spawn_link`] connects this computer on a thread of its own, with the
+//! two steps of `naturae_client::link`: it asks the site for a code, tells
+//! the window, opens the browser once, and then asks now and then whether
+//! the owner confirmed, until the link is made, refused or out of time.
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -19,12 +24,19 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use iced::futures::channel::oneshot;
-use naturae_client::api::{ApiError, Coordinator, HttpCoordinator};
+use naturae_client::api::{self, ApiError, Coordinator, HttpCoordinator};
 use naturae_client::events::{Event, LoopError};
 use naturae_client::fetch::{Bucket, Limits};
+use naturae_client::link::{self, AlreadyLinked, PollOutcome};
 use naturae_client::token::{Slot, TokenStore};
 use naturae_client::work::{self, Engine, Hooks, Pause, Settings, Summary};
-use transit_protocol::MeResponse;
+use transit_protocol::{
+    CampaignFile, ClaimRequest, ClaimResponse, LinkGranted, LinkRequest, LinkStart, MeResponse,
+    ReleaseReason, ResultReceipt, ResultSubmission,
+};
+use uuid::Uuid;
+
+use crate::model::LinkFailure;
 
 /// What the loop thread tells the window.
 #[derive(Debug, Clone)]
@@ -68,6 +80,32 @@ impl std::fmt::Debug for Setup {
     }
 }
 
+/// Opens a page in the default browser.
+pub type Opener = dyn Fn(&str) -> anyhow::Result<()> + Send + Sync;
+/// Waits this long, or until the flag is set.
+pub type Pace = dyn Fn(Duration, &AtomicBool) + Send + Sync;
+
+/// What the app reaches outside itself besides the site: the browser, the
+/// wait between two polls of a link, and the clock that measures a code's
+/// time. Tests hand in their own, so no browser opens and nothing sleeps.
+#[derive(Clone)]
+pub struct Outside {
+    pub opener: Arc<Opener>,
+    pub pace: Arc<Pace>,
+    pub now: Arc<dyn Fn() -> Instant + Send + Sync>,
+}
+
+impl Outside {
+    /// The real browser and the real clock.
+    pub fn real() -> Self {
+        Self {
+            opener: Arc::new(link::open_in_browser),
+            pace: Arc::new(work::sleep_unless),
+            now: Arc::new(Instant::now),
+        }
+    }
+}
+
 /// Stars searched at once by default (D13): one.
 pub const DEFAULT_JOBS: usize = 1;
 
@@ -78,6 +116,20 @@ impl Setup {
         self.store
             .load(Slot::Volunteer)
             .map_err(|e| format!("{e:#}"))
+    }
+
+    /// Deletes this computer's volunteer token here, without telling the
+    /// site (the command line's `unlink --local`).
+    pub fn forget_token(&self) -> Result<(), String> {
+        self.store
+            .delete(Slot::Volunteer)
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    /// The site's page where the owner sees and removes their computers.
+    /// Built from the site's address, never from an answer.
+    pub fn account_page(&self) -> String {
+        format!("{}account", self.server)
     }
 
     /// The parts of one run, for `token`.
@@ -245,4 +297,242 @@ where
         let _ = tx.send(f());
     });
     async move { rx.await.expect("the helper thread always answers") }
+}
+
+// ---------------------------------------------------------------- linking
+
+/// What the link thread tells the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromLink {
+    /// The site gave a code; the browser is being opened on
+    /// `page_with_code`.
+    Code {
+        user_code: String,
+        page: String,
+        page_with_code: String,
+        expires_in: Duration,
+    },
+    /// The browser could not be opened.
+    BrowserFailed,
+    /// The owner confirmed and the token is saved. Last item.
+    Linked { label: String },
+    /// This computer has a token already (the command line connected it):
+    /// nothing was asked of the site. Last item.
+    AlreadyLinked,
+    /// The site needs a newer version of the program. Last item.
+    UpdateNeeded(String),
+    /// Last item.
+    Failed(LinkFailure),
+}
+
+/// The handle of a link in progress.
+pub struct LinkControl {
+    cancel: Arc<AtomicBool>,
+}
+
+impl LinkControl {
+    /// Stops asking the site. The code on the site runs out by itself.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for LinkControl {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Connects this computer as `label`, on a new thread: see the module's
+/// text. Nothing is sent after the handle is cancelled or dropped.
+pub fn spawn_link(
+    setup: Setup,
+    label: String,
+    outside: Outside,
+) -> (LinkControl, UnboundedReceiver<FromLink>) {
+    let (tx, rx) = unbounded();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    std::thread::Builder::new()
+        .name("naturae-link".into())
+        .spawn(move || {
+            let last = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                link_run(&setup, &label, &outside, &flag, &tx)
+            }))
+            .unwrap_or_else(|_| {
+                Some(FromLink::Failed(LinkFailure::Other(
+                    "an error inside the program".into(),
+                )))
+            });
+            if let Some(last) = last
+                && !flag.load(Ordering::SeqCst)
+            {
+                let _ = tx.unbounded_send(last);
+            }
+        })
+        .expect("starting the link thread");
+    (LinkControl { cancel }, rx)
+}
+
+/// One link, from the code to its end. Gives the last thing to tell the
+/// window, or nothing when it was cancelled.
+fn link_run(
+    setup: &Setup,
+    label: &str,
+    outside: &Outside,
+    cancel: &AtomicBool,
+    tx: &UnboundedSender<FromLink>,
+) -> Option<FromLink> {
+    let other = |e: anyhow::Error| FromLink::Failed(LinkFailure::Other(format!("{e:#}")));
+    let http = match HttpCoordinator::new(&setup.server, None) {
+        Ok(http) => http,
+        Err(e) => return Some(other(e)),
+    };
+    let api = Watched::new(&http);
+    let store = &*setup.store;
+    let now = || (outside.now)();
+    let mut pending = match link::start(&api, http.base(), store, Slot::Volunteer, label, now()) {
+        Ok(pending) => pending,
+        Err(e) if e.downcast_ref::<AlreadyLinked>().is_some() => {
+            return Some(FromLink::AlreadyLinked);
+        }
+        Err(e) => return Some(api.failure(e)),
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let _ = tx.unbounded_send(FromLink::Code {
+        user_code: pending.user_code.clone(),
+        page: pending.page.clone(),
+        page_with_code: pending.page_with_code.clone(),
+        expires_in: pending.expires_in(now()),
+    });
+    if (outside.opener)(&pending.page_with_code).is_err() {
+        let _ = tx.unbounded_send(FromLink::BrowserFailed);
+    }
+    let mut wait = pending.interval();
+    loop {
+        // Never past the code's end: then the next poll says "expired"
+        // without asking the site.
+        (outside.pace)(wait.min(pending.expires_in(now())), cancel);
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        api.forget();
+        match pending.poll_once(&api, store, now()) {
+            Ok(PollOutcome::Waiting { next_in }) => wait = next_in,
+            Ok(PollOutcome::Linked { label }) => return Some(FromLink::Linked { label }),
+            Ok(PollOutcome::Refused) => return Some(FromLink::Failed(LinkFailure::Refused)),
+            Ok(PollOutcome::Expired) => return Some(FromLink::Failed(LinkFailure::Expired)),
+            Err(e) => return Some(api.failure(e)),
+        }
+    }
+}
+
+/// An error's text for the window: the library's sentences that tell
+/// people to run a command of the command-line program are left out (the
+/// window then says only that connecting did not work).
+fn own_words(text: &str) -> String {
+    if text.contains("naturae-transits") {
+        String::new()
+    } else {
+        text.to_string()
+    }
+}
+
+/// The coordinator, remembering how the last link request ended. The link
+/// code gives its errors as the command line's sentences; the window needs
+/// to know which error it was, and reads it here.
+struct Watched<'a> {
+    inner: &'a HttpCoordinator,
+    last: std::sync::Mutex<Option<Result<(), ApiError>>>,
+}
+
+impl<'a> Watched<'a> {
+    fn new(inner: &'a HttpCoordinator) -> Self {
+        Self {
+            inner,
+            last: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn forget(&self) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn note<T>(&self, result: Result<T, ApiError>) -> Result<T, ApiError> {
+        let kept = result.as_ref().map(|_| ()).map_err(ApiError::clone);
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(kept);
+        result
+    }
+
+    /// What to tell the window when the link code failed with `error`.
+    fn failure(&self, error: anyhow::Error) -> FromLink {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let failure = match last {
+            // The site said yes, and then something here did not hold:
+            // the token's kind or form, or saving it.
+            Some(Ok(())) => LinkFailure::NotSaved,
+            Some(Err(ApiError::Network(_))) => LinkFailure::Offline,
+            Some(Err(api_error)) => match api::classify_stop(&api_error) {
+                LoopError::UpdateRequired(text) => return FromLink::UpdateNeeded(text),
+                LoopError::TooManyDevices(_) => LinkFailure::TooManyDevices,
+                LoopError::NotInTest => LinkFailure::NotInTest,
+                LoopError::Blocked => LinkFailure::Blocked,
+                // A busy site that stayed busy: as out of reach.
+                _ if matches!(
+                    api_error,
+                    ApiError::Http {
+                        status: 429 | 503,
+                        ..
+                    }
+                ) =>
+                {
+                    LinkFailure::Offline
+                }
+                other => LinkFailure::Other(own_words(&other.to_string())),
+            },
+            // Nothing was asked: the token store, or an answer refused
+            // before it was used.
+            None => LinkFailure::Other(own_words(&format!("{error:#}"))),
+        };
+        FromLink::Failed(failure)
+    }
+}
+
+impl Coordinator for Watched<'_> {
+    fn link_start(&self, req: &LinkRequest) -> Result<LinkStart, ApiError> {
+        // A code that the site gave and this program refuses (a page
+        // elsewhere, a code in another form) is not "the token was not
+        // kept": only a granted poll is remembered as a yes.
+        let result = self.inner.link_start(req);
+        if let Err(error) = &result {
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(error.clone()));
+        }
+        result
+    }
+    fn link_poll(&self, device_code: &str) -> Result<LinkGranted, ApiError> {
+        self.note(self.inner.link_poll(device_code))
+    }
+    fn claim(&self, req: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
+        self.inner.claim(req)
+    }
+    fn submit(&self, id: Uuid, sub: &ResultSubmission) -> Result<ResultReceipt, ApiError> {
+        self.inner.submit(id, sub)
+    }
+    fn release(&self, id: Uuid, reason: ReleaseReason) -> Result<(), ApiError> {
+        self.inner.release(id, reason)
+    }
+    fn me(&self) -> Result<MeResponse, ApiError> {
+        self.inner.me()
+    }
+    fn unlink(&self) -> Result<(), ApiError> {
+        self.inner.unlink()
+    }
+    fn upload_campaign(&self, c: &CampaignFile) -> Result<(), ApiError> {
+        self.inner.upload_campaign(c)
+    }
+    fn campaign_state(&self, name: &str, state: &str) -> Result<(), ApiError> {
+        self.inner.campaign_state(name, state)
+    }
 }

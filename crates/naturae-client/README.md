@@ -26,6 +26,9 @@ Features:
   to it; `token::service_name()` and `token::E2E` let it check that.
 - `local-bucket`: `fetch::Bucket::local` alone, for the unit tests of other
   crates. Use it only as a dev-dependency feature.
+- `local-server`: a coordinator on `http://127.0.0.1:<port>/` alone, for
+  the tests of other crates that link against an HTTP stub; a
+  dev-dependency feature, never in a build volunteers get.
 
 The unit tests never touch the OS keychain: they use `token::fake::MemoryStore`,
 and under `cfg(test)` any use of `token::Keychain` panics.

@@ -30,8 +30,12 @@ transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 uuid = "1.29.3"
 
 [dev-dependencies]
-# The runner's tests serve a light curve from a local bucket.
-naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket"] }
+# The first-run tests run the tasks the app returns, as iced would
+# (already in the dependency tree, under iced).
+iced_runtime = "0.14.0"
+# The runner's tests serve a light curve from a local bucket, and the
+# first-run tests link against a site that is an HTTP stub.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket", "local-server"] }
 
 [features]
 default = ["keychain"]

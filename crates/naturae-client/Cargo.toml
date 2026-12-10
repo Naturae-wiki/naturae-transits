@@ -47,3 +47,7 @@ e2e = []
 # `fetch::Bucket::local` alone, for the unit tests of other crates (a
 # dev-dependency feature: never in a build volunteers get).
 local-bucket = []
+# A coordinator on `http://127.0.0.1:<port>/` alone, for the tests of other
+# crates that link against an HTTP stub (a dev-dependency feature: never
+# in a build volunteers get).
+local-server = []

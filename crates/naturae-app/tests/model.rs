@@ -534,3 +534,140 @@ fn campaign_progress_says_what_done_means() {
         "0 of 1 star confirmed"
     );
 }
+
+// ------------------------------------------------------------ the first run
+
+fn at_welcome() -> (Model, OffsetDateTime) {
+    let start = recording().records[0].at;
+    let mut model = Model::new(start, UtcOffset::UTC, false);
+    model.not_connected();
+    (model, start)
+}
+
+fn stage(model: &Model) -> &naturae_app::model::FirstRun {
+    &model.connecting.as_ref().expect("the first run").stage
+}
+
+#[test]
+fn the_first_run_opens_at_the_welcome_with_the_box_unticked() {
+    use naturae_app::model::FirstRun;
+    let (mut model, _) = at_welcome();
+    assert_eq!(model.status, Status::NotConnected);
+    assert_eq!(model.link, Link::NotConnected);
+    assert_eq!(stage(&model), &FirstRun::Welcome);
+    assert!(!model.connecting.as_ref().unwrap().start_at_login);
+    // The name is kept as typed, no longer than the site keeps, and sent
+    // as the site would clean it; nothing typed gives the site's default.
+    assert_eq!(model.name_to_send(), "Computer");
+    model.set_name("  Kitchen\tcomputer  ");
+    assert_eq!(
+        model.connecting.as_ref().unwrap().name,
+        "  Kitchencomputer  "
+    );
+    assert_eq!(model.name_to_send(), "Kitchencomputer");
+    model.set_name(&"x".repeat(200));
+    assert_eq!(
+        model.connecting.as_ref().unwrap().name.chars().count(),
+        transit_protocol::MAX_LABEL_CHARS
+    );
+    assert_eq!(
+        text::status_line(&model),
+        "This computer is not connected to a naturae.wiki account."
+    );
+}
+
+#[test]
+fn the_code_counts_down_and_stops_at_zero() {
+    use naturae_app::model::FirstRun;
+    let (mut model, start) = at_welcome();
+    assert_eq!(model.code_time_left(), None);
+    model.code_asked();
+    assert_eq!(stage(&model), &FirstRun::Asking);
+    assert_eq!(model.code_time_left(), None);
+    model.code_arrived(
+        "WDJB-MJHT".into(),
+        "https://naturae.wiki/link".into(),
+        "https://naturae.wiki/link?code=WDJB-MJHT".into(),
+        StdDuration::from_secs(600),
+        start,
+    );
+    assert_eq!(model.code_time_left(), Some(Duration::seconds(600)));
+    assert_eq!(
+        text::first_run::code_works_for(model.code_time_left().unwrap()),
+        "The code works for 10:00 more."
+    );
+    model.tick(start + Duration::seconds(18));
+    assert_eq!(
+        text::first_run::code_works_for(model.code_time_left().unwrap()),
+        "The code works for 9:42 more."
+    );
+    // Past its end the time is zero, never negative; the link's own thread
+    // says "expired".
+    model.tick(start + Duration::seconds(700));
+    assert_eq!(model.code_time_left(), Some(Duration::ZERO));
+    let FirstRun::Code(code) = stage(&model) else {
+        panic!("the code stays until the link says it expired")
+    };
+    assert!(!code.browser_failed);
+    model.browser_failed();
+    let FirstRun::Code(code) = stage(&model) else {
+        panic!()
+    };
+    assert!(code.browser_failed);
+    assert!(text::first_run::browser(true, &code.page).contains("https://naturae.wiki/link"));
+}
+
+#[test]
+fn the_first_run_ends_when_the_work_starts() {
+    use naturae_app::model::FirstRun;
+    let (mut model, start) = at_welcome();
+    model.connected(Some("Kitchen computer".into()));
+    assert_eq!(
+        stage(&model),
+        &FirstRun::Done {
+            label: Some("Kitchen computer".into())
+        }
+    );
+    // Connected is not working: the status is still "not connected" until
+    // the loop starts.
+    assert_eq!(model.status, Status::NotConnected);
+    assert!(!model.status.is_running());
+    model.started(start);
+    assert!(model.connecting.is_none());
+    assert_eq!(model.status, Status::Starting);
+    assert_eq!(model.link, Link::Unknown);
+}
+
+#[test]
+fn a_site_that_needs_a_newer_version_is_the_update_state() {
+    let (mut model, _) = at_welcome();
+    model.code_asked();
+    model.link_needs_update("This server needs a newer naturae-transits.".into());
+    assert!(model.connecting.is_none());
+    assert!(matches!(model.status, Status::UpdateNeeded(_)));
+    // The app's own words, not the library's.
+    assert!(!text::status_line(&model).contains("naturae-transits"));
+    assert!(
+        !text::status_detail(&model)
+            .unwrap()
+            .contains("naturae-transits")
+    );
+}
+
+#[test]
+fn connect_again_asks_for_a_code_under_the_same_name() {
+    use naturae_app::model::FirstRun;
+    let rec = recording();
+    let (mut model, _) = worked(&rec);
+    model.me_arrived(rec.me.clone());
+    model.loop_ended(&Err(Arc::new(LoopError::Disconnected)));
+    assert_eq!(model.status, Status::Disconnected);
+    assert_eq!(text::action(&model.status), Some("Connect again"));
+    model.connect_again();
+    assert_eq!(stage(&model), &FirstRun::Asking);
+    assert_eq!(model.connecting.as_ref().unwrap().name, rec.me.device.label);
+    // The counts of the account this computer was on are gone: the new
+    // link may be to another account.
+    assert!(model.me.is_none());
+    assert_eq!(model.link, Link::NotConnected);
+}

@@ -2322,6 +2322,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "iced",
+ "iced_runtime",
  "naturae-client",
  "png 0.18.1",
  "serde_json",

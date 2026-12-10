@@ -22,7 +22,7 @@ use naturae_client::work::Summary;
 use time::{Duration, OffsetDateTime, UtcOffset};
 use transit_protocol::{MeResponse, sha256_hex};
 
-use crate::model::Model;
+use crate::model::{LinkFailure, Model};
 use crate::preview::{self, StarCurves};
 
 /// The recorded run, as the repository holds it.
@@ -32,8 +32,39 @@ pub const EVENTS: &str = concat!(
 );
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 15] = [
-    ("not-connected", "no token on this computer"),
+pub const STATES: [(&str, &str); 25] = [
+    (
+        "not-connected",
+        "no token on this computer: the first run's welcome",
+    ),
+    ("connect-asking", "first run: the site is asked for a code"),
+    ("connect-code", "first run: the code, with its time left"),
+    (
+        "connect-no-browser",
+        "first run: the code, when the browser could not be opened",
+    ),
+    (
+        "connect-done",
+        "first run: connected, before the work starts",
+    ),
+    (
+        "connect-already",
+        "first run: the command line had connected this computer",
+    ),
+    ("connect-expired", "first run: the code expired"),
+    (
+        "connect-refused",
+        "first run: the link was refused on the site",
+    ),
+    (
+        "connect-too-many",
+        "first run: the account has too many computers",
+    ),
+    (
+        "connect-not-saved",
+        "first run: the token could not be kept (the longest words)",
+    ),
+    ("disconnected", "the site no longer knows this computer"),
     (
         "first-star",
         "the first star is being downloaded; none finished yet",
@@ -67,6 +98,9 @@ pub const STATES: [(&str, &str); 15] = [
     ("error", "something else stopped the work"),
     ("demo", "as searching, in the demo build"),
 ];
+
+/// The computer's name in the first-run states.
+const COMPUTER: &str = "Kitchen computer";
 
 /// The recorded run and the account's counts after it.
 pub struct Recording {
@@ -376,7 +410,7 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
     let me = || recording.me.clone();
     // The app asks the site about the account as it starts, before the
     // first star: the recorded answer, as it was before this run.
-    if state != "not-connected" {
+    if state != "not-connected" && !state.starts_with("connect-") {
         let mut first = me();
         first.stars_analysed = 0;
         first.results_pending = 0;
@@ -388,7 +422,46 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
         model.me_arrived(first);
     }
     match state {
-        "not-connected" => model.not_connected(),
+        "not-connected" => {
+            model.not_connected();
+            model.set_name(COMPUTER);
+        }
+        _ if state.starts_with("connect-") => {
+            model.not_connected();
+            model.set_name(COMPUTER);
+            let code = |model: &mut Model| {
+                model.code_arrived(
+                    "WDJB-MJHT".into(),
+                    "https://naturae.wiki/link".into(),
+                    "https://naturae.wiki/link?code=WDJB-MJHT".into(),
+                    std::time::Duration::from_secs(600),
+                    start,
+                );
+                // Eighteen seconds later.
+                model.tick(start + Duration::seconds(18));
+            };
+            match state {
+                "connect-asking" => model.code_asked(),
+                "connect-code" => code(&mut model),
+                "connect-no-browser" => {
+                    code(&mut model);
+                    model.browser_failed();
+                }
+                "connect-done" => model.connected(Some(COMPUTER.into())),
+                "connect-already" => model.connected(None),
+                "connect-expired" => model.link_failed(LinkFailure::Expired),
+                "connect-refused" => model.link_failed(LinkFailure::Refused),
+                "connect-too-many" => model.link_failed(LinkFailure::TooManyDevices),
+                "connect-not-saved" => model.link_failed(LinkFailure::NotSaved),
+                other => return Err(format!("no state named {other}")),
+            }
+        }
+        "disconnected" => {
+            replay(&mut model, whole);
+            model.me_arrived(me());
+            later(&mut model, end);
+            model.loop_ended(&Err(Arc::new(LoopError::Disconnected)));
+        }
         "sectors" | "resumed" => {
             let records = if state == "sectors" {
                 two_sectors(records)?

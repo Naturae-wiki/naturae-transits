@@ -23,23 +23,36 @@ use crate::style::{LIVE, LIVE_RING, NOW_RING, SANS_MEDIUM, SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, card, eyebrow, eyebrow_wrapping, note, ring_dot};
 
+/// Below this width of the screen (the window without the sidebar) the
+/// cards of the bottom row are too narrow for their words on three lines:
+/// the row is made taller and the count cards a little wider.
+const NARROW: f32 = 880.0;
+/// Below this height the gaps between the parts are smaller, so the chart
+/// keeps its room in a short window.
+const SHORT: f32 = 620.0;
+
 pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let model = &app.model;
-    column![
-        head(model, t),
-        now_line(model, t),
-        star_card(app, t),
-        bottom_row(app, t)
-    ]
-    .spacing(18)
-    .padding(Padding {
-        top: 10.0,
-        right: 34.0,
-        bottom: 28.0,
-        left: 34.0,
+    responsive(move |size| {
+        let narrow = size.width < NARROW;
+        let short = size.height < SHORT;
+        column![
+            head(model, t),
+            now_line(model, t),
+            star_card(app, t),
+            bottom_row(app, narrow, t)
+        ]
+        .spacing(if short { 12 } else { 18 })
+        .padding(Padding {
+            top: 10.0,
+            right: 34.0,
+            bottom: if short { 18.0 } else { 28.0 },
+            left: 34.0,
+        })
+        .width(Fill)
+        .height(Fill)
+        .into()
     })
-    .width(Fill)
-    .height(Fill)
     .into()
 }
 
@@ -142,7 +155,11 @@ fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
     Some(
         button(text(label).size(14).font(SANS_MEDIUM).color(t.strong))
             .padding([9, 18])
-            .on_press(Message::TogglePause)
+            .on_press(if *status == Status::Disconnected {
+                Message::ConnectAgain
+            } else {
+                Message::TogglePause
+            })
             .style(move |_, status| button::Style {
                 background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                     .then(|| Background::from(t.pill)),
@@ -592,7 +609,8 @@ impl Facts {
 
 // ---------------------------------------------------------------- counts
 
-fn bottom_row<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+/// The strongest signal and the three counts. `narrow`: see [`NARROW`].
+fn bottom_row<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
     let model = &app.model;
     let today = model.today();
     let all = model.all_time();
@@ -605,22 +623,25 @@ fn bottom_row<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             words::thousands(w)
         ),
         (_, Some(w)) if w > 0 => format!(
-            "copies matching another computer, your account; {} waiting",
+            "your account's copies that matched; {} waiting",
             words::thousands(w)
         ),
         _ => "copies matching another computer, your account".into(),
     };
+    // The count cards' share of the row, to the signal card's 308.
+    let share = if narrow { 108 } else { 100 };
+    let stat = |label: &str, count: Count, unit: Option<&str>, caption: String| {
+        stat(t, label, count, unit, caption, share, narrow)
+    };
     row![
-        signal_card(app, t),
+        signal_card(app, narrow, t),
         stat(
-            t,
             "Today",
             today,
             None,
             words::count_caption(today, "", "sent by this computer since the app opened"),
         ),
         stat(
-            t,
             "All time",
             all,
             Some(if matches!(all, Count::Known { value: 1, .. }) {
@@ -634,16 +655,17 @@ fn bottom_row<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 "searched by this computer since the app opened"
             ),
         ),
-        stat(t, "Agreement", agreement, Some("%"), agreement_caption),
+        stat("Agreement", agreement, Some("%"), agreement_caption),
     ]
     .spacing(14)
-    .height(136)
+    // Three lines of caption in a count card; five in a narrow one.
+    .height(if narrow { 166 } else { 136 })
     .into()
 }
 
 /// The strongest periodic signal of the star shown, from its finished
 /// report, and its dips folded on its period; before that, a sentence.
-fn signal_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+fn signal_card<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
     let model = &app.model;
     let big = |s: String| {
         text(s)
@@ -654,18 +676,23 @@ fn signal_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     };
     let small = |s: String| text(s).size(12).line_height(1.35).color(t.faint);
     let mut left = column![eyebrow("Strongest signal", t.faint), space().height(8)];
-    let caveats = column![
+    let mut caveats = column![
         text(words::not_a_planet(model.experimental()))
             .size(13)
             .line_height(1.45)
             .color(t.soft),
-        text("Most signals are stars eclipsing each other, spots, or noise of the telescope.")
-            .size(12.5)
-            .line_height(1.45)
-            .color(t.faint),
     ]
     .spacing(4)
     .width(Fill);
+    // The second sentence only where there is room for both.
+    if !narrow {
+        caveats = caveats.push(
+            text("Most signals are stars eclipsing each other, spots, or noise of the telescope.")
+                .size(12.5)
+                .line_height(1.45)
+                .color(t.faint),
+        );
+    }
     let mut right: El<'a> = caveats.into();
     match model.shown() {
         None => {
@@ -727,9 +754,10 @@ fn signal_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     }
     card(
         t,
+        // In a narrow card the words get more of it than the fold.
         row![
-            left.width(FillPortion(11)),
-            container(right).width(FillPortion(10))
+            left.width(FillPortion(if narrow { 13 } else { 11 })),
+            container(right).width(FillPortion(if narrow { 8 } else { 10 }))
         ]
         .spacing(18)
         .align_y(Alignment::Center),
@@ -794,6 +822,8 @@ fn stat<'a>(
     count: Count,
     unit: Option<&str>,
     caption: String,
+    share: u16,
+    narrow: bool,
 ) -> El<'a> {
     let value = match count {
         Count::Known { value, .. } => words::thousands(value),
@@ -827,8 +857,8 @@ fn stat<'a>(
             text(caption).size(11.5).line_height(1.35).color(t.faint),
         ],
     )
-    .padding([14, 16])
-    .width(FillPortion(100))
+    .padding([14, if narrow { 12 } else { 16 }])
+    .width(FillPortion(share))
     .height(Fill)
     .into()
 }

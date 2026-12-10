@@ -189,17 +189,104 @@ fn card_colour(t: &Tokens) -> Color {
     }
 }
 
+/// The room kept over the highest measurement, in logical pixels.
+const HEAD: f32 = 24.0;
+
+/// Radius of a measurement's dot, in logical pixels.
+const DOT: f32 = 1.7;
+
+/// The box behind a label left-aligned at `at` (the bottom of its line
+/// box).
+fn label_box(content: &str, at: Point) -> Rectangle {
+    // JetBrains Mono at 10 px: 6 px a character.
+    let width = content.chars().count() as f32 * 6.0 + 6.0;
+    Rectangle::new(Point::new(at.x - 3.0, at.y - 12.0), Size::new(width, 13.0))
+}
+
 /// A label of the chart on a box of the card's colour, left-aligned at
 /// `at` (the bottom of its line box).
 fn boxed_label(frame: &mut Frame, content: &str, at: Point, t: &Tokens) {
-    // JetBrains Mono at 10 px: 6 px a character.
-    let width = content.chars().count() as f32 * 6.0 + 6.0;
-    frame.fill_rectangle(
-        Point::new(at.x - 3.0, at.y - 12.0),
-        Size::new(width, 13.0),
-        card_colour(t),
-    );
+    let rect = label_box(content, at);
+    frame.fill_rectangle(rect.position(), rect.size(), card_colour(t));
     label(frame, content, at, t.faint, TextAlign::Left);
+}
+
+/// The side of its line a label is on.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    Above,
+    Below,
+}
+
+/// Where the label of the line at height `line` goes: on its `side` of the
+/// line, next to it or a few rows of text further, at the leftmost place
+/// where its box holds no measurement (`points`), crosses no line of a
+/// mark (`marks`, their x), does not touch `avoid` and stays inside
+/// `area`, under the marks at its top. It never changes
+/// side: under the line of the usual brightness it would read as the
+/// label of the line below. When every place holds a measurement, the one
+/// holding the fewest is taken: the measurements are drawn over the box,
+/// so none is ever hidden.
+pub fn label_spot(
+    content: &str,
+    line: f32,
+    side: Side,
+    area: Rectangle,
+    points: &[Point],
+    marks: &[f32],
+    avoid: Option<Rectangle>,
+) -> Point {
+    // The bottom of the line box of a label in row `n` from the line.
+    let base = |n: f32| match side {
+        Side::Above => line - 3.0 - n * 13.0,
+        Side::Below => line + 17.0 + n * 13.0,
+    };
+    let width = label_box(content, Point::ORIGIN).width;
+    let last_x = (area.x + area.width - width - 6.0).max(area.x + 12.0);
+    let covered = |rect: Rectangle| {
+        let grown = Rectangle::new(
+            Point::new(rect.x - DOT - 1.0, rect.y - DOT - 1.0),
+            Size::new(rect.width + 2.0 * DOT + 2.0, rect.height + 2.0 * DOT + 2.0),
+        );
+        points.iter().filter(|p| grown.contains(**p)).count()
+    };
+    let crossed = |rect: Rectangle| {
+        marks
+            .iter()
+            .filter(|x| **x >= rect.x && **x <= rect.x + rect.width)
+            .count()
+    };
+    // What a place costs: a measurement under it; less, being a row away
+    // from the line; less again, standing on the line of a mark.
+    let mut best: Option<(f32, Point)> = None;
+    // Over the usual brightness there is room to go up, between the
+    // measurements and the marks; under the depth there is little.
+    let rows = match side {
+        Side::Above => 16u8,
+        Side::Below => 2,
+    };
+    for row in 0..rows {
+        let mut x = area.x + 12.0;
+        while x <= last_x {
+            let at = Point::new(x, base(f32::from(row)));
+            let rect = label_box(content, at);
+            let inside = rect.y >= area.y + 8.0 && rect.y + rect.height <= area.y + area.height;
+            let free = avoid.is_none_or(|a| a.intersection(&rect).is_none());
+            if inside && free {
+                let cost = covered(rect) as f32 * 20.0
+                    + f32::from(row) * 0.6
+                    + crossed(rect) as f32 * 0.25;
+                if cost == 0.0 {
+                    return at;
+                }
+                if best.is_none_or(|(least, _)| cost < least) {
+                    best = Some((cost, at));
+                }
+            }
+            x += 12.0;
+        }
+    }
+    best.map_or(Point::new(area.x + 12.0, base(0.0)), |(_, at)| at)
 }
 
 fn dotted(color: Color) -> Stroke<'static> {
@@ -243,6 +330,11 @@ impl<Message> canvas::Program<Message> for LightChart<'_> {
         let t = self.tokens;
         let plot = &self.plot;
         let (y0, y1) = y_range(plot.bins.iter().map(|b| b.1), plot.guide.ppm);
+        // One row of text stays empty over the highest measurement: where
+        // the measurements fill the whole chart, the label of the usual
+        // brightness goes there.
+        let height = (bounds.height - 14.0 - 24.0).max(HEAD + 1.0);
+        let y1 = y1 + (y1 - y0) * HEAD / (height - HEAD);
         let s = Scale {
             x0: 0.0,
             x1: plot.span.max(f32::EPSILON),
@@ -294,26 +386,52 @@ impl<Message> canvas::Program<Message> for LightChart<'_> {
                 );
             }
 
-            // In front: the measurements, the labels of the two lines (on
-            // boxes, so dots do not cross them) and the day labels. SVG puts
-            // text on its baseline; iced places the bottom of the line box,
-            // so the labels move down by about a quarter of the size.
-            let dot = Color { a: 0.8, ..t.dot };
-            for &(x, y) in &plot.bins {
-                frame.fill(&Path::circle(Point::new(s.x(x), s.y(y)), 1.7), dot);
-            }
-            boxed_label(
-                frame,
+            // In front: the labels of the two lines, each where no
+            // measurement is under it (on a box, so the marks do not cross
+            // it), then the measurements, so that none is ever hidden, and
+            // the day labels. SVG puts text on its baseline; iced places the
+            // bottom of the line box, so the labels move down by about a
+            // quarter of the size.
+            let points: Vec<Point> = plot
+                .bins
+                .iter()
+                .map(|&(x, y)| Point::new(s.x(x), s.y(y)))
+                .collect();
+            let area = Rectangle::new(
+                Point::new(l, s.top()),
+                Size::new(r - l, s.bottom() - s.top()),
+            );
+            let marks: Vec<f32> = plot
+                .dips
+                .iter()
+                .chain(&plot.single)
+                .map(|d| crisp(s.x(*d)))
+                .collect();
+            let usual = label_spot(
                 "usual brightness",
-                Point::new(l + 12.0, zero - 6.0 + 3.0),
-                t,
+                zero,
+                Side::Above,
+                area,
+                &points,
+                &marks,
+                None,
             );
-            boxed_label(
-                frame,
+            boxed_label(frame, "usual brightness", usual, t);
+            let taken = label_box("usual brightness", usual);
+            let depth = label_spot(
                 &plot.guide.label,
-                Point::new(l + 12.0, guide + 14.0 + 3.0),
-                t,
+                guide,
+                Side::Below,
+                area,
+                &points,
+                &marks,
+                Some(taken),
             );
+            boxed_label(frame, &plot.guide.label, depth, t);
+            let dot = Color { a: 0.8, ..t.dot };
+            for &at in &points {
+                frame.fill(&Path::circle(at, DOT), dot);
+            }
             let ticks = day_ticks(plot.span);
             let last = ticks.len().saturating_sub(1);
             for (i, d) in ticks.iter().enumerate() {
@@ -507,6 +625,62 @@ impl<Message> canvas::Program<Message> for Tracked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The label of a line goes where no measurement is under it.
+    #[test]
+    fn a_label_never_sits_on_a_measurement() {
+        let area = Rectangle::new(Point::new(6.0, 14.0), Size::new(600.0, 200.0));
+        let name = "usual brightness";
+        let holds = |at: Point, points: &[Point]| {
+            let rect = label_box(name, at);
+            points.iter().any(|p| {
+                p.x >= rect.x - DOT
+                    && p.x <= rect.x + rect.width + DOT
+                    && p.y >= rect.y - DOT
+                    && p.y <= rect.y + rect.height + DOT
+            })
+        };
+        // Nothing in the way: at the left end, just above the line.
+        let at = label_spot(name, 100.0, Side::Above, area, &[], &[], None);
+        assert_eq!(at, Point::new(18.0, 97.0));
+        // A measurement where the label would be: it moves along the line.
+        let one = [Point::new(40.0, 92.0)];
+        assert!(holds(at, &one));
+        let moved = label_spot(name, 100.0, Side::Above, area, &one, &[], None);
+        assert!(!holds(moved, &one), "{moved:?}");
+        assert_eq!(moved.y, 97.0);
+        // Measurements all along the line: a row further, on the same side.
+        let band: Vec<Point> = (0..300)
+            .flat_map(|i| {
+                let x = 6.0 + i as f32 * 2.0;
+                [Point::new(x, 92.0), Point::new(x, 108.0)]
+            })
+            .collect();
+        let away = label_spot(name, 100.0, Side::Above, area, &band, &[], None);
+        assert!(!holds(away, &band), "{away:?}");
+        assert!(away.y < 90.0, "{away:?}");
+        // The line of a mark where the label would be: beside it.
+        let beside = label_spot(name, 100.0, Side::Above, area, &[], &[60.0], None);
+        let rect = label_box(name, beside);
+        assert!(60.0 < rect.x || 60.0 > rect.x + rect.width, "{beside:?}");
+        assert_eq!(beside.y, 97.0);
+        // The second label keeps off the first.
+        let first = label_box(name, at);
+        let second = label_spot("-0.02 %", 90.0, Side::Below, area, &[], &[], Some(first));
+        assert!(label_box("-0.02 %", second).intersection(&first).is_none());
+        // Measurements everywhere: still beside its line, above it.
+        let everywhere: Vec<Point> = (0..120)
+            .flat_map(|i| {
+                (0..40).map(move |j| Point::new(6.0 + i as f32 * 5.0, 14.0 + j as f32 * 5.0))
+            })
+            .collect();
+        let anyway = label_spot(name, 100.0, Side::Above, area, &everywhere, &[], None);
+        assert!(area.contains(anyway));
+        assert!(
+            anyway.y <= 97.0 && anyway.y >= 97.0 - 3.0 * 13.0,
+            "{anyway:?}"
+        );
+    }
 
     #[test]
     fn the_week_labels_end_on_the_last_day() {
