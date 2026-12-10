@@ -1,0 +1,99 @@
+Primes in formulas (plan task W8 and its follow-up), 2026-12-10.
+
+mathra 1.12.0, STIX Two Math; drawn with resvg. The red line is the
+baseline, the blue box the formula's own box, and the grey line under each
+drawing is the TeX mathra was given and the width it made.
+
+mathra sets a prime it recognises (x', x^{\prime}) with the font's raised
+glyph, beside the base, whatever is around it. Two things come out wrong:
+
+  1. with a subscript the two are side by side, not stacked (x_1');
+  2. in small sizes (an exponent, a subscript, a fraction in a line of
+     text) and before an exponent (x'^2) the prime is at the height of the
+     letter; after a tall bracket it does not follow the bracket up.
+
+naturae-wiki's `math::raise_primes` writes every prime as an exponent
+mathra does not take for a prime, ^{\mathord{'}}, which it sets as any
+exponent. The first version (`stack_primes`) did so only for a prime with a
+subscript; the first two pictures are from then.
+
+The first version, a prime with a subscript only
+------------------------------------------------
+
+prime-with-subscript-before-after.png
+  Left as written, right with the first rewrite. Made-up formulas.
+
+prime-rewrite-smash-or-mathord.png
+  Top: why the rewrite writes ^{\mathord{'}} and not the ^{\smash{\prime}}
+  of the spike's probe. Both stack the prime, but \smash hides the prime's
+  height: a bar over the formula and a root's bar run through it, and two
+  primes come out as two separate marks.
+  Bottom: what the first rewrite left alone, and the same formulas if
+  every prime were an exponent of its base. That is what is done now,
+  except after an accent (the last row, see below).
+
+Every prime
+-----------
+
+every-prime-shapes-before-after.png
+  54 made-up shapes, left with the first rewrite, right with every prime
+  rewritten. Better: primes in exponents, subscripts and fractions in a
+  line of text; before an exponent (x'^2, x_1'^2, A'^\mu: the prime and
+  the exponent are one exponent, level); after \left(…\right), at the top
+  as in TeX; U_\text{eff}'', stacked; T'_\mathrm{c}, which the first
+  rewrite broke (it cut \mathrm from its argument, and the formula was
+  shown as source). The same to the eye: x', f'(x), (a+b)', a display
+  fraction, x_1'. In a line of text the prime after a small letter is
+  0.026 em higher than mathra's own and the formula 0.007 em narrower;
+  after a capital or a group in braces it is up to 0.08 em higher, as TeX
+  has it.
+  Not rewritten: words (\text{Kepler's}), an order of scripts TeX refuses
+  (x^2'), a \prime that is not at the start of its exponent
+  (v^{\,*\prime}).
+
+every-prime-accent-or-digit-base.png
+  The two bases where the prime is not an exponent of the base itself.
+  mathra raises an exponent with the height of its base (TeX does not, for
+  one character). Middle column: over an accent the prime stands beside
+  the arrow and runs into it (\vec J', and \vec J_1' of the first
+  rewrite), and in a subscript it pushes the letters down; on a digit an
+  arc minute is 0.08 em higher than a mark. Right column, what is done:
+  the primed scripts on an empty base, \vec{v}{}^{\mathord{'}},
+  \vec{v}{}_1^{\mathord{'}}, 42{}^{\mathord{'}}. The prime is at the height
+  it has after a letter, the same with and without a subscript, and an arc
+  minute still reads as a mark after the digits (0.026 em higher than
+  mathra's own, and right in small sizes, where mathra's is low).
+  Only an accent written right before the prime is seen (\vec{v}',
+  \hat x_1'); behind braces ({\vec v}') the prime is an exponent of the
+  group and goes up with the arrow.
+
+every-prime-census-before-after.png
+  46 formulas of the wiki, picked across kinds from the 474 (of 9,894
+  distinct ones) the rewrite changes; the first rewrite changed 65. Left
+  with the first rewrite, right with every prime rewritten. No row is
+  worse. \sqrt{U_\text{eff}''(r_0)/\mu} has a taller root, because the
+  subscript under the stacked primes hangs lower; \sqrt{1+y'^2} a shorter
+  one.
+
+Checks
+------
+
+The list of the wiki's formulas is not in this repository (see the census
+test in crates/naturae-wiki/tests/math.rs). With it:
+
+  NATURAE_FORMULA_CENSUS=<list> cargo test -p naturae-wiki --test math -- --ignored --nocapture
+
+Before: 9894 formulas, 65 rewritten, 0 failures. After: 9894 formulas, 474
+rewritten, 0 failures; one formula keeps a prime as written
+(\vec v_i^{\,*\prime}).
+
+A rewritten formula is typeset twice, once as written for what is read
+aloud. Optimised build, every census formula inline and as a display
+formula (19,788 settings), on the computer the pictures were made on:
+about 0.62 s before and 0.65 s after in all, 25 µs median, 0.14 ms for the
+99th percentile (0.12 ms before); the formulas with a prime take 75 ms in
+place of 44 ms.
+
+When mathra sets primes right by itself, the tests
+`mathra_still_sets_a_prime_beside_its_subscript` (1.) and
+`mathra_still_sets_a_prime_low_in_small_sizes` (2.) fail.
