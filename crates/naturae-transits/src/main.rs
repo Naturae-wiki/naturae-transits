@@ -49,7 +49,7 @@ enum Command {
     /// Connect this computer to your naturae.wiki account with a short code.
     Link(LinkArgs),
     /// Disconnect this computer from your account.
-    Unlink(ConnectionArgs),
+    Unlink(UnlinkArgs),
     /// Show this computer and what it has sent.
     Status(ConnectionArgs),
     /// Take stars from naturae.wiki, search them and send the reports back.
@@ -67,9 +67,20 @@ struct ConnectionArgs {
     #[arg(long)]
     verifier: bool,
     /// Keep the token in this file (created private, mode 0600) instead of the
-    /// OS keychain, for computers that have none.
+    /// OS keychain, for computers that have none (and the only choice in a
+    /// build without the keychain). One file per connection.
     #[arg(long)]
     token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct UnlinkArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// Delete the token on this computer only, without telling the site: the
+    /// computer stays listed on your account page until you remove it there.
+    #[arg(long)]
+    local: bool,
 }
 
 #[derive(Args)]
@@ -434,8 +445,6 @@ fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
 enum Needs {
     /// Not at all (`link`: there is none yet).
     Nothing,
-    /// If there is one (`unlink` says so itself when there is none).
-    Optional,
     Token,
 }
 
@@ -448,9 +457,9 @@ fn coordinator(
 ) -> anyhow::Result<api::HttpCoordinator> {
     let token = match needs {
         Needs::Nothing => None,
-        Needs::Optional | Needs::Token => {
+        Needs::Token => {
             let found = store.load(token::Slot::from_flag(conn.verifier))?;
-            if found.is_none() && needs == Needs::Token {
+            if found.is_none() {
                 anyhow::bail!(
                     "This computer is not linked. Run `naturae-transits link{}`.",
                     if conn.verifier { " --verifier" } else { "" }
@@ -520,10 +529,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let opts = link::LinkOptions {
                 verifier: a.connection.verifier,
                 label: a.name.clone().unwrap_or_else(api::default_label),
+                named: a.name.is_some(),
                 no_browser: a.no_browser,
             };
             let env = link::Env {
                 sleeper: &std::thread::sleep,
+                now: &std::time::Instant::now,
                 opener: &link::open_in_browser,
             };
             return link::link(
@@ -535,10 +546,18 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 &mut std::io::stdout(),
             );
         }
-        Command::Unlink(c) => {
-            let store = token_store(c);
-            let api = coordinator(&cli, c, &*store, Needs::Optional)?;
-            return link::unlink(&api, &*store, c.verifier, &mut std::io::stdout());
+        Command::Unlink(a) => {
+            let store = token_store(&a.connection);
+            let server = server_url(&cli);
+            let connect = |token: String| -> anyhow::Result<Box<dyn api::Coordinator>> {
+                Ok(Box::new(api::HttpCoordinator::new(&server, Some(token))?))
+            };
+            let opts = link::UnlinkOptions {
+                verifier: a.connection.verifier,
+                local: a.local,
+                state_dir: work::default_state_dir(a.connection.verifier).ok(),
+            };
+            return link::unlink(&connect, &*store, &opts, &mut std::io::stdout());
         }
         Command::Status(c) => {
             let store = token_store(c);

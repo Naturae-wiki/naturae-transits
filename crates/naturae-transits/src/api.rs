@@ -82,20 +82,19 @@ impl fmt::Display for UpdateRequired {
 
 impl std::error::Error for UpdateRequired {}
 
-/// Text from the server made safe to print: control characters and
-/// bidirectional controls removed, at most [`MAX_SHOWN_CHARS`] characters.
+/// Text from the server made safe to print: control, bidirectional,
+/// zero-width, tag and filler characters removed and combining marks capped
+/// ([`transit_protocol::visible_text`]), at most [`MAX_SHOWN_CHARS`]
+/// characters.
 pub fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'
-                )
-        })
+    transit_protocol::visible_text(text)
+        .chars()
         .take(MAX_SHOWN_CHARS)
         .collect()
 }
+
+/// Most engine names shown from a server's answer.
+const MAX_ENGINES_SHOWN: usize = 5;
 
 /// An API token. Its `Debug` is redacted and it has no `Display`.
 #[derive(Clone)]
@@ -227,6 +226,11 @@ impl HttpCoordinator {
         }
     }
 
+    /// A network error with `why`, scrubbed of the token.
+    fn network(&self, why: impl fmt::Display) -> ApiError {
+        ApiError::Network(self.scrub(&why.to_string()))
+    }
+
     fn decorate<B>(&self, request: ureq::RequestBuilder<B>, auth: bool) -> ureq::RequestBuilder<B> {
         let mut request = request
             .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
@@ -284,7 +288,7 @@ impl HttpCoordinator {
                 self.decorate(request, auth).call()
             }
         };
-        let mut response = outcome.map_err(|e| ApiError::Network(self.scrub(&e.to_string())))?;
+        let mut response = outcome.map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         let retry_after = response
             .headers()
@@ -305,7 +309,7 @@ impl HttpCoordinator {
                 ureq::Error::BodyExceedsLimit(_) => {
                     ApiError::Protocol(format!("response larger than {MAX_RESPONSE_BYTES} bytes"))
                 }
-                other => ApiError::Network(self.scrub(&other.to_string())),
+                other => self.network(other),
             })?;
         if (200..300).contains(&status) {
             return Ok(bytes);
@@ -472,13 +476,24 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
              off there, or the name is wrong"
         ),
         (409, ErrorCode::EngineMismatch) => {
-            let engines: Vec<String> = body.engines.iter().map(|e| plain(e)).collect();
+            let engines: Vec<String> = body
+                .engines
+                .iter()
+                .take(MAX_ENGINES_SHOWN)
+                .map(|e| plain(e))
+                .collect();
+            let more = body.engines.len().saturating_sub(MAX_ENGINES_SHOWN);
             anyhow::Error::new(UpdateRequired(format!(
-                "This server needs engine {}; this program has {}. Update naturae-transits.",
+                "This server needs engine {}{}; this program has {}. Update naturae-transits.",
                 if engines.is_empty() {
                     "another version".to_string()
                 } else {
                     engines.join(" or ")
+                },
+                if more > 0 {
+                    format!(" (and {more} more)")
+                } else {
+                    String::new()
                 },
                 transit_core::ALGORITHM
             )))
@@ -676,12 +691,49 @@ mod tests {
 
     #[test]
     fn token_is_scrubbed_from_errors() {
+        // serde names an unknown variant in its error: the token would be
+        // in the message if it were not scrubbed.
+        let id = Uuid::nil();
         let stub = routes(vec![(
-            "/api/v1/compute/me",
-            Reply::ok(format!("not json {TOKEN}")),
+            &format!("/api/v1/compute/tasks/{id}/result"),
+            Reply::ok(format!(r#"{{"status":"{TOKEN}"}}"#)),
         )]);
-        let err = client(&stub).me().unwrap_err().to_string();
-        assert!(!err.contains(TOKEN), "{err}");
+        let api = client(&stub);
+        let sub = ResultSubmission {
+            client: client_info(),
+            report: String::new(),
+            report_sha256: String::new(),
+            missing_sectors: Vec::new(),
+            files: Vec::new(),
+            wall_seconds: 0.0,
+        };
+        let err = api.submit(id, &sub).unwrap_err();
+        assert!(matches!(err, ApiError::Protocol(_)), "{err:?}");
+        let text = format!("{err} {err:?}");
+        assert!(text.contains("unknown variant"), "{text}");
+        assert!(!text.contains(TOKEN), "{text}");
+        // A network error naming the token is scrubbed too.
+        let err = api.network(format!("connection reset while sending {TOKEN}"));
+        let text = format!("{err} {err:?}");
+        assert!(text.contains("connection reset"), "{text}");
+        assert!(!text.contains(TOKEN), "{text}");
+    }
+
+    #[test]
+    fn engine_lists_from_the_server_are_capped() {
+        let body = serde_json::json!({
+            "error": "engine_mismatch",
+            "engines": (0..9).map(|n| format!("transit-core 9.{n}.0")).collect::<Vec<_>>(),
+        });
+        let err = user_error(ApiError::Http {
+            status: 409,
+            body: serde_json::from_value(body).unwrap(),
+            retry_after: None,
+        });
+        let text = err.to_string();
+        assert!(text.contains("transit-core 9.4.0"), "{text}");
+        assert!(!text.contains("transit-core 9.5.0"), "{text}");
+        assert!(text.contains("and 4 more"), "{text}");
     }
 
     #[test]
@@ -795,6 +847,28 @@ mod tests {
     fn server_text_is_stripped_of_controls() {
         assert_eq!(plain("a\u{1b}[31mb\u{202e}c\n"), "a[31mbc");
         assert_eq!(plain(&"x".repeat(500)).len(), MAX_SHOWN_CHARS);
+    }
+
+    #[test]
+    fn server_text_is_stripped_of_invisible_characters() {
+        for (class, c) in [
+            ("arabic letter mark", "\u{061C}"),
+            ("zero width", "\u{200B}\u{200C}\u{200D}"),
+            (
+                "word joiner and invisible operators",
+                "\u{2060}\u{2061}\u{2064}",
+            ),
+            ("byte order mark", "\u{FEFF}"),
+            ("separators", "\u{2028}\u{2029}"),
+            ("tags", "\u{E0001}\u{E0041}\u{E007F}"),
+            ("hangul fillers", "\u{115F}\u{1160}\u{3164}\u{FFA0}"),
+        ] {
+            assert_eq!(plain(&format!("a{c}b")), "ab", "{class}");
+        }
+        assert_eq!(
+            plain(&format!("e{}", "\u{0301}".repeat(9))),
+            format!("e{}", "\u{0301}".repeat(3))
+        );
     }
 
     #[test]

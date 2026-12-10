@@ -1,7 +1,8 @@
 //! The `link`, `unlink` and `status` commands.
 
 use std::io::Write;
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use transit_protocol::{ErrorCode, LinkRequest, Scope, clean_label};
@@ -18,12 +19,20 @@ const MAX_INTERVAL: u32 = 60;
 const SLOW_DOWN_STEP: u32 = 5;
 /// Consecutive failed polls (network, busy server) before giving up.
 const MAX_POLL_FAILURES: u32 = 5;
+/// Most campaigns `status` lists.
+const MAX_CAMPAIGNS_SHOWN: usize = 50;
+
+/// Added to every refusal after the site may have created the device.
+const LISTED_HINT: &str = "The computer may now appear on your account page on naturae.wiki: \
+                           remove it there, then link again";
 
 /// What the volunteer asked for.
 pub struct LinkOptions {
     pub verifier: bool,
     /// The computer's name, already chosen (the host name by default).
     pub label: String,
+    /// Whether the volunteer chose the name (`--name`).
+    pub named: bool,
     pub no_browser: bool,
 }
 
@@ -31,6 +40,7 @@ pub struct LinkOptions {
 /// browser.
 pub struct Env<'a> {
     pub sleeper: &'a dyn Fn(Duration),
+    pub now: &'a dyn Fn() -> Instant,
     pub opener: &'a dyn Fn(&str) -> Result<()>,
 }
 
@@ -67,6 +77,18 @@ pub fn link(
         Scope::Volunteer
     };
     let label = clean_label(&opts.label);
+    if opts.named {
+        writeln!(
+            out,
+            "This computer will be listed on your account as \"{label}\"."
+        )?;
+    } else {
+        writeln!(
+            out,
+            "This computer will be listed on your account as \"{label}\" (choose another \
+             name with `naturae-transits link --name <name>`)."
+        )?;
+    }
     let start = api
         .link_start(&LinkRequest {
             device: label.clone(),
@@ -100,24 +122,36 @@ pub fn link(
         }
     }
 
-    let mut waited = 0u32;
+    // Measured on the clock, not by counting sleeps: a computer that sleeps
+    // through the wait must not poll with an expired code.
+    let expiry = (env.now)() + Duration::from_secs(u64::from(expires));
     let mut failures = 0u32;
-    while waited < expires {
+    while (env.now)() < expiry {
         (env.sleeper)(Duration::from_secs(u64::from(interval)));
-        waited = waited.saturating_add(interval);
+        if (env.now)() >= expiry {
+            break;
+        }
         match api.link_poll(&start.device_code) {
             Ok(granted) => {
                 if granted.scope != scope {
-                    bail!("The server granted a different kind of access than asked: stopping.");
+                    bail!(
+                        "The server granted a different kind of access than asked: stopping. \
+                         {LISTED_HINT}."
+                    );
                 }
                 // The token is checked for shape, then handed to the store
                 // and nowhere else.
-                Secret::parse(&granted.token)?;
+                Secret::parse(&granted.token).map_err(|e| {
+                    e.context(format!(
+                        "The server sent a token in a form this program does not accept. \
+                         {LISTED_HINT}."
+                    ))
+                })?;
                 store.save(slot, &granted.token).map_err(|e| {
-                    e.context(
-                        "The computer is linked on the site but its token could not be saved; \
-                         remove the computer on your account page and link again",
-                    )
+                    e.context(format!(
+                        "The computer is linked on the site but its token could not be saved. \
+                         {LISTED_HINT}."
+                    ))
                 })?;
                 writeln!(
                     out,
@@ -156,39 +190,106 @@ pub fn link(
     bail!("The code expired before it was confirmed. Run `naturae-transits link` again.")
 }
 
+/// What `unlink` was asked.
+pub struct UnlinkOptions {
+    pub verifier: bool,
+    /// Delete the token here without telling the site.
+    pub local: bool,
+    /// The work loop's state directory, to say what it still holds.
+    pub state_dir: Option<PathBuf>,
+}
+
+/// Makes a client of the coordinator holding `token`.
+pub type Connect<'a> = &'a dyn Fn(String) -> Result<Box<dyn Coordinator>>;
+
 /// `unlink`: the server forgets this computer, then the token is deleted,
 /// also when the server says the token is no longer valid. Any other failure
 /// keeps the token so the volunteer can try again.
 pub fn unlink(
-    api: &dyn Coordinator,
+    connect: Connect<'_>,
     store: &dyn TokenStore,
-    verifier: bool,
+    opts: &UnlinkOptions,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let slot = Slot::from_flag(verifier);
-    if store.load(slot)?.is_none() {
+    let slot = Slot::from_flag(opts.verifier);
+    let Some(token) = store.load(slot)? else {
         writeln!(out, "This computer is not linked.")?;
         return Ok(());
+    };
+    let local = if opts.verifier {
+        "naturae-transits unlink --verifier --local"
+    } else {
+        "naturae-transits unlink --local"
+    };
+    if Secret::parse(&token).is_err() {
+        // Nothing can be sent with it: delete it here.
+        store.delete(slot)?;
+        writeln!(
+            out,
+            "The stored token was damaged and is deleted from this computer. If the computer \
+             is still listed on your account page on naturae.wiki, remove it there."
+        )?;
+    } else if opts.local {
+        store.delete(slot)?;
+        writeln!(
+            out,
+            "The token is deleted from this computer. The site was not told: the computer \
+             stays listed on your account page on naturae.wiki until you remove it there."
+        )?;
+    } else {
+        let api = connect(token)?;
+        match api.unlink() {
+            Ok(()) => {
+                store.delete(slot)?;
+                writeln!(
+                    out,
+                    "Disconnected. This computer is no longer linked to your account."
+                )?;
+            }
+            Err(ApiError::Http { status: 401, .. }) => {
+                store.delete(slot)?;
+                writeln!(
+                    out,
+                    "The site no longer knew this computer. The stored token is deleted."
+                )?;
+            }
+            Err(ApiError::Http { status: 404, .. }) => bail!(
+                "The site did not take the request: volunteer computing may be switched off \
+                 there. The token is kept. To delete it from this computer only, run `{local}` \
+                 (the computer then stays listed on your account page until you remove it \
+                 there)."
+            ),
+            Err(err) => {
+                return Err(user_error(err).context(format!(
+                    "The computer was not unlinked; the token is kept. To delete it from this \
+                     computer only, run `{local}`"
+                )));
+            }
+        }
     }
-    match api.unlink() {
-        Ok(()) => {
-            store.delete(slot)?;
+    if let Some(dir) = &opts.state_dir {
+        let waiting = unsent_results(dir);
+        if waiting > 0 {
             writeln!(
                 out,
-                "Disconnected. This computer is no longer linked to your account."
+                "{waiting} result{} not sent remain in {}. They will not be sent with another \
+                 link; you can delete that folder.",
+                if waiting == 1 { "" } else { "s" },
+                dir.display()
             )?;
-            Ok(())
         }
-        Err(ApiError::Http { status: 401, .. }) => {
-            store.delete(slot)?;
-            writeln!(
-                out,
-                "The site no longer knew this computer. The stored token is deleted."
-            )?;
-            Ok(())
-        }
-        Err(err) => Err(user_error(err).context("The computer was not unlinked")),
     }
+    Ok(())
+}
+
+/// Result files waiting in a work state directory.
+fn unsent_results(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir.join("results")).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .count()
+    })
 }
 
 /// `status`: what the site knows about this computer and its results.
@@ -217,7 +318,7 @@ pub fn status(api: &dyn Coordinator, out: &mut dyn Write) -> Result<()> {
     } else {
         writeln!(out, "Signals found: {}", me.signals)?;
     }
-    for campaign in &me.campaigns {
+    for campaign in me.campaigns.iter().take(MAX_CAMPAIGNS_SHOWN) {
         writeln!(
             out,
             "Campaign {} ({}): {} of {} stars done{}",
@@ -230,6 +331,13 @@ pub fn status(api: &dyn Coordinator, out: &mut dyn Write) -> Result<()> {
             } else {
                 ""
             }
+        )?;
+    }
+    if me.campaigns.len() > MAX_CAMPAIGNS_SHOWN {
+        writeln!(
+            out,
+            "and {} more campaigns",
+            me.campaigns.len() - MAX_CAMPAIGNS_SHOWN
         )?;
     }
     Ok(())
@@ -304,6 +412,11 @@ mod tests {
     struct Harness {
         sleeps: RefCell<Vec<u64>>,
         opened: RefCell<Vec<String>>,
+        /// Each sleep moves the clock this many times its length (a computer
+        /// that sleeps, or a busy one).
+        stretch: u32,
+        start: Instant,
+        elapsed: std::cell::Cell<Duration>,
     }
 
     impl Harness {
@@ -311,6 +424,9 @@ mod tests {
             Self {
                 sleeps: RefCell::new(Vec::new()),
                 opened: RefCell::new(Vec::new()),
+                stretch: 1,
+                start: Instant::now(),
+                elapsed: std::cell::Cell::new(Duration::ZERO),
             }
         }
 
@@ -320,13 +436,18 @@ mod tests {
             store: &dyn TokenStore,
             opts: &LinkOptions,
         ) -> (Result<()>, String) {
-            let sleeper = |d: Duration| self.sleeps.borrow_mut().push(d.as_secs());
+            let sleeper = |d: Duration| {
+                self.sleeps.borrow_mut().push(d.as_secs());
+                self.elapsed.set(self.elapsed.get() + d * self.stretch);
+            };
+            let now = || self.start + self.elapsed.get();
             let opener = |url: &str| {
                 self.opened.borrow_mut().push(url.to_string());
                 Ok(())
             };
             let env = Env {
                 sleeper: &sleeper,
+                now: &now,
                 opener: &opener,
             };
             let mut out = Vec::new();
@@ -339,6 +460,7 @@ mod tests {
         LinkOptions {
             verifier: false,
             label: "Test laptop".into(),
+            named: false,
             no_browser: false,
         }
     }
@@ -522,12 +644,89 @@ mod tests {
         assert!(err.downcast_ref::<UpdateRequired>().is_some());
     }
 
+    #[test]
+    fn link_expiry_is_measured_by_the_clock() {
+        // Each 5 s sleep takes 100 s (the computer slept): the 600 s code
+        // expires after six polls, not after 120 sleeps.
+        let (_stub, api) = linking(vec![pending()], "{base}link");
+        let mut harness = Harness::new();
+        harness.stretch = 20;
+        let (result, _) = harness.run(&api, &MemoryStore::default(), &options());
+        assert!(result.unwrap_err().to_string().contains("expired"));
+        assert_eq!(harness.sleeps.borrow().len(), 6);
+    }
+
+    #[test]
+    fn link_names_the_computer_before_asking_the_site() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/api/v1/compute/link".to_string(),
+            vec![Reply::new(
+                426,
+                r#"{"error":"upgrade_required","min_protocol":2,"max_protocol":2}"#,
+            )],
+        );
+        let stub = Stub::start_sequences(routes);
+        let api = HttpCoordinator::new(&stub.base(), None).unwrap();
+        let (result, out) = Harness::new().run(&api, &MemoryStore::default(), &options());
+        assert!(result.is_err());
+        assert!(out.contains("\"Test laptop\""), "{out}");
+        assert!(out.contains("--name"), "{out}");
+        // A name the volunteer chose needs no hint.
+        let named = LinkOptions {
+            named: true,
+            ..options()
+        };
+        let (_, out) = Harness::new().run(&api, &MemoryStore::default(), &named);
+        assert!(
+            out.contains("\"Test laptop\"") && !out.contains("--name"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_grant_refused_here_says_where_to_remove_the_computer() {
+        let junk = Reply::ok(format!(
+            r#"{{"token":"not a token","device_id":"{}","scope":"volunteer"}}"#,
+            Uuid::nil()
+        ));
+        let (_stub, api) = linking(vec![junk], "{base}link");
+        let (result, _) = Harness::new().run(&api, &MemoryStore::default(), &options());
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains("account page"), "{message}");
+    }
+
     fn api_with_token(stub: &Stub) -> HttpCoordinator {
         HttpCoordinator::new(&stub.base(), Some(TOKEN.into())).unwrap()
     }
 
     fn stub_for(path: &str, reply: Reply) -> Stub {
         Stub::start([(path.to_string(), reply)].into())
+    }
+
+    fn unlink_opts() -> UnlinkOptions {
+        UnlinkOptions {
+            verifier: false,
+            local: false,
+            state_dir: None,
+        }
+    }
+
+    /// Runs `unlink` against `stub`; how many clients it made, and its output.
+    fn run_unlink(
+        stub: &Stub,
+        store: &dyn TokenStore,
+        opts: &UnlinkOptions,
+    ) -> (Result<()>, usize, String) {
+        let made = std::cell::Cell::new(0);
+        let base = stub.base();
+        let connect = |token: String| -> Result<Box<dyn Coordinator>> {
+            made.set(made.get() + 1);
+            Ok(Box::new(HttpCoordinator::new(&base, Some(token))?))
+        };
+        let mut out = Vec::new();
+        let result = unlink(&connect, store, opts, &mut out);
+        (result, made.get(), String::from_utf8(out).unwrap())
     }
 
     #[test]
@@ -537,8 +736,7 @@ mod tests {
             Reply::new(401, r#"{"error":"invalid_token"}"#),
         );
         let store = MemoryStore::with(Slot::Volunteer, TOKEN);
-        let mut out = Vec::new();
-        unlink(&api_with_token(&stub), &store, false, &mut out).unwrap();
+        run_unlink(&stub, &store, &unlink_opts()).0.unwrap();
         assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
         assert_eq!(
             stub.seen(),
@@ -550,12 +748,10 @@ mod tests {
     fn unlink_deletes_token_after_success() {
         let stub = stub_for("/api/v1/compute/device", Reply::new(204, ""));
         let store = MemoryStore::with(Slot::Volunteer, TOKEN);
-        let other = MemoryStore::default();
-        other.save(Slot::Verifier, TOKEN).unwrap();
-        let mut out = Vec::new();
-        unlink(&api_with_token(&stub), &store, false, &mut out).unwrap();
+        let (result, _, out) = run_unlink(&stub, &store, &unlink_opts());
+        result.unwrap();
         assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
-        assert!(String::from_utf8(out).unwrap().contains("Disconnected"));
+        assert!(out.contains("Disconnected"));
     }
 
     #[test]
@@ -565,24 +761,87 @@ mod tests {
             Reply::new(503, r#"{"error":"unavailable"}"#),
         );
         let store = MemoryStore::with(Slot::Volunteer, TOKEN);
-        let mut out = Vec::new();
-        assert!(unlink(&api_with_token(&stub), &store, false, &mut out).is_err());
+        assert!(run_unlink(&stub, &store, &unlink_opts()).0.is_err());
         assert!(store.load(Slot::Volunteer).unwrap().is_some());
     }
 
     #[test]
     fn unlink_without_token_calls_nothing() {
         let stub = stub_for("/api/v1/compute/device", Reply::new(204, ""));
-        let mut out = Vec::new();
-        unlink(
-            &api_with_token(&stub),
-            &MemoryStore::default(),
-            false,
-            &mut out,
+        let (result, made, out) = run_unlink(&stub, &MemoryStore::default(), &unlink_opts());
+        result.unwrap();
+        assert_eq!(made, 0);
+        assert!(stub.seen().is_empty());
+        assert!(out.contains("not linked"));
+    }
+
+    #[test]
+    fn unlink_deletes_a_damaged_token_here() {
+        let stub = stub_for("/api/v1/compute/device", Reply::new(204, ""));
+        let store = MemoryStore::with(Slot::Volunteer, "nct_damaged");
+        let (result, made, out) = run_unlink(&stub, &store, &unlink_opts());
+        result.unwrap();
+        assert_eq!(made, 0);
+        assert!(stub.seen().is_empty());
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+        assert!(out.contains("account page"), "{out}");
+        assert!(!out.contains("nct_damaged"), "{out}");
+    }
+
+    #[test]
+    fn unlink_local_deletes_without_asking_the_site() {
+        let stub = stub_for("/api/v1/compute/device", Reply::new(204, ""));
+        let store = MemoryStore::with(Slot::Volunteer, TOKEN);
+        let opts = UnlinkOptions {
+            local: true,
+            ..unlink_opts()
+        };
+        let (result, made, out) = run_unlink(&stub, &store, &opts);
+        result.unwrap();
+        assert_eq!(made, 0);
+        assert!(stub.seen().is_empty());
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+        assert!(out.contains("account page"), "{out}");
+    }
+
+    #[test]
+    fn unlink_keeps_the_token_on_404_and_names_local() {
+        // Computing switched off on the site: the device is not forgotten there.
+        let stub = stub_for(
+            "/api/v1/compute/device",
+            Reply::new(404, r#"{"error":"not_found"}"#),
+        );
+        let store = MemoryStore::with(Slot::Volunteer, TOKEN);
+        let (result, _, _) = run_unlink(&stub, &store, &unlink_opts());
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains("unlink --local"), "{message}");
+        assert_eq!(store.load(Slot::Volunteer).unwrap().as_deref(), Some(TOKEN));
+    }
+
+    #[test]
+    fn unlink_says_where_unsent_results_remain() {
+        let dir = std::env::temp_dir().join(format!(
+            "naturae-transits-unlink-{}-{}",
+            std::process::id(),
+            crate::fetch::part_token()
+        ));
+        std::fs::create_dir_all(dir.join("results")).unwrap();
+        std::fs::write(
+            dir.join("results").join(format!("{}.json", Uuid::nil())),
+            b"{}",
         )
         .unwrap();
-        assert!(stub.seen().is_empty());
-        assert!(String::from_utf8(out).unwrap().contains("not linked"));
+        let stub = stub_for("/api/v1/compute/device", Reply::new(204, ""));
+        let store = MemoryStore::with(Slot::Volunteer, TOKEN);
+        let opts = UnlinkOptions {
+            state_dir: Some(dir.clone()),
+            ..unlink_opts()
+        };
+        let (result, _, out) = run_unlink(&stub, &store, &opts);
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+        assert!(out.contains(&dir.display().to_string()), "{out}");
+        assert!(out.contains("1 result"), "{out}");
     }
 
     fn me(experimental: bool) -> String {
@@ -635,6 +894,29 @@ mod tests {
                 .unwrap()
                 .contains("Signals found: 2\n")
         );
+    }
+
+    #[test]
+    fn status_lists_at_most_fifty_campaigns() {
+        let mut me: MeResponse = serde_json::from_str(&me(true)).unwrap();
+        me.campaigns = (0..60)
+            .map(|n| CampaignProgress {
+                name: format!("c-{n}"),
+                title: format!("Campaign {n}"),
+                experimental: true,
+                tasks: 1,
+                done: 0,
+            })
+            .collect();
+        let stub = stub_for(
+            "/api/v1/compute/me",
+            Reply::ok(serde_json::to_string(&me).unwrap()),
+        );
+        let mut out = Vec::new();
+        status(&api_with_token(&stub), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("Campaign Campaign").count(), 50, "{out}");
+        assert!(out.contains("and 10 more"), "{out}");
     }
 
     #[test]

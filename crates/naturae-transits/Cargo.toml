@@ -13,7 +13,8 @@ serde_json = "1.0.157"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 uuid = "1.29.3"
-ureq = "3.6.0"
+# rustls only (ureq's default TLS provider and roots): no gzip, nothing asks for it.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 directories = "6.0.0"
 
 # Already in the dependency tree (through other crates); used for O_NOFOLLOW and
@@ -21,15 +22,20 @@ directories = "6.0.0"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-# The OS keychain, one native backend per platform and nothing else (no default features).
+# The OS keychain (feature `keychain`), one native backend per platform and
+# nothing else (no default features). On Linux it links the system libdbus.
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"], optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"], optional = true }
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"], optional = true }
 
 [features]
+default = ["keychain"]
+# Keep the token in the OS keychain. Without it only `--token-file` works,
+# and the program needs no system library to start.
+keychain = ["dep:keyring"]
 # Exposes `fetch::Bucket::local` to the end-to-end harness.
 e2e = []
 
