@@ -1,5 +1,10 @@
 //! The `campaign` commands: build a campaign file from a list of stars, and
 //! send it (or change its state) with a verifier token.
+//!
+//! In phase 2 every campaign is experimental: `build` writes
+//! `experimental: true` and `upload` refuses a file that says otherwise. The
+//! site must enforce the same rule on what it receives; this program's check
+//! only protects its own users from a mistake.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -7,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use transit_core::{ALGORITHM, Params};
-use transit_protocol::{CampaignFile, CampaignTask, MAX_SECTOR, MAX_TIC};
+use transit_protocol::{CampaignFile, CampaignTask, MAX_CAMPAIGN_TASKS, MAX_SECTOR, MAX_TIC};
 
 use crate::api::{Coordinator, user_error};
 use crate::fetch::{Bucket, read_regular_file};
@@ -92,6 +97,18 @@ fn parse_list(text: &str) -> Result<Vec<(u64, Vec<u16>)>> {
 /// build: a star is never dropped because the network failed.
 pub fn build(csv: &str, spec: &BuildSpec, sectors: Sectors<'_>) -> Result<(CampaignFile, usize)> {
     let stars = parse_list(csv)?;
+    // Bounds first: probing is one bucket listing per star and sector.
+    if let Sectors::Probe { max_sector, .. } = &sectors
+        && !(1..=MAX_SECTOR).contains(max_sector)
+    {
+        bail!("--max-sector must be 1 to {MAX_SECTOR}, not {max_sector}");
+    }
+    if stars.len() > MAX_CAMPAIGN_TASKS {
+        bail!(
+            "{} stars: a campaign holds at most {MAX_CAMPAIGN_TASKS}",
+            stars.len()
+        );
+    }
     let mut tasks = Vec::with_capacity(stars.len());
     let mut left_out = 0;
     for (tic, listed) in stars {
@@ -179,6 +196,12 @@ pub fn upload(api: &dyn Coordinator, file: &Path, stdout: &mut dyn Write) -> Res
     campaign
         .validate()
         .map_err(|e| anyhow!("{} is not a valid campaign: {e}", file.display()))?;
+    if !campaign.experimental {
+        bail!(
+            "{} is not marked experimental; every campaign is experimental for now",
+            file.display()
+        );
+    }
     api.upload_campaign(&campaign).map_err(user_error)?;
     writeln!(
         stdout,
@@ -386,6 +409,41 @@ mod tests {
             },
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn build_checks_its_bounds_before_probing_the_bucket() {
+        let stub = Stub::start(HashMap::new());
+        let bucket = Bucket::local(&stub.base());
+        let probe = |max_sector| Sectors::Probe {
+            max_sector,
+            bucket: &bucket,
+        };
+        for max_sector in [0, MAX_SECTOR + 1, u16::MAX] {
+            let err = build("tic,sector\n5,1\n", &spec(), probe(max_sector)).unwrap_err();
+            assert!(err.to_string().contains("max-sector"), "{err}");
+        }
+        let many: String = std::iter::once("tic,sector".to_string())
+            .chain((1..=MAX_CAMPAIGN_TASKS as u64 + 1).map(|tic| format!("{tic},1")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = build(&many, &spec(), probe(3)).unwrap_err();
+        assert!(err.to_string().contains("100000"), "{err}");
+        assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+    }
+
+    #[test]
+    fn upload_refuses_a_campaign_that_is_not_experimental() {
+        let dir = temp_dir();
+        let file = dir.join("campaign.json");
+        let (mut campaign, _) = build(CSV, &spec(), Sectors::AsListed).unwrap();
+        campaign.experimental = false;
+        std::fs::write(&file, serde_json::to_string(&campaign).unwrap()).unwrap();
+        let api = Recording::default();
+        let err = upload(&api, &file, &mut Vec::new()).unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(err.to_string().contains("experimental"), "{err}");
+        assert!(api.uploaded.borrow().is_empty());
     }
 
     #[derive(Default)]
