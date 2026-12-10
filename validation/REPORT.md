@@ -45,12 +45,12 @@ Before the run, the build was checked to reproduce the archived choice run of 0.
 
 ## Unfiltered stars, sector 40
 
-- Periodic signals on 5 stars. Four carry binary flags (`SecondaryEclipse` with `TooDeep` on 7720507, 7849727, 7854182; `SecondaryEclipse` with `VShaped` on 10490229). One has no flag: TIC 10363353, P = 0.9997 d, snr 7.2, on a star with noise factor 5.0. A period of one day at the detection limit on a noisy star is most likely not astrophysical; it has not yet been looked at by eye.
+- Periodic signals on 5 stars. Four carry binary flags (`SecondaryEclipse` with `TooDeep` on 7720507, 7849727, 7854182; `SecondaryEclipse` with `VShaped` on 10490229). One has no flag: TIC 10363353, P = 0.9997 d, snr 7.2, on a star with noise factor 5.0. Looked at by eye afterwards (last section), it is instrumental: a one-day pattern in the sector-40 background.
 - Dips: 13 on 4 stars; 3 do not match a periodic signal.
 - Periodic-variable labels (information): 3 stars (10126300, 10469316, 10589360), noise factors 4.4 to 6.9.
 - Nothing reported on 90 stars. 39 of them have a noise factor above 2, so 51 were eligible as quiet stars.
 
-The signals and the labels have not yet been classified by eye; the counts above are the engine's.
+The counts above are the engine's; the by-eye classification is in the last section.
 
 ## Injections on quiet stars D
 
@@ -95,7 +95,7 @@ Six real binaries are therefore shown as unflagged transit-like signals at the r
 2. **Binaries seen as planets.** 6 of 50 known binaries come out as unflagged signals at the right period. A candidate shown to a volunteer still needs a catalogue cross-match and follow-up; the engine alone does not make a planet.
 3. **Margin on binaries.** 42 against a threshold of 40, with 4 depending on rules written while looking at the previous list. The result is a pass on unseen data, with a small margin.
 4. **One sector, short periods.** All four missed planets have periods above 5 d. The tests say little about periods beyond 12 d.
-5. **By-eye classification pending.** The sector-40 signals and variable labels have not been classified by eye.
+5. **Instrumental artefacts still get through.** By eye (last section), the one unflagged periodic signal and the three unmatched dips on the sector-40 field are all instrumental (a one-day background pattern, a momentum-dump step). They are within the criteria, and none is astrophysical.
 6. **Platforms.** Bit-identical results are verified on Apple silicon and on x86_64 under emulation. The pinned digests have not been checked on Linux or Windows hardware.
 7. **Known weakness of the noise mask.** The masked noise factor stays well above 1 on clean stars with short-period deep signals (about 1.9 at 1.7 d in a synthetic test), because detrending lifts the flux around each transit beyond the mask. The binary checks are less sensitive than intended; widening the mask is left for a later version.
 
