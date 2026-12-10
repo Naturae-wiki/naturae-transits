@@ -42,8 +42,3 @@ Font
     software: a program that ships this crate ships
     licenses/STIXTwoMath-OFL.txt with it, as the app does for its own faces
     (crates/naturae-app/assets/fonts/*-OFL.txt).
-
-Until the spike crate (crates/wiki-spike) is deleted, a build of the whole
-workspace also carries Latin Modern Math, because the spike turns on
-mathra's `latin-modern` feature and Cargo joins the features of a
-workspace build. A build of the app alone (`-p naturae-app`) does not.

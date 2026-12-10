@@ -589,14 +589,69 @@ impl App {
             Msg::Submit => {
                 if let Some(hit) = self.reading.search.first() {
                     let id = hit.slug.clone();
-                    return self.open_wiki_page(&id);
+                    return self.read_page(id, None);
                 }
                 match self.reading.search.at_once() {
                     Some((asked, query)) => self.search(asked, query),
                     None => Task::none(),
                 }
             }
-            Msg::Open(id) => self.open_wiki_page(&id),
+            Msg::Open(id) => self.read_page(id, None),
+            Msg::Link(href) => match wiki::page::classify(&href, false) {
+                wiki::page::Target::Page { id, anchor } => self.read_page(id, anchor),
+                wiki::page::Target::Anchor(anchor) => wiki::page::scroll_to_anchor(&anchor),
+                wiki::page::Target::Outside { url, host } => {
+                    // Its host is shown first; the person decides.
+                    self.reading.reader.outside = Some((url, host));
+                    Task::none()
+                }
+                wiki::page::Target::Missing | wiki::page::Target::Nothing => Task::none(),
+            },
+            Msg::Anchor(anchor) => wiki::page::scroll_to_anchor(&anchor),
+            Msg::Scrolled(offset) => {
+                if let Place::Page(id) = self.reading.history.current().clone()
+                    && let Some(doc) = self.reading.reader.doc_mut(&id)
+                {
+                    doc.offset = offset;
+                }
+                Task::none()
+            }
+            Msg::Outside(open) => match (self.reading.reader.outside.take(), open) {
+                (Some((url, _)), true) => self.browse(url),
+                _ => Task::none(),
+            },
+            Msg::Browse => match self.reading.history.current().clone() {
+                Place::Page(id) => self.open_wiki_page(&id),
+                _ => Task::none(),
+            },
+            Msg::Page(id, result) => {
+                let figures = self.reading.reader.arrived(&id, result, now);
+                let mut tasks = Vec::new();
+                if let Some(client) = &self.wiki {
+                    for src in figures {
+                        let (client, asked) = (Arc::clone(client), src.clone());
+                        tasks.push(Task::perform(
+                            runner::blocking(move || {
+                                let bytes = client.figure(&asked).ok().flatten()?;
+                                Some(iced::widget::svg::Handle::from_memory(bytes))
+                            }),
+                            move |figure| Message::Read(Msg::Figure(src.clone(), figure)),
+                        ));
+                    }
+                }
+                if *self.reading.history.current() == Place::Page(id) {
+                    tasks.push(self.settle_page());
+                }
+                Task::batch(tasks)
+            }
+            Msg::Figure(src, figure) => {
+                use wiki::page::Figure;
+                self.reading
+                    .reader
+                    .figures
+                    .insert(src, figure.map_or(Figure::Missing, Figure::Ready));
+                Task::none()
+            }
             Msg::Again => {
                 // The lists of the screen, or the search that failed.
                 let search = match self.reading.history.current() {
@@ -637,17 +692,58 @@ impl App {
     /// for when they are due, and the search field takes the keyboard.
     fn arrive(&mut self) -> Task<Message> {
         self.reading.unopened = None;
-        let mut tasks = vec![self.choose_group(Group::Read), self.load_read()];
+        self.reading.reader.outside = None;
+        let mut tasks = vec![
+            self.choose_group(Group::Read),
+            self.load_read(),
+            self.settle_page(),
+        ];
         if *self.reading.history.current() == Place::Search && self.window_open {
             tasks.push(iced::widget::operation::focus(wiki::search::FIELD));
         }
         Task::batch(tasks)
     }
 
+    /// The person opened a page of the wiki: it is read in the window,
+    /// from its top or from the heading `anchor`. What is no page id
+    /// opens nothing.
+    fn read_page(&mut self, id: String, anchor: Option<String>) -> Task<Message> {
+        if !naturae_wiki::api::valid_id(&id) {
+            return Task::none();
+        }
+        if let Some(doc) = self.reading.reader.doc_mut(&id) {
+            doc.offset = 0.0;
+        }
+        self.reading.reader.anchor = anchor;
+        self.reading.history.go(Place::Page(id));
+        self.arrive()
+    }
+
+    /// Puts the page on screen where it is to be read: at the heading
+    /// asked for, or where the person left it. Nothing while the page is
+    /// awaited. (A picture scrolls once everything is there.)
+    fn settle_page(&mut self) -> Task<Message> {
+        let Place::Page(id) = self.reading.history.current() else {
+            return Task::none();
+        };
+        let Some(doc) = self.reading.reader.doc(id) else {
+            return Task::none();
+        };
+        if self.screenshot.is_some() {
+            return Task::none();
+        }
+        let offset = doc.offset;
+        match self.reading.reader.anchor.take() {
+            Some(anchor) => wiki::page::scroll_to_anchor(&anchor),
+            None => wiki::page::scroll_to(offset),
+        }
+    }
+
     /// Asks the site for the lists of the Read screen the person is on:
     /// those never had, those that failed, and those older than a minute.
-    /// Nothing without a window, nothing while the window is on computing,
-    /// and never a page (plan, decision W11).
+    /// Nothing without a window, nothing while the window is on computing.
+    /// A page is asked for when the person is on it, and only then (plan,
+    /// decision W11).
     fn load_read(&mut self) -> Task<Message> {
         if !self.window_open || self.group != Group::Read {
             return Task::none();
@@ -699,6 +795,22 @@ impl App {
                     ));
                 }
             }
+            Place::Page(id) => {
+                if self
+                    .reading
+                    .reader
+                    .pages
+                    .entry(id.clone())
+                    .or_default()
+                    .start(now)
+                {
+                    let asked = id.clone();
+                    tasks.push(Task::perform(
+                        runner::blocking(move || wiki::page::fetch(&client, &asked)),
+                        move |result| read(wiki::Msg::Page(id.clone(), result)),
+                    ));
+                }
+            }
             Place::Search | Place::Saved => {}
         }
         Task::batch(tasks)
@@ -726,9 +838,15 @@ impl App {
     /// own and the page's id, never an address from an answer; what is no
     /// page id opens nothing.
     fn open_wiki_page(&mut self, id: &str) -> Task<Message> {
-        let Some(url) = self.wiki.as_ref().and_then(|client| client.page_url(id)) else {
-            return Task::none();
-        };
+        match self.wiki.as_ref().and_then(|client| client.page_url(id)) {
+            Some(url) => self.browse(url),
+            None => Task::none(),
+        }
+    }
+
+    /// Asks the browser for `url`; when it cannot open, the address is
+    /// kept to show.
+    fn browse(&mut self, url: String) -> Task<Message> {
         let opener = Arc::clone(&self.outside.opener);
         Task::perform(
             runner::blocking(move || match opener(&url) {
@@ -1234,6 +1352,13 @@ impl App {
                 // answers (each request has its own time limit).
                 if self.screenshot.is_some() && !(self.wiki.is_some() && self.reading.busy()) {
                     self.frames += 1;
+                    // A picture of a page at one of its headings: it
+                    // scrolls there once the page and its figures came.
+                    if self.frames == 1
+                        && let Some(anchor) = self.reading.reader.anchor.take()
+                    {
+                        return wiki::page::scroll_to_anchor(&anchor);
+                    }
                     if self.frames == SCREENSHOT_AFTER_FRAMES {
                         return window::latest()
                             .and_then(window::screenshot)

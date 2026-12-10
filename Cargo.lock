@@ -4799,18 +4799,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wiki-spike"
-version = "0.1.0"
-dependencies = [
- "html5gum",
- "iced",
- "mathra",
- "png 0.18.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

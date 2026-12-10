@@ -170,6 +170,14 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         .spacing(1);
 
     let mut top = column![brand, column![read, compute].spacing(10)].spacing(14);
+    // The contents of the page being read: a click scrolls to a heading.
+    if reading
+        && let Place::Page(id) = app.reading.history.current()
+        && let Some(doc) = app.reading.reader.doc(id)
+        && let Some(contents) = crate::wiki::page::contents_list(doc, t)
+    {
+        top = top.push(contents);
+    }
     // The campaign belongs to computing, once this computer is connected.
     if !reading && app.model.connecting.is_none() {
         top = top.push(campaign_card(app, t));

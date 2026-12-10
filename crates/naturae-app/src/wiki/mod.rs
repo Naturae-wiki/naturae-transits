@@ -4,12 +4,13 @@
 //! side bar (reading or computing), and the place among the Read screens,
 //! with a history to go back and forward in; and what the site said of
 //! the lists those screens show. [`view`], [`home`] and [`search`] draw
-//! the screens.
+//! the screens; [`page`] is a page of the wiki, read here.
 //!
 //! What is asked of the site, and when (plan, decision W11): the lists of
 //! the screen the person is on, when they come to it, and again only when
 //! they come back after [`FRESH_FOR`]; a search, 250 ms after the last
-//! letter. Never a page: in this version a page opens in the browser.
+//! letter; a page and its figures, when the person opens it, and never
+//! before ([`page`]).
 //! [`explain`] is the one thing asked from the computing screens: the
 //! titles of the pages of "How this works" on Now, from the same lists,
 //! once a day.
@@ -18,10 +19,12 @@ pub mod explain;
 pub mod fixtures;
 pub mod flow;
 pub mod home;
+pub mod page;
 pub mod search;
 pub mod view;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use naturae_wiki::api::ApiError;
@@ -75,17 +78,19 @@ pub enum Place {
     Subject(String),
     Search,
     Saved,
+    /// A page of the wiki, by its id, read in the window.
+    Page(String),
 }
 
 impl Place {
     /// The entries of the side bar, in order.
     pub const LISTED: [Place; 3] = [Place::Home, Place::Search, Place::Saved];
 
-    /// The entry of the side bar a place belongs to: a subject is reached
-    /// from Home.
+    /// The entry of the side bar a place belongs to: a subject and a
+    /// page are reached from Home.
     pub fn entry(&self) -> Place {
         match self {
-            Place::Subject(_) => Place::Home,
+            Place::Subject(_) | Place::Page(_) => Place::Home,
             other => other.clone(),
         }
     }
@@ -253,6 +258,8 @@ pub struct Reading {
     /// The subjects opened, by slug; `None` for one the site does not have.
     pub outlines: BTreeMap<String, Loaded<Option<SubjectOutline>>>,
     pub search: Search,
+    /// The pages opened, their formulas and figures.
+    pub reader: page::Reader,
     /// The address of a page the browser could not be opened on.
     pub unopened: Option<String>,
 }
@@ -265,6 +272,7 @@ impl Reading {
             || self.outlines.values().any(|outline| outline.loading)
             || self.search.waiting()
             || self.search.searching
+            || self.reader.busy()
     }
 
     /// The name of the area a page is in, for the line under its title:
@@ -324,8 +332,24 @@ pub enum Msg {
     SearchTick,
     /// Enter in the search field: the first result is opened.
     Submit,
-    /// A click on a page, by its id: it opens in the browser.
+    /// A click on a page, by its id: it opens in the window.
     Open(String),
+    /// A click on a link of the page on screen: its target as the page
+    /// wrote it.
+    Link(String),
+    /// A click on a heading in the contents: the page scrolls to it.
+    Anchor(String),
+    /// The page was scrolled: how far down it is now.
+    Scrolled(f32),
+    /// The person's word on a link that leaves the wiki: open it in the
+    /// browser, or not.
+    Outside(bool),
+    /// "Open in browser": the page on screen, on the website.
+    Browse,
+    /// The site's answer for the page opened as this id.
+    Page(String, Result<Option<Arc<page::Arrived>>, Failure>),
+    /// A figure came (its address in the page), or could not be had.
+    Figure(String, Option<iced::widget::svg::Handle>),
     /// "Try again", after a list could not be had.
     Again,
     Subjects(Result<Vec<Subject>, Failure>),

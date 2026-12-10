@@ -245,6 +245,8 @@ fn fixture(name: &str) -> String {
 }
 
 const KEPLER: &str = "mechanics/gravitation-and-central-forces/keplers-laws";
+const GAS: &str = "thermodynamics/first-law/ideal-gas-processes";
+const FIGURE: &str = "/figures/thermodynamics/first-law/four-processes.svg";
 
 /// The site's reading API, as the demo world answers it.
 fn site() -> Vec<(&'static str, Vec<Reply>)> {
@@ -265,6 +267,23 @@ fn site() -> Vec<(&'static str, Vec<Reply>)> {
         (
             "/api/search?q=zzzz&limit=20",
             vec![Reply::ok(fixture("search-none.json"))],
+        ),
+        (
+            "/api/v1/pages/mechanics/gravitation-and-central-forces/keplers-laws",
+            vec![Reply::ok(fixture("page-keplers-laws.json"))],
+        ),
+        (
+            "/api/v1/pages/thermodynamics/first-law/ideal-gas-processes",
+            vec![Reply::ok(fixture("page-ideal-gas-processes.json"))],
+        ),
+        (
+            "/figures/thermodynamics/first-law/four-processes.svg",
+            vec![Reply::ok(
+                std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+                    "../../tools/e2e/wiki-demo/figures/thermodynamics/first-law/four-processes.svg",
+                ))
+                .unwrap(),
+            )],
         ),
     ]
 }
@@ -623,18 +642,109 @@ fn a_session_asks_only_what_the_person_opens() {
     again.sort();
     assert_eq!(again, ["GET /api/v1/popular", "GET /api/v1/subjects"]);
 
-    // Opening a page is the browser's business: the app asks the site
-    // nothing, and never for a page.
-    run.read(Msg::Open(KEPLER.into()));
-    run.until("the browser was asked", |r| !r.opened().is_empty());
-    run.settle(Duration::from_millis(200));
-    assert_eq!(run.wiki_requests().len(), 5);
-    let seen = run.stub.requests();
+    // No page was asked for yet: nobody opened one.
     assert!(
-        seen.iter().all(|r| !r.target.contains("/api/v1/pages/")),
+        run.stub
+            .requests()
+            .iter()
+            .all(|r| !r.target.contains("/api/v1/pages/")),
         "{:?}",
         run.stub.seen()
     );
+
+    // Opening a page asks for it, once, and for its figure: never for
+    // the pages it links to, builds on or leads to.
+    run.read(Msg::Open(GAS.into()));
+    assert_eq!(run.app.reading.history.current(), &Place::Page(GAS.into()));
+    run.until("the page and its figure came", |r| {
+        r.app.reading.reader.doc(GAS).is_some() && !r.app.reading.busy()
+    });
+    run.settle(Duration::from_millis(200));
+    assert_eq!(
+        run.wiki_requests()[5..],
+        [
+            format!("GET /api/v1/pages/{GAS}"),
+            "GET /figures/thermodynamics/first-law/four-processes.svg".to_string(),
+        ]
+    );
+    let doc = run.app.reading.reader.doc(GAS).unwrap();
+    assert_eq!(doc.page.title, "Ideal gas processes");
+    assert!(matches!(
+        run.app.reading.reader.figures[FIGURE],
+        wiki::page::Figure::Ready(_)
+    ));
+    assert!(run.opened().is_empty(), "the browser was not asked");
+
+    // Back, Forward, the contents and a heading of the page: nothing new.
+    run.read(Msg::Back);
+    run.read(Msg::Forward);
+    run.read(Msg::Anchor(doc_heading(&run)));
+    run.read(Msg::Link(format!("#{}", doc_heading(&run))));
+    run.read(Msg::Scrolled(420.0));
+    run.settle(Duration::from_millis(200));
+    assert_eq!(run.wiki_requests().len(), 7, "{:?}", run.wiki_requests());
+    assert_eq!(run.app.reading.reader.doc(GAS).unwrap().offset, 420.0);
+
+    // A link of the page to another page: that page, when clicked. A
+    // page the site does not have is said, and asked for once.
+    run.read(Msg::Link(format!("/{KEPLER}#the-three-laws")));
+    assert_eq!(
+        run.app.reading.history.current(),
+        &Place::Page(KEPLER.into())
+    );
+    run.until("the second page came", |r| {
+        r.app.reading.reader.doc(KEPLER).is_some() && !r.app.reading.busy()
+    });
+    // It links to a page and builds on two: none of them was asked for.
+    assert_eq!(
+        run.app
+            .reading
+            .reader
+            .doc(KEPLER)
+            .unwrap()
+            .page
+            .prerequisites
+            .len(),
+        2
+    );
+    run.read(Msg::Open("mechanics/not-a-page".into()));
+    run.until("the site said it has no such page", |r| {
+        !r.app.reading.busy()
+    });
+    run.settle(Duration::from_millis(200));
+    assert_eq!(
+        run.wiki_requests()[7..],
+        [
+            format!("GET /api/v1/pages/{KEPLER}"),
+            "GET /api/v1/pages/mechanics/not-a-page".to_string(),
+        ]
+    );
+    assert!(matches!(
+        run.app.reading.reader.pages["mechanics/not-a-page"].value,
+        Some(None)
+    ));
+
+    // A link that leaves the wiki shows its host and waits; other
+    // schemes do nothing. The browser opens only on the person's word.
+    run.read(Msg::Link("javascript:alert(1)".into()));
+    run.read(Msg::Link("https://elsewhere.example/x".into()));
+    assert_eq!(
+        run.app.reading.reader.outside,
+        Some((
+            "https://elsewhere.example/x".to_string(),
+            "elsewhere.example".to_string()
+        ))
+    );
+    run.settle(Duration::from_millis(100));
+    assert!(run.opened().is_empty());
+    run.read(Msg::Outside(false));
+    assert_eq!(run.app.reading.reader.outside, None);
+    run.read(Msg::Link("https://elsewhere.example/x".into()));
+    run.read(Msg::Outside(true));
+    run.until("the browser was asked", |r| r.opened().len() == 1);
+    assert_eq!(run.opened(), ["https://elsewhere.example/x"]);
+    assert_eq!(run.wiki_requests().len(), 9);
+    let seen = run.stub.requests();
     // Every request names the app the same way, and nothing else.
     for request in seen
         .iter()
@@ -649,6 +759,16 @@ fn a_session_asks_only_what_the_person_opens() {
         assert_eq!(request.header("authorization"), None);
         assert_eq!(request.header("cookie"), None);
     }
+}
+
+/// The first heading of the page on screen.
+fn doc_heading(run: &Run) -> String {
+    let Place::Page(id) = run.app.reading.history.current() else {
+        panic!("not on a page");
+    };
+    run.app.reading.reader.doc(id).unwrap().contents[0]
+        .id
+        .clone()
 }
 
 #[test]
@@ -726,10 +846,15 @@ fn search_waits_250_ms() {
     run.settle(Duration::from_millis(200));
     assert_eq!(searches(&run).len(), 1);
 
-    // Enter opens the first result, in the browser, at the site's address.
+    // Enter opens the first result, in the window.
     run.read(Msg::Submit);
-    run.until("the browser was asked", |r| !r.opened().is_empty());
-    assert_eq!(run.opened(), [format!("{}{KEPLER}", run.stub.base())]);
+    assert_eq!(
+        run.app.reading.history.current(),
+        &Place::Page(KEPLER.into())
+    );
+    assert!(run.opened().is_empty());
+    run.read(Msg::Back);
+    assert_eq!(run.app.reading.history.current(), &Place::Search);
 
     // An answer to an older search never replaces a newer one's.
     run.read(Msg::Typed("zzzz".into()));
@@ -743,7 +868,7 @@ fn search_waits_250_ms() {
     });
     assert!(run.app.reading.search.current().unwrap().is_empty());
     assert_eq!(searches(&run).len(), 2);
-    assert_eq!(run.opened().len(), 1);
+    assert_eq!(run.app.reading.history.current(), &Place::Search);
 
     // An empty field asks nothing and shows nothing.
     run.read(Msg::Typed("  ".into()));
@@ -752,8 +877,15 @@ fn search_waits_250_ms() {
     run.settle(Duration::from_millis(100));
     assert!(run.app.reading.search.current().is_none());
     assert_eq!(searches(&run).len(), 2);
-    // Only searches were asked since Home.
-    assert_eq!(run.wiki_requests().len(), before + 2);
+    // Only the searches and the page opened were asked since Home.
+    assert_eq!(run.wiki_requests().len(), before + 3);
+    assert_eq!(
+        run.wiki_requests()
+            .iter()
+            .filter(|line| line.contains("/api/v1/pages/"))
+            .count(),
+        1
+    );
 }
 
 // ------------------------------------------------------------ status tags
@@ -841,7 +973,14 @@ fn page_url_is_built_from_the_base() {
     run.until("the results came", |r| {
         r.app.reading.search.current().is_some()
     });
+    // Enter opens the first result in the window; "Open in browser"
+    // asks the browser for the site's own address of it.
     run.read(Msg::Submit);
+    assert_eq!(
+        run.app.reading.history.current(),
+        &Place::Page(KEPLER.into())
+    );
+    run.read(Msg::Browse);
     run.until("the browser was asked", |r| r.opened().len() == 1);
     assert_eq!(run.opened(), [format!("{base}{KEPLER}")]);
 
@@ -850,6 +989,8 @@ fn page_url_is_built_from_the_base() {
         .id
         .clone();
     run.read(Msg::Open(id.clone()));
+    assert_eq!(run.app.reading.history.current(), &Place::Page(id.clone()));
+    run.read(Msg::Browse);
     run.until("the browser was asked", |r| r.opened().len() == 2);
     assert_eq!(run.opened()[1], format!("{base}{id}"));
 
@@ -863,9 +1004,26 @@ fn page_url_is_built_from_the_base() {
         "",
     ] {
         run.read(Msg::Open(bad.into()));
+        run.read(Msg::Browse);
+        assert_eq!(run.app.reading.history.current(), &Place::Page(id.clone()));
     }
-    run.settle(Duration::from_millis(200));
-    assert_eq!(run.opened().len(), 2, "{:?}", run.opened());
+    run.until(
+        "the browser was asked each time for the page on screen",
+        |r| r.opened().len() == 8,
+    );
+    assert!(
+        run.opened()[2..]
+            .iter()
+            .all(|url| *url == format!("{base}{id}"))
+    );
+    assert!(
+        run.stub
+            .requests()
+            .iter()
+            .all(|r| !r.target.contains("elsewhere") && !r.target.contains("account")),
+        "{:?}",
+        run.stub.seen()
+    );
 
     // A browser that cannot be opened: the address is kept to show, and
     // the first run of computing is not touched by it.
@@ -1056,11 +1214,14 @@ fn missing_pages_are_left_out() {
     run.send(Message::Tick);
     run.until("asked again", |r| r.wiki_requests().len() >= 6);
 
-    // A click opens the page in the browser, at the site's address.
-    let base = run.stub.base();
+    // A click opens the page in the window, among the Read screens.
     run.read(Msg::Open(card[0].id.clone()));
-    run.until("the browser was asked", |r| r.opened().len() == 1);
-    assert_eq!(run.opened(), [format!("{base}{KEPLER}")]);
+    assert_eq!(run.app.group(), Group::Read);
+    assert_eq!(
+        run.app.reading.history.current(),
+        &Place::Page(KEPLER.into())
+    );
+    assert!(run.opened().is_empty());
 
     // What came is kept in the app's folder, not in the work folder.
     run.until("the card was kept", |r| {

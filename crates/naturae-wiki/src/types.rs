@@ -152,6 +152,12 @@ pub struct Page {
     /// ([`crate::api::Client::page_url`]).
     #[serde(default)]
     pub url: Option<String>,
+    /// How long the page takes to read, in minutes, when the site says it.
+    #[serde(default)]
+    pub reading_minutes: Option<u32>,
+    /// The page's tags, when the site sends them.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl Page {

@@ -11,7 +11,7 @@ use crate::app::{App, Message};
 use crate::style::{SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, eyebrow, half, rounded};
-use crate::wiki::{Failure, Msg, Place, home, search};
+use crate::wiki::{Failure, Msg, Place, home, page, search};
 
 /// Text of the Read screens starts this far inside their column, so that
 /// the rows of a list, which light up under the pointer, line up with it.
@@ -24,6 +24,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         Place::Subject(slug) => home::subject(app, slug, t),
         Place::Search => search::view(app, t),
         Place::Saved => inset(later(place, t)),
+        Place::Page(id) => page::view(app, id, t),
     };
     let mut screen = column![inset(head(app, place, t)), space().height(12)].width(Fill);
     if let Some(address) = &app.reading.unopened {
@@ -33,6 +34,11 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                     .size(13)
                     .color(t.accent),
             ))
+            .push(space().height(10));
+    }
+    if let Some((_, host)) = &app.reading.reader.outside {
+        screen = screen
+            .push(inset(page::outside_note(host, t)))
             .push(space().height(10));
     }
     container(screen.push(body))
@@ -47,12 +53,18 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         .into()
 }
 
-/// The name of the screen, and Back and Forward at the right.
+/// The name of the screen, and Back and Forward at the right; for a
+/// page, the way to it on the website too.
 pub fn head<'a>(app: &'a App, place: &Place, t: &'static Tokens) -> El<'a> {
     let history = &app.reading.history;
+    let browser: El<'a> = match place {
+        Place::Page(_) => step(words::reader::OPEN_IN_BROWSER, Some(Msg::Browse), t),
+        _ => space().into(),
+    };
     row![
         eyebrow(words::place(place), t.faint),
         space().width(Fill),
+        browser,
         step(words::BACK, history.can_back().then_some(Msg::Back), t),
         step(
             words::FORWARD,
@@ -133,36 +145,42 @@ pub fn scroll<'a>(content: impl Into<El<'a>>, t: &'static Tokens) -> El<'a> {
                 .scroller_width(4)
                 .margin(2),
         ))
-        .style(move |_, _| {
-            let rail = scrollable::Rail {
-                background: None,
-                border: Border::default(),
-                scroller: scrollable::Scroller {
-                    background: t.border.into(),
-                    border: rounded(2.0),
-                },
-            };
-            scrollable::Style {
-                container: container::Style::default(),
-                vertical_rail: rail,
-                horizontal_rail: rail,
-                gap: None,
-                auto_scroll: scrollable::AutoScroll {
-                    background: t.card.into(),
-                    border: Border::default(),
-                    shadow: Shadow::default(),
-                    icon: t.faint,
-                },
-            }
-        })
+        .style(scroll_style(t))
         .width(Fill)
         .height(Fill)
         .into()
 }
 
+/// The scroll bars of the Read screens: a thin thumb, no rail.
+pub fn scroll_style(
+    t: &'static Tokens,
+) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style {
+    move |_, _| {
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: t.border.into(),
+                border: rounded(2.0),
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: t.card.into(),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                icon: t.faint,
+            },
+        }
+    }
+}
+
 /// A page in a list: its title, where it is, its summary, and its status
-/// as a small tag when the list says it. A click opens the page (in this
-/// version, in the browser).
+/// as a small tag when the list says it. A click opens the page.
 pub fn page_row<'a>(
     id: &str,
     title: &str,

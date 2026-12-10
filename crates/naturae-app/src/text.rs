@@ -757,6 +757,7 @@ pub fn place(place: &Place) -> &'static str {
         Place::Home | Place::Subject(_) => "Home",
         Place::Search => "Search",
         Place::Saved => "Saved",
+        Place::Page(_) => "Read",
     }
 }
 
@@ -769,6 +770,7 @@ pub fn read_later(place: &Place) -> &'static str {
         Place::Home | Place::Subject(_) => "The subjects of the wiki and its most read pages.",
         Place::Search => "Search the pages of the wiki.",
         Place::Saved => "The pages you keep to read offline, and your saved papers.",
+        Place::Page(_) => "A page of the wiki.",
     }
 }
 
@@ -859,6 +861,38 @@ pub mod reader {
     /// In place of a part of a page this version cannot draw (the plan's
     /// words, decision W1).
     pub const ONLY_ON_WEBSITE: &str = "This part is only on the website";
+
+    /// The page on screen, on the website.
+    pub const OPEN_IN_BROWSER: &str = "Open in browser";
+    /// The answer to a link that leaves the wiki, beside the one above.
+    pub const STAY: &str = "Stay here";
+    /// Above the headings of the page, in the side bar.
+    pub const CONTENTS: &str = "On this page";
+    pub const BUILDS_ON: &str = "Builds on";
+    pub const LEADS_TO: &str = "Leads to";
+    pub const CITED_BY: &str = "Cited by";
+    pub const NOT_FOUND: &str = "The wiki has no page here.";
+
+    /// How long a page takes to read, as the website says it.
+    pub fn min_read(minutes: u32) -> String {
+        format!("{minutes} min read")
+    }
+
+    /// Before a link that leaves the wiki is followed: where it goes.
+    pub fn leaves(host: &str) -> String {
+        format!("This link leaves the wiki: it goes to {host}.")
+    }
+
+    /// In place of a figure that could not be had: what the page says it
+    /// shows.
+    pub fn figure_missing(alt: &str) -> String {
+        let alt = alt.trim();
+        if alt.is_empty() {
+            "This figure could not be loaded.".into()
+        } else {
+            format!("This figure could not be loaded: {alt}")
+        }
+    }
 
     /// In place of a picture set inside a line of text, which this version
     /// does not draw there: what the page says the picture shows.

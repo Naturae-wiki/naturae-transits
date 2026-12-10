@@ -19,7 +19,8 @@
 //! them (tests/arguments.rs). It can also save a picture of a Read screen
 //! with what the test site answers, and quit, without starting the work:
 //!   naturae-app --screenshot OUT.png --server http://127.0.0.1:PORT/
-//!               --read home|subject:SLUG|search:WORDS [--theme …] [--size …]
+//!               --read home|subject:SLUG|search:WORDS|page:ID[#HEADING]
+//!               [--theme …] [--size …]
 //! With `--tour PREFIX` beside the four, it works with no window on the
 //! screen until a few stars are sent, saves pictures of Now, My stars,
 //! Signals and a star opened as `PREFIX-<screen>.png`, and quits: the
@@ -116,7 +117,7 @@ fn parse_args() -> Result<Args, String> {
             #[cfg(feature = "e2e")]
             "--state-dir" => args.state_dir = Some(value("a folder")?.into()),
             #[cfg(feature = "e2e")]
-            "--read" => args.read = Some(value("home, subject:SLUG or search:WORDS")?),
+            "--read" => args.read = Some(value("home, subject:SLUG, search:WORDS or page:ID")?),
             #[cfg(feature = "e2e")]
             "--tour" => args.tour = Some(value("the start of the pictures' names")?.into()),
             "-h" | "--help" => return Err(format!("{USAGE}\n\nstates:\n{}", states())),
@@ -190,8 +191,9 @@ fn live_setup(args: &Args) -> Result<naturae_app::runner::Setup, String> {
 }
 
 /// The demo build's picture of a Read screen with what the test site
-/// answers: `home`, `subject:SLUG` or `search:WORDS`. Only the wiki's lists
-/// are asked for; the work never starts.
+/// answers: `home`, `subject:SLUG`, `search:WORDS` or `page:ID[#HEADING]`
+/// (a page in the reader, scrolled to a heading of it). Only the wiki is
+/// asked; the work never starts.
 #[cfg(feature = "e2e")]
 fn live_read(args: &Args, offset: UtcOffset) -> Option<Result<Start, String>> {
     use naturae_app::wiki::{Place, Reading};
@@ -211,7 +213,20 @@ fn live_read(args: &Args, offset: UtcOffset) -> Option<Result<Start, String>> {
             reading.search.typed(words.to_string(), Instant::now());
             reading.history.go(Place::Search);
         }
-        _ => return Some(Err("--read takes home, subject:SLUG or search:WORDS".into())),
+        Some(("page", page)) => {
+            // A page of the test site, and a heading of it to scroll to.
+            let (id, anchor) = match page.split_once('#') {
+                Some((id, anchor)) => (id, Some(anchor.to_string())),
+                None => (page, None),
+            };
+            reading.reader.anchor = anchor;
+            reading.history.go(Place::Page(id.to_string()));
+        }
+        _ => {
+            return Some(Err(
+                "--read takes home, subject:SLUG, search:WORDS or page:ID[#HEADING]".into(),
+            ));
+        }
     }
     let model = naturae_app::model::Model::new(time::OffsetDateTime::now_utc(), offset, true);
     Some(Ok(Start::Screenshot {

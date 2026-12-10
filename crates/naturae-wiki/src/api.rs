@@ -58,6 +58,9 @@ const MAX_ID_BYTES: usize = 300;
 const MAX_QUERY_BYTES: usize = 200;
 
 const PAGES: &str = "api/v1/pages/";
+/// Where the site keeps the figures of its pages, and the most one weighs.
+const FIGURES: &str = "figures/";
+const MAX_FIGURE_BYTES: u64 = 2 << 20;
 
 /// A request that gave no answer to use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +236,16 @@ pub fn valid_id(id: &str) -> bool {
         })
 }
 
+/// Whether `src` can be the address of a figure of the site, as a page
+/// writes it: `/figures/`, folders named as page ids are, and a file
+/// ending in `.svg`. Anything else is never asked for.
+pub fn valid_figure(src: &str) -> bool {
+    src.strip_prefix('/')
+        .and_then(|path| path.strip_prefix(FIGURES))
+        .and_then(|path| path.strip_suffix(".svg"))
+        .is_some_and(valid_id)
+}
+
 fn checked<'a>(what: &str, id: &'a str) -> Result<&'a str, ApiError> {
     if valid_id(id) {
         Ok(id)
@@ -343,7 +356,14 @@ impl Client {
             .agent
             .get(&url)
             .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/json")
+            .header(
+                "Accept",
+                if path.starts_with(FIGURES) {
+                    "image/svg+xml"
+                } else {
+                    "application/json"
+                },
+            )
             .call()
             .map_err(|e| ApiError::Network(e.to_string()))?;
         let status = response.status().as_u16();
@@ -494,6 +514,22 @@ impl Client {
         }
         Err(ApiError::Protocol("a page moved too many times".into()))
     }
+
+    /// A figure of a page the person opened, by the address the page
+    /// gives it (`/figures/….svg`): its SVG. `None` for a figure the site
+    /// does not have. The site counts no reading for it.
+    pub fn figure(&self, src: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        if !valid_figure(src) {
+            return Err(ApiError::BadArgument("not a figure of the site".into()));
+        }
+        match self.get(&src[1..], Lane::Foreground, MAX_FIGURE_BYTES)? {
+            Answer::Ok(bytes) => Ok(Some(bytes)),
+            Answer::NotFound => Ok(None),
+            Answer::Moved(_) => Err(ApiError::Protocol(
+                "the site answered with a redirect, which is not followed".into(),
+            )),
+        }
+    }
 }
 
 /// The address of the page `id` on the website at `base`.
@@ -509,6 +545,31 @@ fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_figures_of_the_site_are_asked_for() {
+        assert!(valid_figure(
+            "/figures/thermodynamics/first-law/four-processes.svg"
+        ));
+        for other in [
+            "figures/a/b.svg",
+            "/figures/a/b.png",
+            "/figures/../account.svg",
+            "/figures/a/b.svg?x=1",
+            "/figures/.svg",
+            "//elsewhere.example/figures/a.svg",
+            "https://elsewhere.example/figures/a.svg",
+            "/api/v1/pages/a.svg",
+            "",
+        ] {
+            assert!(!valid_figure(other), "{other}");
+        }
+        let client = Client::new("http://127.0.0.1:9/").unwrap();
+        assert!(matches!(
+            client.figure("/account.svg"),
+            Err(ApiError::BadArgument(_))
+        ));
+    }
 
     #[test]
     fn only_the_site_or_a_loopback_site() {

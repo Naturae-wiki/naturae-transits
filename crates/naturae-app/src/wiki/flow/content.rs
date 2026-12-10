@@ -144,7 +144,7 @@ impl Picture {
 
 /// The formulas of the pages in hand: each typeset once, each with one
 /// drawing the renderer keeps by its handle.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Pictures {
     map: HashMap<(String, bool), Result<Picture, Failed>>,
 }
