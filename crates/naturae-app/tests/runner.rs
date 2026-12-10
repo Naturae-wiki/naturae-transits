@@ -448,3 +448,51 @@ fn a_failed_start_is_the_end() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The pool runs no more than its number at once, runs everything it was
+/// given, and a piece of work that panics ends as `None` without stopping
+/// the rest.
+#[test]
+fn the_pool_is_bounded_and_outlives_a_panic() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use naturae_app::runner::Pool;
+    static POOL: Pool = Pool::new(3);
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    let asked: Vec<_> = (0..24usize)
+        .map(|n| {
+            POOL.run(move || {
+                let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+                MOST.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                RUNNING.fetch_sub(1, Ordering::SeqCst);
+                assert!(n % 5 != 0, "a helper that panics (expected in this test)");
+                n
+            })
+        })
+        .collect();
+    let answers: Vec<Option<usize>> = asked
+        .into_iter()
+        .map(iced::futures::executor::block_on)
+        .collect();
+    for (n, answer) in answers.iter().enumerate() {
+        assert_eq!(*answer, (n % 5 != 0).then_some(n), "piece {n}");
+    }
+    let most = MOST.load(Ordering::SeqCst);
+    assert!((1..=3).contains(&most), "{most} at once");
+    // And it works again after its threads ended.
+    assert_eq!(iced::futures::executor::block_on(POOL.run(|| 7)), Some(7));
+}
+
+/// Work that reads what the site sent, on a thread of its own: a panic
+/// there is an answer (`None`), not a wait without end.
+#[test]
+fn guarded_work_that_panics_answers_none() {
+    use naturae_app::runner::guarded;
+    assert_eq!(iced::futures::executor::block_on(guarded(|| 3)), Some(3));
+    let panicked = iced::futures::executor::block_on(guarded(|| -> u8 {
+        panic!("a helper that panics (expected in this test)")
+    }));
+    assert_eq!(panicked, None);
+}

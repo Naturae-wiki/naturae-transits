@@ -172,6 +172,12 @@ impl Pictures {
         self.map.get(&(tex.to_string(), display))
     }
 
+    /// Lets go of every formula that is not in `list`.
+    pub fn keep_only(&mut self, list: &[(String, bool)]) {
+        let keep: std::collections::HashSet<&(String, bool)> = list.iter().collect();
+        self.map.retain(|key, _| keep.contains(key));
+    }
+
     /// The formulas shown as their source, for the debug log.
     pub fn failures(&self) -> impl Iterator<Item = &Failed> {
         self.map.values().filter_map(|r| r.as_ref().err())

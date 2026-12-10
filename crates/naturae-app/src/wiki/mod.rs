@@ -16,6 +16,7 @@
 //! once a day.
 
 pub mod explain;
+pub mod figure;
 pub mod fixtures;
 pub mod flow;
 pub mod home;
@@ -367,7 +368,7 @@ pub enum Msg {
     /// The site's answer for the page opened as this id.
     Page(String, Result<Option<Arc<page::Arrived>>, Failure>),
     /// A figure came (its address in the page), or could not be had.
-    Figure(String, Option<iced::widget::svg::Handle>),
+    Figure(String, Option<figure::Checked>),
     /// "Try again", after a list could not be had.
     Again,
     Subjects(Result<Vec<Subject>, Failure>),

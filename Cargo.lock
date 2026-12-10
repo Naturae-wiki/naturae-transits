@@ -2423,6 +2423,7 @@ dependencies = [
  "naturae-wiki",
  "objc2 0.6.5",
  "png 0.18.1",
+ "roxmltree 0.20.0",
  "serde",
  "serde_json",
  "signal-hook",

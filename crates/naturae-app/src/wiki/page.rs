@@ -36,6 +36,7 @@ use crate::app::{App, Message};
 use crate::style::{MONO, SERIF, Tokens};
 use crate::text::reader as words;
 use crate::view::{El, eyebrow, half, rounded};
+use crate::wiki::figure::{Checked, FIGURES_PER_PAGE};
 use crate::wiki::flow::content::{Content, Face, Ink, Pictures, Tone};
 use crate::wiki::flow::{BODY, BODY_LINE, Flow};
 use crate::wiki::view::{failure_note, inset, loading, scroll_style, tag};
@@ -43,6 +44,9 @@ use crate::wiki::{Failure, Loaded, Msg, Place};
 
 /// The website's reading column (`.page` is 820 px with 32 px padding).
 pub const COLUMN: f32 = 756.0;
+/// The widest a figure is shown: the column less the panel's padding.
+pub const FIGURE_COLUMN: f32 = COLUMN - 2.0 * FIGURE_PADDING;
+const FIGURE_PADDING: f32 = 14.0;
 /// The space after a paragraph: 1.1 em.
 const GAP: f32 = BODY * 1.1;
 /// The page's scrollable, for the contents and for Back and Forward.
@@ -109,19 +113,77 @@ pub fn classify(href: &str, missing: bool) -> Target {
     };
     let rest = &href[scheme.len()..];
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // What is before an `@` is not where the link goes.
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let plain = !host.is_empty()
-        && host
+    match outside_host(authority) {
+        Some(host) if rfc3986(&rest[authority.len()..]) => Target::Outside {
+            url: href.to_string(),
+            host,
+        },
+        _ => Target::Nothing,
+    }
+}
+
+/// The host a browser goes to for this authority, as it is shown before
+/// the link is opened: a name or an address, and a port. Anything else is
+/// refused, and so is any `@`: what stands before one is not where the
+/// link goes, and browsers do not agree on where such a link does go
+/// (`https://shown.example\@real.example/`).
+fn outside_host(authority: &str) -> Option<String> {
+    let (name, port) = match authority.strip_prefix('[') {
+        // An IPv6 address in its brackets.
+        Some(rest) => {
+            let (address, after) = rest.split_once(']')?;
+            let literal = !address.is_empty()
+                && address
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'));
+            let port = match after {
+                "" => None,
+                after => Some(after.strip_prefix(':')?),
+            };
+            (literal.then_some(address)?, port)
+        }
+        None => match authority.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let named = !name.is_empty()
+        && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
-    if !plain || href.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Target::Nothing;
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
+    let numbered =
+        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()));
+    (named && numbered).then(|| authority.to_ascii_lowercase())
+}
+
+/// Whether what follows the authority of a link (path, query, fragment) is
+/// written only with the characters RFC 3986 gives a URL, every `%`
+/// followed by two hexadecimal digits. So no space, no control character,
+/// no `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, nothing outside
+/// ASCII: none of them reaches the program that opens the link.
+fn rfc3986(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'%' => {
+                let hex = |k: usize| bytes.get(i + k).is_some_and(u8::is_ascii_hexdigit);
+                if !(hex(1) && hex(2)) {
+                    return false;
+                }
+                i += 2;
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => {}
+            // unreserved, then the delimiters a path, a query and a
+            // fragment may hold.
+            b'-' | b'.' | b'_' | b'~' => {}
+            b':' | b'/' | b'?' | b'#' | b'@' => {}
+            b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' => {}
+            _ => return false,
+        }
+        i += 1;
     }
-    Target::Outside {
-        url: href.to_string(),
-        host: host.to_ascii_lowercase(),
-    }
+    true
 }
 
 /// An entry of the contents in the side bar: a heading of the page.
@@ -290,6 +352,9 @@ pub struct Doc {
     pub contents: Vec<Entry>,
     /// The addresses of its figures, as the page writes them.
     pub figures: Vec<String>,
+    /// Its formulas, as [`blocks::formulas`] lists them: what it holds of
+    /// the [`Pictures`].
+    pub formulas: Vec<(String, bool)>,
     /// The page's text could not be read (too large, too deep): it is
     /// only on the website.
     pub refused: bool,
@@ -304,6 +369,7 @@ impl Doc {
         let mut figures = Vec::new();
         let parts = parts_of(blocks.unwrap_or_default(), pictures, &mut figures);
         Doc {
+            formulas: blocks::formulas(blocks.unwrap_or_default()),
             contents: contents(blocks.unwrap_or_default(), &page.headings),
             parts,
             figures,
@@ -355,8 +421,11 @@ pub fn fetch(client: &Client, id: &str) -> Result<Option<Arc<Arrived>>, Failure>
 #[derive(Debug, Clone)]
 pub enum Figure {
     Loading,
-    Ready(svg::Handle),
-    /// The site does not have it, or could not be reached.
+    /// Checked, with the size it is shown at.
+    Ready(Checked),
+    /// The site does not have it, could not be reached, or sent a file
+    /// that is not drawn (see [`crate::wiki::figure`]); or the page has
+    /// more figures than are asked for.
     Missing,
 }
 
@@ -460,10 +529,11 @@ impl Reader {
             .map(|doc| doc.figures.clone())
             .unwrap_or_default();
         let mut ask = Vec::new();
-        for src in wanted {
+        for (nth, src) in wanted.into_iter().enumerate() {
             match self.figures.get(&src) {
                 Some(Figure::Loading | Figure::Ready(_)) => {}
-                _ if valid_figure(&src) => {
+                // No more than so many figures of one page are asked for.
+                _ if nth < FIGURES_PER_PAGE && valid_figure(&src) => {
                     self.figures.insert(src.clone(), Figure::Loading);
                     ask.push(src);
                 }
@@ -473,6 +543,7 @@ impl Reader {
             }
         }
         // No more than the last pages read are held.
+        let mut let_go = false;
         while self.pages.len() > PAGES_KEPT {
             let oldest = self
                 .pages
@@ -484,8 +555,46 @@ impl Reader {
                 Some(key) => self.pages.remove(&key),
                 None => break,
             };
+            let_go = true;
+        }
+        if let_go {
+            self.forget_unused();
         }
         ask
+    }
+}
+
+impl Reader {
+    /// Lets go of the figures and the formulas that no page in hand
+    /// shows any more: they go with the page that had them.
+    fn forget_unused(&mut self) {
+        let docs = || {
+            self.pages
+                .values()
+                .filter_map(|page| page.value.as_ref()?.as_ref())
+        };
+        let figures: std::collections::BTreeSet<&str> = docs()
+            .flat_map(|doc| doc.figures.iter().map(String::as_str))
+            .collect();
+        let formulas: std::collections::HashSet<(&str, bool)> = docs()
+            .flat_map(|doc| {
+                doc.formulas
+                    .iter()
+                    .map(|(tex, display)| (tex.as_str(), *display))
+            })
+            .collect();
+        let keep: Vec<String> = self
+            .figures
+            .keys()
+            .filter(|src| figures.contains(src.as_str()))
+            .cloned()
+            .collect();
+        let kept: Vec<(String, bool)> = formulas
+            .iter()
+            .map(|(tex, display)| (tex.to_string(), *display))
+            .collect();
+        self.figures.retain(|src, _| keep.contains(src));
+        self.pictures.keep_only(&kept);
     }
 }
 
@@ -759,18 +868,24 @@ fn figure<'a>(ctx: Ctx<'a>, src: &'a str, alt: &'a str, caption: Option<&'a Cont
     // Figures are dark ink on a light panel in both palettes: never
     // tinted with the text's colour.
     let picture: El<'a> = match ctx.figures.get(src) {
-        Some(Figure::Ready(handle)) => container(svg(handle.clone()).width(Shrink).height(Shrink))
-            .padding(14)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(t.figure_bg)),
-                border: Border {
-                    color: t.border,
-                    width: 1.0,
-                    radius: Radius::from(14.0),
-                },
-                ..container::Style::default()
-            })
-            .into(),
+        // The size was worked out from the column when the file was
+        // checked: the file's own numbers never size the drawing.
+        Some(Figure::Ready(checked)) => container(
+            svg(checked.handle.clone())
+                .width(Length::Fixed(checked.width.min(FIGURE_COLUMN)))
+                .height(Length::Fixed(checked.height)),
+        )
+        .padding(FIGURE_PADDING)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(t.figure_bg)),
+            border: Border {
+                color: t.border,
+                width: 1.0,
+                radius: Radius::from(14.0),
+            },
+            ..container::Style::default()
+        })
+        .into(),
         Some(Figure::Loading) => text(crate::text::read::LOADING)
             .size(15)
             .color(t.faint)
@@ -1157,20 +1272,12 @@ mod tests {
             classify("#the-three-laws", false),
             Target::Anchor("the-three-laws".into())
         );
-        // Somewhere else: its host is what is shown, not what is before
-        // an `@`.
+        // Somewhere else: its host is what is shown.
         assert_eq!(
             classify("https://Example.org/a/b?c#d", false),
             Target::Outside {
                 url: "https://Example.org/a/b?c#d".into(),
                 host: "example.org".into()
-            }
-        );
-        assert_eq!(
-            classify("https://naturae.wiki@elsewhere.example/x", false),
-            Target::Outside {
-                url: "https://naturae.wiki@elsewhere.example/x".into(),
-                host: "elsewhere.example".into()
             }
         );
         // A page not written yet is never followed, wherever it points.
@@ -1195,6 +1302,166 @@ mod tests {
         ] {
             assert_eq!(classify(other, false), Target::Nothing, "{other:?}");
         }
+    }
+
+    /// An outside link is a URL of RFC 3986 characters and nothing else:
+    /// what a shell or a URL handler could read its own way never reaches
+    /// the program that opens it, and the host shown is the host reached.
+    #[test]
+    fn outside_links_hold_only_url_characters_and_no_userinfo() {
+        // Plain URLs stay what they are, `&` and a file-like word included.
+        for (url, host) in [
+            ("https://host.example/?a&calc.exe", "host.example"),
+            (
+                "https://host.example/a%20b/c_d~e?x=1&y=(2)#f",
+                "host.example",
+            ),
+            (
+                "http://host.example:8080/a;b=c,d!e*f'g+h$i@j",
+                "host.example:8080",
+            ),
+            ("https://[2001:db8::1]:8443/x", "[2001:db8::1]:8443"),
+            ("HTTPS://Host.Example", "host.example"),
+        ] {
+            assert_eq!(
+                classify(url, false),
+                Target::Outside {
+                    url: url.into(),
+                    host: host.into()
+                },
+                "{url:?}"
+            );
+        }
+        for refused in [
+            // The host shown would not be the host reached.
+            "https://evil.example\\@naturae.wiki/x",
+            "https://naturae.wiki@elsewhere.example/x",
+            "https://user:pass@host.example/",
+            "https://naturae.wiki\\.evil.example/",
+            "https://host.example\\path",
+            // Characters outside a URL, anywhere.
+            "https://host.example/a\\b",
+            "https://host.example/?a=\"b\"",
+            "https://host.example/?a^b",
+            "https://host.example/?a|b",
+            "https://host.example/?a&b|calc.exe",
+            "https://host.example/<script>",
+            "https://host.example/a>b",
+            "https://host.example/a b",
+            "https://host.example/a\tb",
+            "https://host.example/a`b`",
+            "https://host.example/{a}",
+            "https://host.example/caf\u{e9}",
+            "https://host.example/a\u{202e}b",
+            // A `%` that is not an escape (`%PATH%`, `%1`).
+            "https://host.example/%PATH%",
+            "https://host.example/100%",
+            "https://host.example/%2",
+            "https://host.example/%zz",
+            // Hosts and ports that are not ones.
+            "https://host.example:/",
+            "https://host.example:80a/",
+            "https://host.example:80:80/",
+            "https://host%2eexample/",
+            "https://[::1/",
+            "https://[]/",
+            "https://[::1]x/",
+            "https://[host.example]/",
+            "https://ho[st.example/",
+            "https://host.example/a[b]",
+        ] {
+            assert_eq!(classify(refused, false), Target::Nothing, "{refused:?}");
+        }
+    }
+
+    /// A page with this id and text, otherwise the gas page.
+    fn page_with(id: &str, html: &str) -> Arc<Arrived> {
+        let mut page = page(GAS);
+        page.id = id.into();
+        page.html = html.into();
+        Arc::new(prepare(page))
+    }
+
+    #[test]
+    fn no_more_than_forty_figures_of_a_page_are_asked_for() {
+        let html: String = (0..FIGURES_PER_PAGE + 5)
+            .map(|n| format!("<figure><img src=\"/figures/a/b/f{n}.svg\" alt=\"x\"></figure>"))
+            .collect();
+        let mut reader = Reader::default();
+        let ask = reader.arrived(
+            "a/b/many",
+            Ok(Some(page_with("a/b/many", &html))),
+            Instant::now(),
+        );
+        assert_eq!(ask.len(), FIGURES_PER_PAGE);
+        assert_eq!(
+            reader.doc("a/b/many").unwrap().figures.len(),
+            FIGURES_PER_PAGE + 5
+        );
+        let awaited = |reader: &Reader| {
+            reader
+                .figures
+                .values()
+                .filter(|f| matches!(f, Figure::Loading))
+                .count()
+        };
+        assert_eq!(awaited(&reader), FIGURES_PER_PAGE);
+        // The rest are said not to be loaded, at once.
+        assert!(matches!(
+            reader.figures[&format!("/figures/a/b/f{}.svg", FIGURES_PER_PAGE)],
+            Figure::Missing
+        ));
+        // The same page again asks for nothing more.
+        let again = reader.arrived(
+            "a/b/many",
+            Ok(Some(page_with("a/b/many", &html))),
+            Instant::now(),
+        );
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn a_pages_figures_and_formulas_go_with_the_page() {
+        use std::time::Duration;
+        const FIGURE: &str = "/figures/thermodynamics/first-law/four-processes.svg";
+        let gas = page(GAS);
+        let start = Instant::now();
+        let fill = |reader: &mut Reader, from: u64| {
+            for n in 0..PAGES_KEPT as u64 {
+                let id = format!("a/b/filler-{n}");
+                let at = start + Duration::from_secs(from + n);
+                reader.arrived(&id, Ok(Some(page_with(&id, "<p>Plain.</p>"))), at);
+            }
+        };
+
+        let mut reader = Reader::default();
+        let ask = reader.arrived(&gas.id, Ok(Some(Arc::new(prepare(gas.clone())))), start);
+        assert_eq!(ask, [FIGURE]);
+        assert!(!reader.pictures.is_empty() && reader.figures.contains_key(FIGURE));
+        fill(&mut reader, 1);
+        assert!(
+            reader.doc(&gas.id).is_none(),
+            "the oldest page was let go of"
+        );
+        assert_eq!(reader.pages.len(), PAGES_KEPT);
+        assert!(reader.figures.is_empty(), "{:?}", reader.figures.keys());
+        assert!(
+            reader.pictures.is_empty(),
+            "{} formulas kept",
+            reader.pictures.len()
+        );
+
+        // What another page in hand still shows stays.
+        let mut reader = Reader::default();
+        let copy = page_with("a/b/copy", &gas.html);
+        reader.arrived("a/b/copy", Ok(Some(copy)), start);
+        let formulas = reader.pictures.len();
+        let late = start + Duration::from_secs(1000);
+        reader.arrived(&gas.id, Ok(Some(Arc::new(prepare(gas.clone())))), late);
+        fill(&mut reader, 1);
+        assert!(reader.doc("a/b/copy").is_none() && reader.doc(&gas.id).is_some());
+        assert!(reader.figures.contains_key(FIGURE));
+        assert_eq!(reader.pictures.len(), formulas);
     }
 
     #[test]

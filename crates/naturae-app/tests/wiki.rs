@@ -1314,3 +1314,50 @@ fn missing_pages_are_left_out() {
     run.settle(Duration::from_millis(150));
     assert_eq!(run.wiki_requests().len(), asked);
 }
+
+/// A figure the site sends is checked before it is drawn: one that names
+/// a picture outside itself, or is compressed, ends as "could not be
+/// loaded", and never stays "loading". An answer for a figure nobody
+/// waits for is dropped.
+#[test]
+fn a_figure_that_is_not_a_plain_drawing_is_not_drawn() {
+    for bad in [
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="file:///etc/hosts" width="10" height="10"/></svg>"#.to_vec(),
+        vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00],
+        b"not a drawing at all".to_vec(),
+    ] {
+        let mut routes = site();
+        for (path, replies) in &mut routes {
+            if *path == FIGURE {
+                *replies = vec![Reply::ok(bad.clone())];
+            }
+        }
+        let mut run = reading(routes);
+        run.read(Msg::Open(GAS.into()));
+        run.until("the page came and its figure was refused", |r| {
+            r.app.reading.reader.doc(GAS).is_some() && !r.app.reading.busy()
+        });
+        assert!(matches!(
+            run.app.reading.reader.figures[FIGURE],
+            wiki::page::Figure::Missing
+        ));
+        run.read(Msg::Figure("/figures/a/b/nobody-asked.svg".into(), None));
+        assert_eq!(run.app.reading.reader.figures.len(), 1);
+    }
+}
+
+/// The figure of the demo page, as the site sends it, is drawn no wider
+/// than the reading column.
+#[test]
+fn a_figure_is_shown_within_the_column() {
+    let mut run = reading(site());
+    run.read(Msg::Open(GAS.into()));
+    run.until("the page and its figure came", |r| {
+        r.app.reading.reader.doc(GAS).is_some() && !r.app.reading.busy()
+    });
+    let wiki::page::Figure::Ready(checked) = &run.app.reading.reader.figures[FIGURE] else {
+        panic!("the figure is not drawn");
+    };
+    assert!(checked.width > 100.0 && checked.width <= wiki::page::FIGURE_COLUMN);
+    assert!(checked.height > 50.0 && checked.height <= 2.0 * wiki::page::FIGURE_COLUMN);
+}

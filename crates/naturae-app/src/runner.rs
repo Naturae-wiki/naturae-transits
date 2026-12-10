@@ -479,6 +479,95 @@ where
     async move { rx.await.expect("the helper thread always answers") }
 }
 
+/// As [`blocking`], for work that reads what the site sent: should it
+/// panic, the answer is `None` (a failure to show), never a future that
+/// does not end.
+pub fn guarded<T, F>(f: F) -> impl Future<Output = Option<T>> + Send + 'static
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = oneshot::channel();
+    let spawned = std::thread::Builder::new().spawn(move || {
+        // A panic drops `tx`: the future below then ends with `None`.
+        let _ = tx.send(f());
+    });
+    async move {
+        spawned.ok()?;
+        rx.await.ok()
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// A few helper threads for many small pieces of work (the figures of a
+/// page): at most `most` run at once, whatever is asked; the rest wait
+/// their turn. The threads end when nothing waits.
+pub struct Pool {
+    most: usize,
+    /// What waits, and the threads that run.
+    state: std::sync::Mutex<(std::collections::VecDeque<Job>, usize)>,
+}
+
+/// The figures of the pages read: fetched and checked three at a time.
+pub static FIGURES: Pool = Pool::new(3);
+
+impl Pool {
+    pub const fn new(most: usize) -> Self {
+        Self {
+            most,
+            state: std::sync::Mutex::new((std::collections::VecDeque::new(), 0)),
+        }
+    }
+
+    /// Runs `f` on one of the pool's threads when one is free, and gives
+    /// its result as a future: `None` if it panicked or could not be run.
+    pub fn run<T, F>(&'static self, f: F) -> impl Future<Output = Option<T>> + Send + 'static
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0.push_back(Box::new(move || {
+            let _ = tx.send(f());
+        }));
+        if state.1 < self.most {
+            state.1 += 1;
+            let made = std::thread::Builder::new()
+                .name("naturae-figures".into())
+                .spawn(move || self.work());
+            if made.is_err() {
+                state.1 -= 1;
+                if state.1 == 0 {
+                    // Nobody would ever take them: each ends as `None`.
+                    state.0.clear();
+                }
+            }
+        }
+        drop(state);
+        async move { rx.await.ok() }
+    }
+
+    fn work(&self) {
+        loop {
+            let job = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match state.0.pop_front() {
+                    Some(job) => job,
+                    None => {
+                        state.1 -= 1;
+                        return;
+                    }
+                }
+            };
+            // A panic ends that one piece of work (its sender is dropped,
+            // its future says `None`), not the thread's turn at the rest.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        }
+    }
+}
+
 /// The writes to the app's folder that are under way, so that quitting
 /// can wait for them: a write that lands after the window is gone could
 /// leave a half-made folder behind, or lose the last choice.

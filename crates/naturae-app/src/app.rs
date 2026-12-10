@@ -1077,12 +1077,16 @@ impl App {
                 if let Some(client) = &self.wiki {
                     for src in figures {
                         let (client, asked) = (Arc::clone(client), src.clone());
+                        // A few at a time, on the pool's threads; the
+                        // bytes are checked there before anything draws
+                        // them. A refusal, a failure and a panic all end
+                        // as a figure that could not be loaded.
                         tasks.push(Task::perform(
-                            runner::blocking(move || {
+                            runner::FIGURES.run(move || {
                                 let bytes = client.figure(&asked).ok().flatten()?;
-                                Some(iced::widget::svg::Handle::from_memory(bytes))
+                                wiki::figure::check(bytes, wiki::page::FIGURE_COLUMN).ok()
                             }),
-                            move |figure| Message::Read(Msg::Figure(src.clone(), figure)),
+                            move |figure| Message::Read(Msg::Figure(src.clone(), figure.flatten())),
                         ));
                     }
                 }
@@ -1093,10 +1097,11 @@ impl App {
             }
             Msg::Figure(src, figure) => {
                 use wiki::page::Figure;
-                self.reading
-                    .reader
-                    .figures
-                    .insert(src, figure.map_or(Figure::Missing, Figure::Ready));
+                // Only a figure still awaited: its page may have been let
+                // go of since.
+                if let Some(awaited @ Figure::Loading) = self.reading.reader.figures.get_mut(&src) {
+                    *awaited = figure.map_or(Figure::Missing, Figure::Ready);
+                }
                 Task::none()
             }
             Msg::Again => {
@@ -1253,8 +1258,13 @@ impl App {
                 {
                     let asked = id.clone();
                     tasks.push(Task::perform(
-                        runner::blocking(move || wiki::page::fetch(&client, &asked)),
-                        move |result| read(wiki::Msg::Page(id.clone(), result)),
+                        // Reading and typesetting what the site sent: a
+                        // panic there is a page that could not be read.
+                        runner::guarded(move || wiki::page::fetch(&client, &asked)),
+                        move |result| {
+                            let result = result.unwrap_or(Err(Failure::Other));
+                            read(wiki::Msg::Page(id.clone(), result))
+                        },
                     ));
                 }
             }

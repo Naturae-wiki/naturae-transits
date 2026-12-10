@@ -23,6 +23,9 @@ naturae-client = { version = "0.1.0", path = "../naturae-client", default-featur
 # The wiki's reading API (types and client; no window code).
 naturae-wiki = { version = "0.1.0", path = "../naturae-wiki" }
 png = "0.18.1"
+# Reads a figure the site sent before it is drawn (already in the
+# dependency tree, under iced's SVG renderer).
+roxmltree = "0.20.0"
 # The app's own history file, one JSON object per line.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
