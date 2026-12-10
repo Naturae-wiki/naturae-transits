@@ -1,0 +1,21 @@
+# naturae-client
+
+The volunteer client of naturae.wiki as a library: connecting a computer
+(`link`), keeping its token (`token`), talking to the coordinator (`api`),
+fetching light curves from the TESS bucket (`fetch`, `mast`) and the work
+loop (`work`). The command line `naturae-transits` uses it; the desktop app
+will too.
+
+Features:
+
+- `keychain` (default): keep the token in the OS keychain. Without it only
+  token files work.
+- `e2e`: the end-to-end build. It uses its own keychain service
+  (`wiki.naturae.compute.e2e`) and may talk to a local test server and
+  bucket. A crate that uses this library must pass its own `e2e` feature on
+  to it; `token::service_name()` and `token::E2E` let it check that.
+- `local-bucket`: `fetch::Bucket::local` alone, for the unit tests of other
+  crates. Use it only as a dev-dependency feature.
+
+The unit tests never touch the OS keychain: they use `token::fake::MemoryStore`,
+and under `cfg(test)` any use of `token::Keychain` panics.
