@@ -1,7 +1,11 @@
 //! The iced program: the app's state, its messages, and what each one does.
 //!
-//! The app is an `iced::daemon` with one window for now (the menu-bar
-//! panel and the tray come later). The work runs on its own thread
+//! The app is an `iced::daemon`: a main window, a small panel under the
+//! icon in the menu bar or the tray, and the icon itself ([`crate::tray`]).
+//! Closing the main window leaves the work going; the ways out are Quit
+//! (in the panel, in the icon's menu, Cmd-Q), a signal, and the end of the
+//! session, and each stops the work through the same
+//! [`runner::Shutdown`]. The work runs on its own thread
 //! ([`crate::runner`]); its events arrive here as [`Message::Loop`] and
 //! update the [`Model`], which the screens draw. The window has two groups
 //! of screens, reading and computing ([`crate::wiki`]); what happens on the
@@ -23,12 +27,14 @@ use crate::history::{self, History};
 use crate::mark;
 use crate::model::CapAction;
 use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
+use crate::platform::background::{self, Wake};
 use crate::preview::{self, SectorCurve, StarCurves};
 use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, Outside, Setup};
 use crate::screens::computer::{self, Folder};
 use crate::settings::{self, Appearance, Settings};
 use crate::style::Mode;
 use crate::text;
+use crate::tray;
 use crate::wiki::{self, Failure, Group, Place, Reading, opening_group};
 
 /// Frames to wait before taking a screenshot, so fonts and layout settle.
@@ -36,10 +42,8 @@ const SCREENSHOT_AFTER_FRAMES: u32 = 8;
 /// How often the search field's clock is looked at while a search waits
 /// for the end of the typing.
 const SEARCH_CLOCK: Duration = Duration::from_millis(50);
-/// Longest wait for the loop when quitting (plan, "Pause, quit, sleep").
-const QUIT_WAIT: Duration = Duration::from_secs(2);
-/// How long quitting waits for a write to the app's folder.
-const WRITE_WAIT: Duration = Duration::from_secs(2);
+/// How often a rehearsal looks at its list of steps.
+const REHEARSAL_CLOCK: Duration = Duration::from_millis(250);
 /// The account's counts: asked at most this often after a result was sent,
 /// and at least this often while working.
 const ME_AFTER_SEND: Duration = Duration::from_secs(120);
@@ -103,9 +107,60 @@ pub enum Start {
         screen: Screen,
         records: Vec<history::Record>,
         open: Option<uuid::Uuid>,
+        /// The picture is of the panel under the icon, not of the window;
+        /// with `true`, of the panel as it comes down the first time the
+        /// window is closed.
+        panel: Option<bool>,
     },
     /// The brand mark alone, to check how it is drawn.
     MarkSheet,
+}
+
+/// How the app lives once its main window is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    /// It does not: closing the window quits (pictures, the tour).
+    Off,
+    /// Behind an icon in the menu bar or the tray, made once the event
+    /// loop runs; signals and the system's own quit stop the work first.
+    /// Only `main.rs` asks for this.
+    Tray,
+    /// As `Tray`, with the icon taken to be there and nothing asked of
+    /// the system (tests).
+    Assumed,
+    /// As `Tray` on a system that shows no icon (tests of D23).
+    NoTray,
+}
+
+/// The icon in the menu bar or the tray.
+enum Tray {
+    /// The app does not live in the background.
+    Off,
+    /// To be made when the first message arrives.
+    Pending,
+    /// There; without a handle when it is only taken to be (tests).
+    There(Option<tray::Handle>),
+    /// The system shows none (D23): closing the window asks first.
+    Absent,
+}
+
+/// A step of the demo build's rehearsal: what a person would do on the
+/// window and the icon, done by the app itself so that a run can be
+/// checked without a hand on the mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rehearse {
+    /// Close the main window.
+    Close,
+    /// Click the icon.
+    Click,
+    /// "Pause" or "Resume" in the icon's menu.
+    Toggle,
+    /// A second launch said `show`.
+    Show,
+    /// "Quit" in the icon's menu.
+    Quit,
+    /// What Cmd-Q does on macOS: AppKit terminates the app.
+    Terminate,
 }
 
 #[derive(Clone)]
@@ -127,6 +182,11 @@ pub struct Options {
     /// The name offered for this computer at the first run; `None` asks
     /// the system for the host name.
     pub computer_name: Option<String>,
+    /// Whether the app goes on behind an icon when its window is closed.
+    pub background: Background,
+    /// The demo build's rehearsal: each step, and the seconds after the
+    /// start at which it is done.
+    pub rehearsal: Vec<(u64, Rehearse)>,
 }
 
 pub struct App {
@@ -152,6 +212,31 @@ pub struct App {
     tour: Option<Tour>,
     /// The writes to the app's folder under way; quitting waits for them.
     writes: runner::Writes,
+    /// The saves of the settings asked for, and the newest one written.
+    save_asked: u64,
+    save_written: Arc<std::sync::Mutex<u64>>,
+    /// What every way out does to the work first.
+    shutdown: runner::Shutdown,
+    /// The icon in the menu bar or the tray, and the frame of its pulse.
+    tray: Tray,
+    tray_step: u8,
+    /// The main window, while it is open.
+    main: Option<window::Id>,
+    /// The panel under the icon, while it is open; whether it has had the
+    /// keyboard (it closes when it loses it); whether it tells, this
+    /// once, that the app keeps working behind the icon.
+    panel: Option<window::Id>,
+    panel_focused: bool,
+    panel_notice: bool,
+    /// A picture of the panel is being made.
+    panel_picture: bool,
+    /// The window was closed where no icon can be shown: it asks whether
+    /// to go on with no icon or to quit (D23).
+    leaving: bool,
+    rehearsal: Vec<(u64, Rehearse)>,
+    /// This run is a rehearsal: what comes from outside is told as well.
+    rehearsing: bool,
+    launched: Instant,
     /// "How this works" on Now: the titles of its pages.
     explain: wiki::explain::Explain,
     /// True once the window is there. Nothing is asked of the wiki before:
@@ -167,6 +252,8 @@ pub struct App {
     pub mark_clock: mark::Clock,
     pub mark_sheet: bool,
     pub caches: crate::chart::Caches,
+    /// The panel's own chart (another size than the window's).
+    pub panel_caches: crate::chart::Caches,
     setup: Option<Setup>,
     token: Option<String>,
     control: Option<Control>,
@@ -281,6 +368,25 @@ pub enum Message {
     ShowStarSector(u16),
     Tick,
     TogglePause,
+    /// The event loop runs: the first message of an app that lives behind
+    /// an icon, which is made now (see [`crate::tray`]).
+    Started,
+    /// Something from outside the windows: the icon, a second launch, a
+    /// signal.
+    Wake(Wake),
+    /// Show the main window ("Open window" in the panel).
+    Show,
+    PanelOpened(window::Id),
+    /// A window has the keyboard, or lost it.
+    Focus(window::Id, bool),
+    /// The next frame of the icon's pulse.
+    TrayPulse,
+    /// Where no icon can be shown: go on working with no window, or keep
+    /// the window after all.
+    KeepWorking,
+    StayOpen,
+    /// The rehearsal's clock.
+    Rehearse,
     /// A click on a computing screen of the sidebar.
     Nav(Screen),
     /// What happens on the Read screens.
@@ -337,8 +443,32 @@ pub fn window_settings() -> window::Settings {
     }
 }
 
+/// The panel under the icon: no frame, above other windows, its corners
+/// its own.
+fn panel_settings(position: window::Position, notice: bool) -> window::Settings {
+    window::Settings {
+        size: tray::panel_size(notice),
+        position,
+        resizable: false,
+        decorations: false,
+        transparent: true,
+        level: window::Level::AlwaysOnTop,
+        exit_on_close_request: false,
+        ..window::Settings::default()
+    }
+}
+
 fn now() -> OffsetDateTime {
     OffsetDateTime::now_utc()
+}
+
+/// The keyboard coming to a window or leaving it.
+fn focus_of(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(window::Event::Focused) => Some(Message::Focus(id, true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::Focus(id, false)),
+        _ => None,
+    }
 }
 
 impl App {
@@ -351,6 +481,7 @@ impl App {
         let mut star_open = None;
         let mut history = History::memory();
         let mut tour = None;
+        let (mut panel_picture, mut panel_notice) = (false, false);
         let (mut model, setup, screenshot, mark_sheet) = match options.start {
             start @ (Start::Live(_) | Start::Tour(..)) => {
                 let setup = match start {
@@ -385,7 +516,10 @@ impl App {
                 screen: on,
                 records,
                 open,
+                panel,
             } => {
+                panel_picture = panel.is_some();
+                panel_notice = panel == Some(true);
                 screen = on;
                 star_open = open;
                 history = History::of(records);
@@ -464,14 +598,38 @@ impl App {
                 start: options.launched,
             },
         };
-        let (_, open) = window::open(window::Settings {
-            size: options.size.unwrap_or(SIZE),
-            // A picture needs no window on the screen: it is drawn all the
-            // same, and saved.
-            visible: screenshot.is_none() && tour.is_none(),
-            ..window_settings()
+        let (main, open) = window::open(if panel_picture {
+            window::Settings {
+                visible: false,
+                ..panel_settings(window::Position::Default, panel_notice)
+            }
+        } else {
+            window::Settings {
+                size: options.size.unwrap_or(SIZE),
+                // A picture needs no window on the screen: it is drawn
+                // all the same, and saved.
+                visible: screenshot.is_none() && tour.is_none(),
+                ..window_settings()
+            }
         });
         let mut tasks = vec![open.map(Message::Opened)];
+        let writes = runner::Writes::default();
+        let shutdown = runner::Shutdown::new(writes.clone());
+        if !options.rehearsal.is_empty() {
+            shutdown.tell();
+        }
+        let tray = match options.background {
+            Background::Off => Tray::Off,
+            Background::Tray => {
+                // The icon needs the event loop, which runs from the
+                // first message on.
+                tasks.push(Task::done(Message::Started));
+                background::watch_signals(shutdown.clone());
+                Tray::Pending
+            }
+            Background::Assumed => Tray::There(None),
+            Background::NoTray => Tray::Absent,
+        };
         if mode.is_none() && screenshot.is_none() {
             tasks.push(system::theme().map(Message::SystemMode));
         }
@@ -500,7 +658,21 @@ impl App {
             app_dir,
             wiki,
             tour,
-            writes: runner::Writes::default(),
+            writes,
+            save_asked: 0,
+            save_written: Arc::default(),
+            shutdown,
+            tray,
+            tray_step: 0,
+            main: Some(main),
+            panel: None,
+            panel_focused: false,
+            panel_notice,
+            panel_picture,
+            leaving: false,
+            rehearsing: !options.rehearsal.is_empty(),
+            rehearsal: options.rehearsal,
+            launched: options.launched,
             explain,
             window_open: false,
             screen,
@@ -510,6 +682,7 @@ impl App {
             mark_clock,
             mark_sheet,
             caches: crate::chart::Caches::default(),
+            panel_caches: crate::chart::Caches::default(),
             setup,
             token: None,
             control: None,
@@ -577,14 +750,25 @@ impl App {
     }
 
     /// Writes the settings, off the window's thread.
-    fn save_settings(&self) -> Task<Message> {
+    fn save_settings(&mut self) -> Task<Message> {
         let Some(dir) = self.app_dir.clone() else {
             return Task::none();
         };
         let settings = self.settings.clone();
+        // Each save is written on a thread of its own. Two made one after
+        // the other may be written in either order: the older one then
+        // gives way, so the file ends with the newest choices.
+        self.save_asked += 1;
+        let (asked, written) = (self.save_asked, Arc::clone(&self.save_written));
         Task::perform(
-            self.writes
-                .run(move || settings::save(&dir, &settings).map_err(|e| e.to_string())),
+            self.writes.run(move || {
+                let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+                if *written > asked {
+                    return Ok(());
+                }
+                *written = asked;
+                settings::save(&dir, &settings).map_err(|e| e.to_string())
+            }),
             Message::SettingsSaved,
         )
     }
@@ -1084,6 +1268,7 @@ impl App {
         let run = self.run;
         let share = runner::Share::of(&self.settings, self.cores);
         let (control, events) = runner::spawn_loop(move || setup.parts(token, share));
+        self.shutdown.watch(Some(control.clone()));
         self.control = Some(control);
         Task::batch([
             Task::run(events, move |item| Message::Loop(run, item)),
@@ -1122,20 +1307,243 @@ impl App {
             || (self.model.status.is_running() && since >= every)
     }
 
+    /// Quit, from the window, the panel, the icon's menu or a signal: the
+    /// loop is stopped as Pause stops it and waited for a moment, the
+    /// writes to the app's folder are waited for, and the program ends.
     fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
         self.linking = None;
-        if let Some(control) = &self.control
-            && !control.quit(QUIT_WAIT)
-        {
-            eprintln!("quitting while an analysis runs; it is done again at the next start");
-        }
-        // What is being written to the app's folder is written before the
-        // app is gone (a small file: well under the wait).
-        if !self.writes.wait(WRITE_WAIT) {
-            eprintln!("quitting before the app's settings were written");
-        }
+        self.shutdown.run();
         iced::exit()
+    }
+
+    /// The main window, while it is open.
+    pub fn main_window(&self) -> Option<window::Id> {
+        self.main
+    }
+
+    /// The panel under the icon, while it is open.
+    pub fn panel_window(&self) -> Option<window::Id> {
+        self.panel
+    }
+
+    /// Whether `window` is to be drawn as the panel.
+    pub fn is_panel(&self, window: window::Id) -> bool {
+        self.panel_picture || self.panel == Some(window)
+    }
+
+    /// Whether the panel tells that the app keeps working behind its icon.
+    pub fn panel_notice(&self) -> bool {
+        self.panel_notice
+    }
+
+    /// Whether the window asks if the app is to go on with no icon (D23).
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+
+    /// Whether no thread of the loop is running.
+    pub fn loop_done(&self) -> bool {
+        self.control.as_ref().is_none_or(Control::is_done)
+    }
+
+    /// What every way out does to the work.
+    pub fn shutdown(&self) -> &runner::Shutdown {
+        &self.shutdown
+    }
+
+    /// What the icon shows now, and the lines of its menu.
+    pub fn tray_look(&self) -> (tray::Look, tray::Lines) {
+        (tray::look(&self.model.status), tray::lines(&self.model))
+    }
+
+    /// Whether the app lives behind an icon (made, or taken to be there).
+    pub fn has_tray(&self) -> bool {
+        matches!(self.tray, Tray::There(_))
+    }
+
+    /// Whether an icon made by this app is in the menu bar or the tray.
+    fn has_icon(&self) -> bool {
+        matches!(self.tray, Tray::There(Some(_)))
+    }
+
+    /// The icon and its menu follow the model.
+    fn sync_tray(&mut self) {
+        let step = self.tray_step;
+        if let Tray::There(Some(handle)) = &mut self.tray {
+            handle.show(
+                tray::look(&self.model.status),
+                step,
+                &tray::lines(&self.model),
+            );
+        }
+    }
+
+    /// Shows the main window: opens it, or brings it to the front.
+    fn show_window(&mut self) -> Task<Message> {
+        self.leaving = false;
+        let mut tasks = vec![self.close_panel()];
+        match self.main {
+            Some(id) => {
+                tasks.push(window::minimize(id, false));
+                tasks.push(window::gain_focus(id));
+            }
+            None => {
+                let (id, open) = window::open(window_settings());
+                self.main = Some(id);
+                tasks.push(open.map(Message::Opened));
+            }
+        }
+        if self.has_icon() {
+            // The Dock icon comes back with the window.
+            background::dock(true);
+            background::activate();
+        }
+        Task::batch(tasks)
+    }
+
+    /// Closes the main window and leaves the work as it is.
+    fn close_main(&mut self, id: window::Id) -> Task<Message> {
+        self.main = None;
+        self.window_open = false;
+        self.leaving = false;
+        let mut tasks = vec![window::close(id)];
+        if self.has_icon() {
+            // Before the panel below: losing the Dock icon takes the
+            // keyboard from the app's windows.
+            background::dock(false);
+        }
+        if !self.settings.background_told && matches!(self.tray, Tray::There(_)) {
+            // The first time, the panel comes down from the icon and says
+            // where the app went.
+            self.settings.background_told = true;
+            tasks.push(self.save_settings());
+            if tray::can_place_panel() {
+                let spot = match &self.tray {
+                    Tray::There(Some(handle)) => handle.spot(None),
+                    _ => None,
+                };
+                tasks.push(self.open_panel(spot, true));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn open_panel(&mut self, spot: Option<tray::Spot>, notice: bool) -> Task<Message> {
+        let close = self.close_panel();
+        let position = spot.map_or(window::Position::Default, |spot| {
+            window::Position::Specific(tray::place(spot, tray::panel_size(notice)))
+        });
+        let (id, open) = window::open(panel_settings(position, notice));
+        self.panel = Some(id);
+        self.panel_focused = false;
+        self.panel_notice = notice;
+        self.panel_caches.clear();
+        if self.has_icon() {
+            background::activate();
+        }
+        Task::batch([close, open.map(Message::PanelOpened)])
+    }
+
+    fn close_panel(&mut self) -> Task<Message> {
+        self.panel_notice = false;
+        match self.panel.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    /// The icon was clicked, or its menu used.
+    fn tray_event(&mut self, event: tray::Event) -> Task<Message> {
+        match event {
+            tray::Event::Click(_) if self.panel.is_some() => self.close_panel(),
+            // Where a program cannot place its windows, the window itself.
+            tray::Event::Click(_) if !tray::can_place_panel() => self.show_window(),
+            tray::Event::Click(click) => {
+                let spot = match &self.tray {
+                    Tray::There(Some(handle)) => handle.spot(Some(&click)),
+                    _ => Some(click.spot(1.0, None)),
+                };
+                self.open_panel(spot, false)
+            }
+            // The menu was drawn for a state that may have passed.
+            tray::Event::Toggle if tray::toggles(&self.model.status) => {
+                self.handle(Message::TogglePause)
+            }
+            tray::Event::Toggle => Task::none(),
+            tray::Event::Open => self.show_window(),
+            tray::Event::Quit => self.quit(),
+        }
+    }
+
+    /// The steps of the rehearsal whose time has come.
+    fn rehearse(&mut self) -> Task<Message> {
+        let at = self.launched.elapsed().as_secs();
+        let due: Vec<Rehearse> = self
+            .rehearsal
+            .iter()
+            .filter(|(when, _)| *when <= at)
+            .map(|(_, step)| *step)
+            .collect();
+        self.rehearsal.retain(|(when, _)| *when > at);
+        let mut tasks = Vec::new();
+        for step in due {
+            let wake = |event| Message::Wake(Wake::Tray(event));
+            let click = match &self.tray {
+                Tray::There(Some(handle)) => handle.where_now().unwrap_or_default(),
+                _ => tray::Click::default(),
+            };
+            let message = match step {
+                Rehearse::Close => self.main.map(Message::CloseRequested),
+                Rehearse::Click => Some(wake(tray::Event::Click(click))),
+                Rehearse::Toggle => Some(wake(tray::Event::Toggle)),
+                Rehearse::Show => Some(Message::Wake(Wake::Show)),
+                Rehearse::Quit => Some(wake(tray::Event::Quit)),
+                Rehearse::Terminate => {
+                    background::terminate_soon();
+                    None
+                }
+            };
+            eprintln!("rehearsal at {at} s, before {step:?}: {}", self.told());
+            if matches!(step, Rehearse::Click) {
+                eprintln!("rehearsal: the icon is at {click:?}");
+            }
+            if let Some(message) = message {
+                tasks.push(self.handle(message));
+            }
+            eprintln!("rehearsal at {at} s, after {step:?}: {}", self.told());
+        }
+        Task::batch(tasks)
+    }
+
+    /// The state in one line, for a rehearsal.
+    fn told(&self) -> String {
+        let (look, lines) = self.tray_look();
+        format!(
+            "status {:?}, today {:?}, loop running {}, window {}, panel {}{}, icon {:?} (made {}), \
+             menu {:?}",
+            text::pill(&self.model.status),
+            self.model.today(),
+            self.is_working(),
+            if self.main.is_some() {
+                "open"
+            } else {
+                "closed"
+            },
+            if self.panel.is_some() {
+                "open"
+            } else {
+                "closed"
+            },
+            if self.panel_notice {
+                " with the notice"
+            } else {
+                ""
+            },
+            look,
+            self.has_icon(),
+            lines.toggle,
+        )
     }
 
     /// A frame of a tour: waits for the work, then counts the frames of
@@ -1204,6 +1612,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         self.sync_caches();
+        self.sync_tray();
         task
     }
 
@@ -1225,6 +1634,7 @@ impl App {
         if drawn != self.drawn {
             self.drawn = drawn;
             self.caches.clear();
+            self.panel_caches.clear();
         }
     }
 
@@ -1420,6 +1830,7 @@ impl App {
                     }
                     FromLoop::Ended(result) => {
                         self.control = None;
+                        self.shutdown.watch(None);
                         let stopped = result.is_ok();
                         self.model.loop_ended(&result);
                         if self.quitting {
@@ -1623,11 +2034,80 @@ impl App {
                     });
                 }
             }
-            Message::CloseRequested(_) | Message::Quit => {
-                // Until the app keeps working in the menu bar, closing the
-                // window quits.
-                return self.quit();
+            Message::Started => {
+                // The event loop runs and this is its main thread: the
+                // icon can be made (see the top of tray.rs).
+                background::hook_app(self.shutdown.clone());
+                if matches!(self.tray, Tray::Pending) {
+                    self.tray = match tray::create() {
+                        Ok(handle) => Tray::There(Some(handle)),
+                        Err(why) => {
+                            eprintln!("no icon in the menu bar or the tray: {why}");
+                            Tray::Absent
+                        }
+                    };
+                }
             }
+            Message::Show => return self.show_window(),
+            Message::Wake(wake) => {
+                let task = match wake {
+                    Wake::Show => self.show_window(),
+                    Wake::Quit => self.quit(),
+                    Wake::Tray(event) => self.tray_event(event),
+                };
+                if self.rehearsing {
+                    eprintln!("rehearsal: after {wake:?} from outside: {}", self.told());
+                }
+                return task;
+            }
+            Message::PanelOpened(id) => {
+                if self.panel == Some(id) {
+                    return window::gain_focus(id);
+                }
+            }
+            Message::Focus(id, focused) => {
+                if self.rehearsing {
+                    let which = if self.panel == Some(id) {
+                        "the panel"
+                    } else {
+                        "the window"
+                    };
+                    eprintln!("rehearsal: {which} has the keyboard: {focused}");
+                }
+                if self.panel == Some(id) {
+                    if focused {
+                        self.panel_focused = true;
+                    } else if self.panel_focused {
+                        // A click anywhere else puts the panel away.
+                        return self.close_panel();
+                    }
+                }
+            }
+            Message::TrayPulse => {
+                self.tray_step = (self.tray_step + 1) % tray::PULSE_FRAMES;
+            }
+            Message::KeepWorking => {
+                if let Some(id) = self.main {
+                    return self.close_main(id);
+                }
+            }
+            Message::StayOpen => self.leaving = false,
+            Message::Rehearse => return self.rehearse(),
+            Message::CloseRequested(id) if self.panel == Some(id) => return self.close_panel(),
+            Message::CloseRequested(id) if self.main == Some(id) => match self.tray {
+                // The first time, where no panel can come down from the
+                // icon to say where the app goes, the window says it.
+                Tray::There(_) if !self.settings.background_told && !tray::can_place_panel() => {
+                    self.leaving = true;
+                }
+                // Behind its icon the app keeps working.
+                Tray::There(_) => return self.close_main(id),
+                // With no icon to come back by, the person chooses.
+                Tray::Absent | Tray::Pending => self.leaving = true,
+                Tray::Off => return self.quit(),
+            },
+            Message::CloseRequested(_) => {}
+            Message::Quit => return self.quit(),
             Message::Frame if self.tour.is_some() => return self.tour_frame(),
             Message::Frame => {
                 // A picture of the Read screens waits for the site's
@@ -1670,6 +2150,18 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![window::close_requests().map(Message::CloseRequested)];
+        if !matches!(self.tray, Tray::Off) {
+            subs.push(Subscription::run(background::wakes).map(Message::Wake));
+            subs.push(iced::event::listen_with(focus_of));
+        }
+        if self.has_icon() && tray::look(&self.model.status) == tray::Look::Working {
+            // The pulse costs nothing in any other state.
+            let frame = Duration::from_millis(1000 / u64::from(tray::PULSE_FPS));
+            subs.push(iced::time::every(frame).map(|_| Message::TrayPulse));
+        }
+        if !self.rehearsal.is_empty() {
+            subs.push(iced::time::every(REHEARSAL_CLOCK).map(|_| Message::Rehearse));
+        }
         if self.tour.is_some() {
             subs.push(window::frames().map(|_| Message::Frame));
         }
@@ -1704,6 +2196,15 @@ impl App {
             }
         }
         Subscription::batch(subs)
+    }
+
+    /// Nothing is painted behind what a window draws: the main window
+    /// covers itself whole, and the panel's corners stay clear.
+    pub fn style(&self, theme: &iced::Theme) -> theme::Style {
+        theme::Style {
+            background_color: iced::Color::TRANSPARENT,
+            text_color: theme.palette().text,
+        }
     }
 
     pub fn theme(&self, _window: window::Id) -> iced::Theme {

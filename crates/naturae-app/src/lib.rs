@@ -12,6 +12,7 @@ pub mod brand;
 pub mod chart;
 pub mod fixtures;
 pub mod history;
+pub mod instance;
 pub mod mark;
 pub mod model;
 pub mod platform;
@@ -22,6 +23,7 @@ pub mod screens;
 pub mod settings;
 pub mod style;
 pub mod text;
+pub mod tray;
 pub mod view;
 pub mod wiki;
 

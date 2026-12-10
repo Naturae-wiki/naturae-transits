@@ -157,6 +157,8 @@ impl Run {
             demo: false,
             outside,
             computer_name: Some("Test laptop".into()),
+            background: naturae_app::app::Background::Off,
+            rehearsal: Vec::new(),
         };
         let (tx, rx) = channel();
         let (app, task) = App::boot(options);

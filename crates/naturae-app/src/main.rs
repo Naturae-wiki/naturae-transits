@@ -12,6 +12,14 @@
 //! saves a PNG made by iced itself, and quits; `--at` sets the time of the
 //! brand mark's animation in it, and `--size` the window's size in points
 //! (1180x760 by default; at least the smallest the window allows). `--mark-sheet` shows only the brand mark.
+//! A state named `panel-STATE` is drawn in the small panel that hangs
+//! under the menu-bar icon, at the panel's own size; `panel-notice-STATE`
+//! is the panel as it comes down the first time the window is closed.
+//!
+//! While it works the app lives behind an icon in the menu bar (macOS) or
+//! the tray: closing the window leaves the work going, and Quit is in the
+//! panel, in the icon's menu and under Cmd-Q. One app works in one app
+//! folder: a second launch tells the first to show its window, and exits.
 //!
 //! The demo build (feature `e2e`) works only against a site and a bucket on
 //! this computer: it needs `--server`, `--bucket`, `--token-file` and
@@ -25,11 +33,17 @@
 //! screen until a few stars are sent, saves pictures of Now, My stars,
 //! Signals and a star opened as `PREFIX-<screen>.png`, and quits: the
 //! screens as real work fills them, for the demo's checks.
+//! With `--rehearse SECONDS:STEP,…` beside the four, it does by itself
+//! what a person would do on the window and the icon, each step that many
+//! seconds after the start, and says on the standard error what it finds
+//! before and after: `close` (the window), `click` (the icon), `toggle`
+//! (Pause or Resume in the icon's menu), `show` (a second launch), `quit`
+//! (Quit in the menu), `terminate` (what Cmd-Q does on macOS).
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use naturae_app::app::{App, Options, Start};
+use naturae_app::app::{App, Background, Options, Rehearse, Start};
 use naturae_app::fixtures::{self, Recording};
 use naturae_app::style::{self, Mode};
 use naturae_app::{brand, view};
@@ -64,6 +78,27 @@ struct Args {
     read: Option<String>,
     #[cfg(feature = "e2e")]
     tour: Option<PathBuf>,
+    rehearsal: Vec<(u64, Rehearse)>,
+}
+
+/// `4:close,7:click`: the steps of a rehearsal and their seconds.
+#[cfg(feature = "e2e")]
+fn rehearsal(list: &str) -> Option<Vec<(u64, Rehearse)>> {
+    list.split(',')
+        .map(|item| {
+            let (at, step) = item.split_once(':')?;
+            let step = match step {
+                "close" => Rehearse::Close,
+                "click" => Rehearse::Click,
+                "toggle" => Rehearse::Toggle,
+                "show" => Rehearse::Show,
+                "quit" => Rehearse::Quit,
+                "terminate" => Rehearse::Terminate,
+                _ => return None,
+            };
+            Some((at.parse().ok()?, step))
+        })
+        .collect()
 }
 
 fn states() -> String {
@@ -120,6 +155,13 @@ fn parse_args() -> Result<Args, String> {
             "--read" => args.read = Some(value("home, subject:SLUG, search:WORDS or page:ID")?),
             #[cfg(feature = "e2e")]
             "--tour" => args.tour = Some(value("the start of the pictures' names")?.into()),
+            #[cfg(feature = "e2e")]
+            "--rehearse" => {
+                args.rehearsal = rehearsal(&value("SECONDS:STEP,…")?).ok_or(
+                    "--rehearse takes SECONDS:STEP,… with the steps close, click, toggle, show, \
+                     quit and terminate",
+                )?;
+            }
             "-h" | "--help" => return Err(format!("{USAGE}\n\nstates:\n{}", states())),
             other => return Err(format!("unexpected argument '{other}'\n{USAGE}")),
         }
@@ -237,12 +279,44 @@ fn live_read(args: &Args, offset: UtcOffset) -> Option<Result<Start, String>> {
         screen: naturae_app::app::Screen::Now,
         records: Vec::new(),
         open: None,
+        panel: None,
     }))
 }
 
 #[cfg(not(feature = "e2e"))]
 fn live_read(_args: &Args, _offset: UtcOffset) -> Option<Result<Start, String>> {
     None
+}
+
+/// Claims the app folder of `setup` for this launch; ends the program if
+/// another app holds it. A folder that cannot be claimed at all (it
+/// cannot be made, say) does not keep the app from working.
+fn first_instance(setup: &naturae_app::runner::Setup) -> Option<naturae_app::instance::Instance> {
+    use naturae_app::instance::{self, Claim};
+    use naturae_app::platform::background::{Wake, send};
+    let dir = setup.app_dir()?;
+    match instance::claim(&dir, || send(Wake::Show)) {
+        Ok(Claim::First(instance)) => Some(instance),
+        Ok(Claim::Second { shown }) => {
+            eprintln!(
+                "{} is already running{}",
+                brand::PRODUCT_NAME,
+                if shown {
+                    "; its window was asked to open"
+                } else {
+                    ""
+                }
+            );
+            std::process::exit(0);
+        }
+        Err(why) => {
+            eprintln!(
+                "could not tell whether another {} is running: {why}",
+                brand::PRODUCT_NAME
+            );
+            None
+        }
+    }
 }
 
 fn main() -> iced::Result {
@@ -275,6 +349,16 @@ fn main() -> iced::Result {
             Some(file) => Recording::load(file),
             None => Recording::repository(),
         };
+        // `panel-STATE`: that state, in the panel under the icon;
+        // `panel-notice-STATE`: as the panel comes down the first time
+        // the window is closed.
+        let (state, panel) = match state.strip_prefix("panel-") {
+            Some(of) => match of.strip_prefix("notice-") {
+                Some(of) => (of.to_string(), Some(true)),
+                None => (of.to_string(), Some(false)),
+            },
+            None => (state, None),
+        };
         // A Read screen is drawn over the computing state it would sit
         // beside most often: a star being searched.
         let read = naturae_app::wiki::fixtures::reading(&state);
@@ -291,6 +375,7 @@ fn main() -> iced::Result {
                 screen: scene.screen,
                 records: scene.records,
                 open: scene.open,
+                panel,
             },
             Err(e) => {
                 eprintln!("{e}\n\nstates:\n{}", states());
@@ -311,6 +396,15 @@ fn main() -> iced::Result {
         }
     };
 
+    // One app in one app folder. A second launch tells the first to show
+    // its window and ends here, before anything is asked of the site or
+    // of the keychain.
+    let background = matches!(start, Start::Live(_));
+    let _instance = match &start {
+        Start::Live(setup) => first_instance(setup),
+        _ => None,
+    };
+
     // Before the first request: the site tells the app and the command
     // line apart by this name.
     if naturae_client::api::set_client_name(brand::CLIENT_NAME).is_err() {
@@ -327,11 +421,18 @@ fn main() -> iced::Result {
         demo: cfg!(feature = "e2e"),
         outside: naturae_app::runner::Outside::real(),
         computer_name: None,
+        background: if background {
+            Background::Tray
+        } else {
+            Background::Off
+        },
+        rehearsal: args.rehearsal.clone(),
     };
     let mut app = iced::daemon(move || App::boot(options.clone()), App::update, view::view)
         .title(App::title)
         .subscription(App::subscription)
         .theme(App::theme)
+        .style(App::style)
         .antialiasing(true)
         .default_font(style::SANS);
     for font in style::FONT_FILES {

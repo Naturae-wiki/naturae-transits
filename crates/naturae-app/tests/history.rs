@@ -218,6 +218,8 @@ fn history_never_written_inside_the_state_folder() {
             now: Arc::new(move || start),
         },
         computer_name: Some("Test laptop".into()),
+        background: naturae_app::app::Background::Off,
+        rehearsal: Vec::new(),
     };
     let (mut app, _task) = App::boot(options);
     for (_, event) in recorded() {

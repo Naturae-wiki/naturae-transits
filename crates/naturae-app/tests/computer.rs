@@ -437,6 +437,8 @@ impl Run {
                 now: Arc::new(move || start),
             },
             computer_name: Some("Test laptop".into()),
+            background: naturae_app::app::Background::Off,
+            rehearsal: Vec::new(),
         };
         let (tx, rx) = channel();
         let (mut app, task) = App::boot(options);

@@ -30,7 +30,8 @@
 # stays the plain build. That build works only against a test site on
 # this computer: it needs --server, --bucket, --token-file and --state-dir
 # (loopback addresses only) and says "test site" in its window. Quit it
-# (close the window) or press Ctrl-C here; a SIGTERM to this script does
+# (Quit in the menu of its menu-bar icon or in the panel under it, or
+# Cmd-Q: closing the window leaves it working) or press Ctrl-C here; a SIGTERM to this script does
 # the same. Then the script stops the app, the site and the other
 # volunteers, drops the database and removes its temporary folder, as
 # run.sh does.

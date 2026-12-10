@@ -156,7 +156,8 @@ receives its token, keeps it in the token file of the run, and waits: no
 star is taken before "Start working". The world's log (`world.log`, kept
 with `E2E_KEEP=1`) names each link it approved.
 
-Quit the app (close its window), press Ctrl-C, or send the script a
+Quit the app (Quit in the menu of its menu-bar icon or in the panel under
+it, or Cmd-Q; closing its window leaves it working), press Ctrl-C, or send the script a
 SIGTERM; the script then stops the app, the site and the second volunteer,
 drops the database and removes its folder. `E2E_DEMO_APP=<program>` runs
 another program with the app's arguments instead of the app, to check the

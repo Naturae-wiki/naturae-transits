@@ -33,9 +33,24 @@ transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 uuid = { version = "1.29.3", features = ["serde"] }
 
+# The menu-bar and tray icon with its native menu (MIT OR Apache-2.0). No
+# GTK: on Linux the icon is a StatusNotifierItem over D-Bus (plan, D23).
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+
+# The Dock icon, "reopen" and "quit" of macOS, asked of AppKit by name (MIT;
+# already in the dependency tree, under tray-icon).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+
+# SIGTERM, SIGINT and SIGHUP as a quit like any other (MIT OR Apache-2.0).
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+
 # The nice value of an analysis thread (already in the dependency tree).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 
 [dev-dependencies]
 # The first-run tests run the tasks the app returns, as iced would

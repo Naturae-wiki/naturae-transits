@@ -238,9 +238,10 @@ impl Setup {
 }
 
 /// The handle of one run of the loop.
+#[derive(Clone)]
 pub struct Control {
     stop: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
+    thread: Arc<JoinHandle<()>>,
 }
 
 impl Control {
@@ -291,7 +292,91 @@ where
             let _ = tx.unbounded_send(FromLoop::Ended(ended.map_err(Arc::new)));
         })
         .expect("starting the work thread");
+    let thread = Arc::new(thread);
     (Control { stop, thread }, rx)
+}
+
+/// Longest wait for the loop when quitting (plan, "Pause, quit, sleep").
+pub const QUIT_WAIT: Duration = Duration::from_secs(2);
+/// How long quitting waits for a write to the app's folder.
+pub const WRITE_WAIT: Duration = Duration::from_secs(2);
+
+/// What quitting does to the work, the same on every way out (the app's
+/// Quit, the menu bar's, Cmd-Q, a signal, the end of the session): the
+/// loop is asked to stop exactly as Pause asks it, and waited for a
+/// moment; then the writes to the app's folder are waited for. The app
+/// keeps the run it started here, so a way out that does not pass through
+/// the window's messages finds it.
+#[derive(Clone, Default)]
+pub struct Shutdown {
+    control: Arc<std::sync::Mutex<Option<Control>>>,
+    writes: Writes,
+    /// Say on the standard error what each run found (a rehearsal).
+    told: Arc<AtomicBool>,
+}
+
+/// What [`Shutdown::run`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped {
+    /// False if an analysis was still running when the wait ended: it is
+    /// done again at the next start (its attempt was uncounted when the
+    /// loop saw the stop).
+    pub loop_ended: bool,
+    /// False if a write to the app's folder was still under way.
+    pub written: bool,
+}
+
+impl Shutdown {
+    pub fn new(writes: Writes) -> Self {
+        Self {
+            control: Arc::default(),
+            writes,
+            told: Arc::default(),
+        }
+    }
+
+    /// From now on, each run says what it found on the standard error.
+    pub fn tell(&self) {
+        self.told.store(true, Ordering::SeqCst);
+    }
+
+    /// The run of the loop under way, or none.
+    pub fn watch(&self, control: Option<Control>) {
+        *self.control.lock().unwrap_or_else(|e| e.into_inner()) = control;
+    }
+
+    /// Stops the loop and waits for it, then for the writes. Run again, it
+    /// finds both done and returns at once.
+    pub fn run(&self) -> Stopped {
+        let control = self
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let had_loop = control.as_ref().is_some_and(|control| !control.is_done());
+        let loop_ended = control.is_none_or(|control| control.quit(QUIT_WAIT));
+        if !loop_ended {
+            eprintln!("quitting while an analysis runs; it is done again at the next start");
+        }
+        // What is being written to the app's folder is written before the
+        // app is gone (a small file: well under the wait).
+        let written = self.writes.wait(WRITE_WAIT);
+        if !written {
+            eprintln!("quitting before the app's settings were written");
+        }
+        if self.told.load(Ordering::SeqCst) {
+            eprintln!(
+                "shutdown on {:?}: a loop was running {}, it ended in time {loop_ended}, \
+                 writes done {written}",
+                std::thread::current().name().unwrap_or("a thread"),
+                had_loop,
+            );
+        }
+        Stopped {
+            loop_ended,
+            written,
+        }
+    }
 }
 
 fn run<F>(make: F, stop: &AtomicBool, tx: &UnboundedSender<FromLoop>) -> Result<Summary, LoopError>

@@ -128,6 +128,9 @@ pub struct Settings {
     pub appearance: Appearance,
     pub layout: Layout,
     pub rules: Rules,
+    /// The person was told once that closing the window leaves the app
+    /// working in the menu bar or the tray.
+    pub background_told: bool,
     /// Everything else the file held.
     rest: Map<String, Value>,
 }
@@ -142,6 +145,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             layout: Layout::default(),
             rules: Rules::default(),
+            background_told: false,
             rest: Map::new(),
         }
     }
@@ -293,6 +297,9 @@ pub fn load_noted(dir: &Path) -> (Settings, Vec<String>) {
     if let Some(rules) = map.get("rules") {
         settings.rules = rules_of(rules, &mut notes);
     }
+    if let Some(told) = field(&map, "background_told", &mut notes, Value::as_bool) {
+        settings.background_told = told;
+    }
     settings.rest = map;
     (settings, notes)
 }
@@ -311,6 +318,7 @@ pub fn save(dir: &Path, settings: &Settings) -> std::io::Result<()> {
     map.insert("daily_cap_mb".into(), settings.daily_cap_mb.into());
     map.insert("appearance".into(), settings.appearance.key().into());
     map.insert("layout".into(), settings.layout.key().into());
+    map.insert("background_told".into(), settings.background_told.into());
     // The rules this version knows, over whatever else the group held.
     let mut rules = match map.remove("rules") {
         Some(Value::Object(rules)) => rules,

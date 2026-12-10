@@ -416,14 +416,14 @@ fn star_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 let room = size.height - head_height;
                 let body: El<'a> = if room >= 270.0 {
                     column![
-                        chart_body(app, star, sector, t),
+                        chart_body(&app.caches, star, sector, t),
                         space().height(12),
                         facts(star, sector, site, 3, t).all(true),
                     ]
                     .into()
                 } else {
                     row![
-                        chart_body(app, star, sector, t),
+                        chart_body(&app.caches, star, sector, t),
                         container(facts(star, sector, site, 2, t).all(room >= 170.0)).width(320),
                     ]
                     .spacing(20)
@@ -479,8 +479,8 @@ fn chart_parts(star: &Finished, sector: Option<u16>) -> Result<(&Preview, Marks)
 }
 
 /// The chart of `sector`, or the sentence that takes its place.
-fn chart_body<'a>(
-    app: &'a App,
+pub(crate) fn chart_body<'a>(
+    caches: &'a crate::chart::Caches,
     star: &Finished,
     sector: Option<u16>,
     t: &'static Tokens,
@@ -512,7 +512,7 @@ fn chart_body<'a>(
     canvas(LightChart {
         plot,
         tokens: t,
-        caches: &app.caches,
+        caches,
     })
     .width(Fill)
     .height(Fill)

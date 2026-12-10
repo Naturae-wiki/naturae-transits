@@ -1,11 +1,14 @@
-//! What differs from one system to the other. For now: the priority of the
-//! threads that search a star (plan, "Resource use and trust").
+//! What differs from one system to the other: the priority of the threads
+//! that search a star (plan, "Resource use and trust"), and, in
+//! [`background`], what reaches an app that lives in the menu bar.
 //!
 //! [`lower_priority`] is run at the start of each analysis thread, and
 //! puts that thread, and only it, in the system's lowest class: on macOS
 //! the background quality of service (on Apple silicon, the efficiency
 //! cores), on Linux the nice value 19, on Windows the idle priority. The
 //! window's thread and the loop's are left as they are.
+
+pub mod background;
 
 /// The priority of the calling thread, as the system tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

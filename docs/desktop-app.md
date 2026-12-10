@@ -28,7 +28,17 @@ Pictures of single screens, with no network and no window left open, come from r
 tools/e2e/app-demo.sh <site-checkout>
 ```
 
-It builds the demo build in `target/demo`, starts the real site on a throwaway database with a fake bucket, links a computer and opens the app against it; closing the window ends it and drops everything. It needs a local Postgres. `tools/e2e/README.md` has the details, and `E2E_DEMO_APP=<program>` runs another program (a packaged demo build, for one) in place of the one it builds.
+It builds the demo build in `target/demo`, starts the real site on a throwaway database with a fake bucket, links a computer and opens the app against it; quitting the app (from its menu-bar icon, or Cmd-Q) ends it and drops everything. It needs a local Postgres. `tools/e2e/README.md` has the details, and `E2E_DEMO_APP=<program>` runs another program (a packaged demo build, for one) in place of the one it builds.
+
+## In the menu bar
+
+While it works the app lives behind an icon in the menu bar (the tray on Windows and Linux). Closing the window leaves the work going; the first time, a panel comes down from the icon and says so. A click on the icon opens that panel (the state, the star in hand or the last one, three counts, Pause or Resume, "Open window", Quit); a right click opens a menu with the same choices. The icon pulses slowly while a star is being searched, is still otherwise, and carries a dot when an update is needed or the site no longer knows this computer. On macOS the Dock icon is there while the window is open.
+
+Quit is in the panel, in the icon's menu and under Cmd-Q. Every way out, SIGTERM and the end of the session included, asks the work to stop as Pause does, waits two seconds for it and then for the settings being written: a star under analysis is kept and done again at the next start.
+
+One app works in one app folder. It holds `instance.lock` there and listens on `instance.sock` (this user only); a second launch says `show` on it, which opens the first one's window, and exits. The socket takes no other word.
+
+Not yet checked by a person, or not at all: a real click on the icon (the panel taking the keyboard and closing when it loses it), the look of the icon in a light and a dark menu bar, the app launched a second time from Finder as a bundle. The Windows and Linux halves (tray, named pipe, KSNI, the question asked where no tray exists) were written without those systems and have never been compiled or run. `crates/naturae-app/src/tray.rs` records where the icon is made in iced's start-up and why.
 
 ## Build and test
 

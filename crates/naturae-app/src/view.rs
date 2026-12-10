@@ -21,10 +21,13 @@ pub type El<'a> = Element<'a, Message>;
 /// Side of the brand mark in the sidebar, in logical pixels.
 const SIDEBAR_MARK: f32 = 26.0;
 
-pub fn view(app: &App, _window: window::Id) -> El<'_> {
+pub fn view(app: &App, window: window::Id) -> El<'_> {
     let t = app.mode.tokens();
     if app.mark_sheet {
         return mark_sheet(app);
+    }
+    if app.is_panel(window) {
+        return crate::screens::panel::view(app, t);
     }
 
     let title = container(
@@ -64,7 +67,11 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
     .height(Fill)
     .into();
 
-    container(column![title, body])
+    // Closed where no icon can be shown: the window asks first (D23).
+    let asking = app
+        .leaving()
+        .then(|| crate::screens::panel::leaving(app.has_tray(), t));
+    container(column![title].push(asking).push(body))
         .width(Fill)
         .height(Fill)
         .style(move |_| container::Style {

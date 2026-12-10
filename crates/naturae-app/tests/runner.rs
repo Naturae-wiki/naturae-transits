@@ -271,6 +271,109 @@ fn pause_then_resume_runs_twice_and_keeps_the_work() {
     assert_eq!(gets, 1, "{:?}", stub.seen());
 }
 
+/// Every file under `dir`, by its path from there.
+fn files(dir: &std::path::Path) -> Vec<String> {
+    fn walk(dir: &std::path::Path, from: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, from, out);
+            } else {
+                out.push(path.strip_prefix(from).unwrap().display().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Quit, by whatever way out (the window, the icon's menu, a signal,
+/// macOS terminating the app: all of them run `Shutdown`), does to a star
+/// under analysis exactly what Pause does: the same events, the same
+/// files left in the state folder, nothing given back; and the next start
+/// finds the same thing to pick up and sends it, without a second
+/// download.
+#[test]
+fn quit_leaves_the_star_in_hand_as_pause_does() {
+    let stopped_by = |tag: &str, quit: bool| {
+        let site = Arc::new(Site::default());
+        site.tasks.lock().unwrap().push(task());
+        let stub = bucket();
+        let state = TempDir::new(tag);
+        // An analysis long enough for the stop to come in the middle.
+        let engine = || -> Engine {
+            let search = work::default_engine();
+            Arc::new(move |files: &[&[u8]]| {
+                std::thread::sleep(Duration::from_millis(400));
+                search(files)
+            })
+        };
+        let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, engine()));
+        let shutdown = runner::Shutdown::new(runner::Writes::default());
+        shutdown.watch(Some(control.clone()));
+        let (first, end) = read(&mut rx, |event| {
+            if let Event::Searching { .. } = event {
+                if quit {
+                    // Asks the loop to stop and waits for it a moment,
+                    // as every way out. A search longer than the wait is
+                    // ended by the end of the program; here there is no
+                    // such end, and it is let finish as after a pause.
+                    let stopped = shutdown.run();
+                    assert!(stopped.written, "{stopped:?}");
+                    assert_eq!(stopped.loop_ended, control.is_done());
+                } else {
+                    control.stop();
+                }
+            }
+        });
+        assert!(matches!(end, Some(FromLoop::Ended(Ok(_)))), "{end:?}");
+        assert!(control.is_done() || control.quit(Duration::from_secs(30)));
+        let left = files(&state.0);
+
+        // The next start, on the same folder.
+        let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, engine()));
+        let (second, end) = read(&mut rx, |event| {
+            if let Event::NoStar { .. } = event {
+                control.stop();
+            }
+        });
+        assert!(matches!(end, Some(FromLoop::Ended(Ok(_)))), "{end:?}");
+        let found = format!("{:?}", second.first());
+        let gave_back = first
+            .iter()
+            .chain(&second)
+            .any(|e| matches!(e, Event::GaveBack { .. } | Event::Dropped { .. }));
+        let downloads = stub
+            .seen()
+            .iter()
+            .filter(|l| **l == format!("GET /{}", key()))
+            .count();
+        let sent = site.submits.lock().unwrap().len();
+        let first: Vec<String> = kinds(&first).iter().map(|k| k.to_string()).collect();
+        (first, left, found, gave_back, downloads, sent)
+    };
+    let paused = stopped_by("as-pause", false);
+    let quit = stopped_by("as-quit", true);
+    assert_eq!(quit, paused);
+    let (first, left, found, gave_back, downloads, sent) = quit;
+    // The stop was seen during the analysis, which was let finish.
+    assert!(
+        first.ends_with(&[
+            "searching".into(),
+            "stopping".into(),
+            "analysed".into(),
+            "stopping".into()
+        ]) || first.ends_with(&["searching".into(), "stopping".into(), "analysed".into()]),
+        "{first:?}"
+    );
+    assert!(left.iter().any(|f| f.starts_with("results/")), "{left:?}");
+    assert!(found.contains("Recovered"), "{found}");
+    assert!(!gave_back);
+    assert_eq!((downloads, sent), (1, 1));
+}
+
 /// Quitting during a long analysis waits at most the time given, then
 /// leaves the analysis to the end of the process.
 #[test]
