@@ -6,8 +6,8 @@
 //!
 //! 1. The wiki's own macros are expanded ([`Macros`]): the page API sends
 //!    `\dd`, `\unit{…}` and the others as written.
-//! 2. A prime that goes with a subscript is rewritten so that the two are
-//!    stacked ([`stack_primes`]): mathra 1.12 sets them side by side.
+//! 2. Every prime is rewritten as an exponent ([`raise_primes`]): mathra
+//!    1.12 sets a prime beside its subscript, and too low in small sizes.
 //! 3. The formula is typeset strictly: what mathra cannot set is an error
 //!    that carries the TeX ([`Failed`]), for the app to show as source in
 //!    the code face. A formula is never left blank.
@@ -227,8 +227,35 @@ const TEXT_COMMANDS: [&str; 10] = [
     "tag",
 ];
 
-/// What a `_` or `^` applies to, at the start of `s`: a group, a control
-/// word or one character, as written (braces kept), and what follows.
+/// Commands that put a mark over their argument. A script set on top of
+/// one would stand beside the mark, not beside the letter.
+const ACCENTS: [&str; 18] = [
+    "vec",
+    "hat",
+    "bar",
+    "dot",
+    "ddot",
+    "dddot",
+    "tilde",
+    "check",
+    "breve",
+    "acute",
+    "grave",
+    "mathring",
+    "widehat",
+    "widetilde",
+    "overline",
+    "overrightarrow",
+    "overleftarrow",
+    "overleftrightarrow",
+];
+
+/// Scripts inside scripts are read this deep; deeper ones stay as written.
+const MAX_SCRIPT_DEPTH: u8 = 32;
+
+/// What a `_` or `^` applies to, at the start of `s`, as written (braces
+/// kept), and what follows: a group, one character, or a control word with
+/// the groups right after it (`\mathrm{c}`, `\frac{a}{b}`).
 fn script_arg(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_start_matches(' ');
     if s.starts_with('{') {
@@ -236,7 +263,13 @@ fn script_arg(s: &str) -> Option<(&str, &str)> {
         return Some(s.split_at(s.len() - rest.len()));
     }
     if s.starts_with('\\') {
-        return control(s);
+        let (token, mut rest) = control(s)?;
+        if token[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            while let Some((_, after)) = group(rest) {
+                rest = after;
+            }
+        }
+        return Some(s.split_at(s.len() - rest.len()));
     }
     let c = s.chars().next()?;
     if matches!(c, '\'' | '^' | '_' | '}' | '&') {
@@ -245,12 +278,19 @@ fn script_arg(s: &str) -> Option<(&str, &str)> {
     Some(s.split_at(c.len_utf8()))
 }
 
-/// How many primes an exponent is, when it is nothing else: `'`, `{''}`,
-/// `\prime`, `{\prime\prime}`.
-fn only_primes(arg: &str) -> Option<usize> {
-    let mut s = group(arg).map_or(arg, |(inner, _)| inner).trim();
+/// Whether a script is words (`_\text{eff}`): kept as written.
+fn is_words(arg: &str) -> bool {
+    control(arg).is_some_and(|(token, _)| TEXT_COMMANDS.contains(&&token[1..]))
+}
+
+/// The primes an exponent starts with, and the rest of it: `'`, `{''}`,
+/// `\prime`, `{\prime\prime}` are primes and nothing more, `{\prime 2}` is
+/// one prime and `2`. The rest keeps no braces.
+fn leading_primes(arg: &str) -> (usize, &str) {
+    let grouped = group(arg).map(|(inner, _)| inner);
+    let mut s = grouped.unwrap_or(arg).trim();
     let mut n = 0;
-    while !s.is_empty() {
+    loop {
         if let Some(rest) = s.strip_prefix('\'') {
             s = rest;
         } else if let Some(rest) = s.strip_prefix("\\prime")
@@ -258,12 +298,16 @@ fn only_primes(arg: &str) -> Option<usize> {
         {
             s = rest;
         } else {
-            return None;
+            break;
         }
         n += 1;
         s = s.trim_start();
     }
-    (n > 0).then_some(n)
+    match (n, grouped) {
+        // No prime: the exponent as written.
+        (0, _) => (0, arg),
+        _ => (n, s),
+    }
 }
 
 /// The primes at the start of `s`: how many, and what follows.
@@ -272,44 +316,171 @@ fn primes(s: &str) -> Option<(usize, &str)> {
     (n > 0).then(|| (n, &s[n..]))
 }
 
-fn starts_with_script(s: &str, mark: char) -> bool {
-    s.trim_start_matches(' ').starts_with(mark)
+/// One of the scripts after a base, as written.
+enum Script<'a> {
+    Primes(usize),
+    Sub(&'a str),
+    Sup(&'a str),
 }
 
-/// The subscript and the primes as mathra stacks them: the primes as an
-/// exponent it does not take for a prime of its own.
-fn stacked(sub: &str, primes: usize, out: &mut String) {
-    out.push('_');
-    match group(sub) {
-        Some((inner, _)) => {
-            out.push('{');
-            out.push_str(&stack_primes(inner));
-            out.push('}');
+/// The scripts at the start of `s` (primes, `_…` and `^…` in any order,
+/// spaces between them), and what follows.
+fn scripts(s: &str) -> (Vec<Script<'_>>, &str) {
+    let mut found = Vec::new();
+    let mut s = s;
+    loop {
+        let t = s.trim_start_matches(' ');
+        if let Some((n, rest)) = primes(t) {
+            found.push(Script::Primes(n));
+            s = rest;
+        } else if let Some((arg, rest)) = t.strip_prefix('_').and_then(script_arg) {
+            found.push(Script::Sub(arg));
+            s = rest;
+        } else if let Some((arg, rest)) = t.strip_prefix('^').and_then(script_arg) {
+            found.push(Script::Sup(arg));
+            s = rest;
+        } else {
+            return (found, s);
         }
-        None => out.push_str(sub),
+    }
+}
+
+/// A script with the primes inside it raised too; words stay as written.
+fn raised_arg(arg: &str, depth: u8, out: &mut String) {
+    if is_words(arg) {
+        out.push_str(arg);
+    } else {
+        raise_into(arg, depth + 1, out);
+    }
+}
+
+/// What the scripts stand after.
+#[derive(Clone, Copy, PartialEq)]
+enum Base {
+    Digit,
+    Accented,
+    Other,
+}
+
+/// The scripts of one base, written so that mathra sets the primes right.
+fn write_scripts(found: &[Script<'_>], base: Base, depth: u8, out: &mut String) {
+    let mut count = 0;
+    let mut sub = None;
+    let mut exponent: Option<&str> = None;
+    // TeX's own order only: one subscript, the primes, then one exponent.
+    let mut plain = true;
+    for script in found {
+        match script {
+            Script::Primes(n) => {
+                plain &= exponent.is_none();
+                count += n;
+            }
+            Script::Sub(arg) => {
+                plain &= sub.is_none();
+                sub = Some(*arg);
+            }
+            Script::Sup(arg) => {
+                plain &= exponent.is_none();
+                let (n, rest) = if is_words(arg) {
+                    (0, *arg)
+                } else {
+                    leading_primes(arg)
+                };
+                count += n;
+                if !rest.is_empty() {
+                    exponent = Some(rest);
+                }
+            }
+        }
+    }
+    if count == 0 || !plain {
+        // No prime, or an order TeX refuses (`x^2'`): as written.
+        for script in found {
+            match script {
+                Script::Primes(n) => out.push_str(&"'".repeat(*n)),
+                Script::Sub(arg) => {
+                    out.push('_');
+                    raised_arg(arg, depth, out);
+                }
+                Script::Sup(arg) => {
+                    out.push('^');
+                    raised_arg(arg, depth, out);
+                }
+            }
+        }
+        return;
+    }
+    // mathra raises an exponent with the height of what it stands on: over
+    // an arrow, and to the top of a digit. On an empty base it has the
+    // height of a prime after a letter: so for an accented base, with its
+    // subscript, and for the mark of an arc minute.
+    if base == Base::Accented || (base == Base::Digit && sub.is_none()) {
+        out.push_str("{}");
+    }
+    if let Some(arg) = sub {
+        out.push('_');
+        raised_arg(arg, depth, out);
     }
     out.push_str("^{\\mathord{");
-    out.push_str(&"'".repeat(primes));
-    out.push_str("}}");
+    out.push_str(&"'".repeat(count));
+    out.push('}');
+    if let Some(rest) = exponent {
+        raised_arg(rest, depth, out);
+    }
+    out.push('}');
 }
 
-/// Rewrites a prime that goes with a subscript so that mathra stacks them.
+/// Rewrites every prime as an exponent mathra does not take for a prime of
+/// its own: `x'` becomes `x^{\mathord{'}}`.
 ///
-/// TeX and KaTeX set the prime of `v_1'` above the subscript. mathra 1.12
-/// sets the two side by side (`v′₁`, 0.3 em wider), also for `v'_1` and
-/// `v_1^{\prime}`. It does stack them when the prime is not the exponent
-/// itself but inside something: `v_1^{\mathord{'}}`. This function writes
-/// that form for a subscript with primes, in either order, and for
-/// `^{\prime}` and `^\prime` written out.
+/// mathra 1.12 sets a prime it recognises (`x'`, `x^{\prime}`) with the
+/// font's own raised glyph beside the base, whatever is around it. Two
+/// things come out wrong:
 ///
-/// It leaves alone: a prime without a subscript (`x'`, `f''(x)`), a prime
-/// followed by an exponent (`x'^2`, `x_1'^2`: mathra stacks those itself),
-/// and anything inside `\text{…}`.
+/// - with a subscript the two are side by side (`v′₁`, 0.3 em wider), where
+///   TeX and KaTeX set the prime above the subscript;
+/// - in small sizes (an exponent, a subscript, a fraction in a line of
+///   text) and before an exponent (`x'^2`) the prime stays at the height of
+///   the letter, and after a tall bracket it does not follow the bracket
+///   up.
 ///
-/// To drop when mathra sets `v_1'` right: the test
-/// `mathra_still_sets_a_prime_beside_its_subscript` fails on that day.
-pub fn stack_primes(tex: &str) -> String {
+/// A prime inside something (`^{\mathord{'}}`) is set as any exponent, and
+/// right in all of these. So the scripts of a base are written again as:
+/// the subscript, then one exponent that holds the primes and what the
+/// exponent had (`x_1'^2` becomes `x_1^{\mathord{'}2}`); `^{\prime}`,
+/// `^\prime` and `^{\prime 2}` written out count as primes.
+///
+/// mathra raises an exponent with the height of its base, where TeX does
+/// not for one character. Two bases get their primed scripts on an empty
+/// base instead, which sets the prime at the height it has after a letter:
+///
+/// - a digit: the prime is an arc minute (`42'\,58''`) or a label (`2'`),
+///   written `42{}^{\mathord{'}}`, and not a mark on top of the digit;
+/// - an accented letter (`\vec{v}'`, `\hat{x}_1'`), written
+///   `\vec{v}{}^{\mathord{'}}` and `\hat{x}{}_1^{\mathord{'}}`: on the
+///   accent itself the prime runs into the arrow.
+///
+/// It leaves alone: anything inside `\text{…}`, an order of scripts TeX
+/// refuses (`x^2'`), and a `\prime` that is not at the start of an exponent.
+///
+/// To drop when mathra sets primes right: the tests
+/// `mathra_still_sets_a_prime_beside_its_subscript` and
+/// `mathra_still_sets_a_prime_low_in_small_sizes` fail on that day, each
+/// for its half.
+pub fn raise_primes(tex: &str) -> String {
     let mut out = String::with_capacity(tex.len() + 16);
+    raise_into(tex, 0, &mut out);
+    out
+}
+
+fn raise_into(tex: &str, depth: u8, out: &mut String) {
+    if depth > MAX_SCRIPT_DEPTH {
+        out.push_str(tex);
+        return;
+    }
+    let start = out.len();
+    // Where the argument of an accent ended, when it is the last thing read.
+    let mut accent_end = None;
     let mut s = tex;
     while let Some(c) = s.chars().next() {
         match c {
@@ -323,56 +494,32 @@ pub fn stack_primes(tex: &str) -> String {
                     // Words, kept as they are.
                     out.push_str(&s[..s.len() - after.len()]);
                     s = after;
+                } else if ACCENTS.contains(&&token[1..])
+                    && let Some((arg, after)) = script_arg(s)
+                {
+                    out.push_str(&s[..s.len() - after.len() - arg.len()]);
+                    raise_into(arg, depth + 1, out);
+                    accent_end = Some(out.len());
+                    s = after;
                 }
             }
-            '_' => {
-                let found = script_arg(&s[1..]).and_then(|(sub, after)| {
-                    let after = after.trim_start_matches(' ');
-                    if let Some((n, rest)) = primes(after) {
-                        return (!starts_with_script(rest, '^')).then_some((sub, n, rest));
-                    }
-                    // `x_1^{\prime}` and `x_1^\prime`.
-                    let (sup, rest) = script_arg(after.strip_prefix('^')?)?;
-                    Some((sub, only_primes(sup)?, rest))
-                });
-                match found {
-                    Some((sub, n, rest)) => {
-                        stacked(sub, n, &mut out);
-                        s = rest;
-                    }
-                    None => {
-                        out.push('_');
-                        s = &s[1..];
-                    }
-                }
-            }
-            '\'' | '^' => {
-                // `x'_1`, `x''_{ij}`, `x^{\prime}_1`: the primes first.
-                let found = if c == '^' {
-                    script_arg(&s[1..]).and_then(|(sup, rest)| Some((only_primes(sup)?, rest)))
+            '\'' | '^' | '_' => {
+                let (found, rest) = scripts(s);
+                if found.is_empty() {
+                    // A `^` or `_` with nothing to apply to.
+                    out.push(c);
+                    s = &s[1..];
                 } else {
-                    primes(s)
-                }
-                .and_then(|(n, rest)| {
-                    let (sub, rest) = script_arg(rest.trim_start_matches(' ').strip_prefix('_')?)?;
-                    (!starts_with_script(rest, '^')).then_some((sub, n, rest))
-                });
-                match found {
-                    Some((sub, n, rest)) => {
-                        stacked(sub, n, &mut out);
-                        s = rest;
-                    }
-                    None => {
-                        // Every prime of a run at once: none of them goes
-                        // with a subscript.
-                        let run = if c == '^' {
-                            1
-                        } else {
-                            primes(s).map_or(1, |(n, _)| n)
-                        };
-                        out.push_str(&s[..run]);
-                        s = &s[run..];
-                    }
+                    let before = out[start..].trim_end_matches(' ');
+                    let base = if accent_end == Some(start + before.len()) {
+                        Base::Accented
+                    } else if before.ends_with(|b: char| b.is_ascii_digit()) {
+                        Base::Digit
+                    } else {
+                        Base::Other
+                    };
+                    write_scripts(&found, base, depth, out);
+                    s = rest;
                 }
             }
             _ => {
@@ -381,7 +528,6 @@ pub fn stack_primes(tex: &str) -> String {
             }
         }
     }
-    out
 }
 
 /// One typeset formula. Sizes are in em of the math font.
@@ -446,14 +592,21 @@ pub fn typeset(tex: &str, display: bool, macros: &Macros) -> Result<Formula, Fai
 
 fn set(tex: &str, display: bool, macros: &Macros) -> Result<Formula, String> {
     let expanded = macros.expand(tex)?;
-    let stacked = stack_primes(&expanded);
-    let out = convert(&stacked, display)?;
-    // The rewrite changes how mathra reads the prime aloud ("to the power,
-    // prime"): the words come from the formula as written.
-    let speech = if stacked == expanded {
-        out.speech
+    let raised = raise_primes(&expanded);
+    let out = if raised == expanded {
+        convert(&expanded, display)?
     } else {
-        convert(&expanded, display).map_or(out.speech, |o| o.speech)
+        // The rewrite changes how mathra reads the prime aloud ("to the
+        // power, prime"): the words come from the formula as written. And
+        // what mathra sets as written is never lost to the rewrite.
+        let written = convert(&expanded, display)?;
+        match convert(&raised, display) {
+            Ok(set) => mathra::Output {
+                speech: written.speech,
+                ..set
+            },
+            Err(_) => written,
+        }
     };
     let svg = out.svg;
     let end = svg.find('>').ok_or("no svg header")?;
@@ -491,7 +644,7 @@ fn set(tex: &str, display: bool, macros: &Macros) -> Result<Formula, String> {
         width,
         height,
         depth,
-        speech,
+        speech: out.speech,
     })
 }
 

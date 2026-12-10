@@ -1,8 +1,8 @@
-//! Formulas: the wiki's macros, the prime that goes with a subscript, the
+//! Formulas: the wiki's macros, the primes written as exponents, the
 //! errors, and every formula of the pages kept in `tests/fixtures/`.
 
 use naturae_wiki::blocks;
-use naturae_wiki::math::{Formulas, Macros, stack_primes, typeset};
+use naturae_wiki::math::{Formulas, Macros, raise_primes, typeset};
 use naturae_wiki::types::Page;
 
 fn built_in() -> Macros {
@@ -23,17 +23,37 @@ fn formula_list(text: &str) -> Vec<String> {
 }
 
 /// mathra itself, with nothing of ours before it.
-fn raw_width(tex: &str) -> f32 {
+fn raw(tex: &str, display: bool) -> Result<String, String> {
     let opts = mathra::Options {
-        display: false,
+        display,
         strict: true,
         ..mathra::Options::default()
     };
-    let svg = mathra::convert(tex, &opts).unwrap().svg;
-    let at = svg.find(" width=\"").unwrap() + 8;
+    mathra::convert(tex, &opts)
+        .map(|o| o.svg)
+        .map_err(|e| e.to_string())
+}
+
+/// A size in em from the head of mathra's SVG: what follows `key`.
+fn raw_size(tex: &str, key: &str) -> f32 {
+    let svg = raw(tex, false).unwrap();
+    let at = svg.find(key).unwrap() + key.len();
     svg[at..at + svg[at..].find("em\"").unwrap()]
+        .trim()
         .parse()
         .unwrap()
+}
+
+fn raw_width(tex: &str) -> f32 {
+    raw_size(tex, " width=\"")
+}
+
+fn raw_height(tex: &str) -> f32 {
+    raw_size(tex, " height=\"")
+}
+
+fn raw_depth(tex: &str) -> f32 {
+    -raw_size(tex, "vertical-align:")
 }
 
 fn width(tex: &str) -> f32 {
@@ -124,9 +144,29 @@ fn every_demo_world_formula_typesets() {
 // ------------------------------------------------------------ the prime
 
 #[test]
-fn prime_after_subscript_is_moved() {
-    // The subscript first, the primes above it, in a form mathra stacks.
+fn every_prime_becomes_an_exponent() {
     for (written, wanted) in [
+        // Alone.
+        (r"x'", r"x^{\mathord{'}}"),
+        (r"f''(x)", r"f^{\mathord{''}}(x)"),
+        (r"x^{\prime}", r"x^{\mathord{'}}"),
+        (r"x^\prime", r"x^{\mathord{'}}"),
+        (r"x^{\prime\prime}", r"x^{\mathord{''}}"),
+        (
+            r"(a+b)' + [a,b]'",
+            r"(a+b)^{\mathord{'}} + [a,b]^{\mathord{'}}",
+        ),
+        (r"\mathbf{r}'", r"\mathbf{r}^{\mathord{'}}"),
+        (r"\vec r\,'", r"\vec r\,^{\mathord{'}}"),
+        (
+            r"\left(\frac{f}{g}\right)'",
+            r"\left(\frac{f}{g}\right)^{\mathord{'}}",
+        ),
+        // In small sizes.
+        (r"e^{x'}", r"e^{x^{\mathord{'}}}"),
+        (r"a_{n'}", r"a_{n^{\mathord{'}}}"),
+        (r"\frac{a}{v'}", r"\frac{a}{v^{\mathord{'}}}"),
+        // With a subscript: the subscript first, the primes above it.
         (r"v_1'", r"v_1^{\mathord{'}}"),
         (r"v'_1", r"v_1^{\mathord{'}}"),
         (r"v_1''", r"v_1^{\mathord{''}}"),
@@ -137,43 +177,79 @@ fn prime_after_subscript_is_moved() {
         (r"v^\prime_1", r"v_1^{\mathord{'}}"),
         (r"v_1^{\prime\prime}", r"v_1^{\mathord{''}}"),
         (r"x_\alpha '", r"x_\alpha^{\mathord{'}}"),
-        (
-            r"\vec{v}_1' + \mathbf{r}'_i",
-            r"\vec{v}_1^{\mathord{'}} + \mathbf{r}_i^{\mathord{'}}",
-        ),
+        (r"T'_\mathrm{c}", r"T_\mathrm{c}^{\mathord{'}}"),
+        (r"U_\text{eff}''", r"U_\text{eff}^{\mathord{''}}"),
+        (r"\mathbf{r}'_i", r"\mathbf{r}_i^{\mathord{'}}"),
         (
             r"\frac{v_1'}{v_2'}",
             r"\frac{v_1^{\mathord{'}}}{v_2^{\mathord{'}}}",
         ),
-        // Inside the subscript too.
         (r"a_{b_1'}", r"a_{b_1^{\mathord{'}}}"),
         (r"a_{b_1'}'", r"a_{b_1^{\mathord{'}}}^{\mathord{'}}"),
+        // With an exponent: the primes and the exponent in one.
+        (r"x'^2", r"x^{\mathord{'}2}"),
+        (r"x''^{n+1}", r"x^{\mathord{''}{n+1}}"),
+        (r"x'^\mu", r"x^{\mathord{'}\mu}"),
+        (r"x_1'^2", r"x_1^{\mathord{'}2}"),
+        (r"x'^2_1", r"x_1^{\mathord{'}2}"),
+        (r"x'_1^2", r"x_1^{\mathord{'}2}"),
+        (r"x^{\prime 2}", r"x^{\mathord{'}2}"),
+        (r"x^{\prime 2}_1", r"x_1^{\mathord{'}2}"),
+        (r"e^{-x'^2}", r"e^{-x^{\mathord{'}2}}"),
+        // After an accent: on an empty base, beside the letter.
+        (r"\vec{v}'", r"\vec{v}{}^{\mathord{'}}"),
+        (
+            r"\vec v' + \hat x''",
+            r"\vec v{}^{\mathord{'}} + \hat x{}^{\mathord{''}}",
+        ),
+        (r"\vec{v}_1'", r"\vec{v}{}_1^{\mathord{'}}"),
+        (r"\dot{q}'_k", r"\dot{q}{}_k^{\mathord{'}}"),
+        (r"\vec p_i'^2", r"\vec p{}_i^{\mathord{'}2}"),
+        (
+            r"\overline{z'}'",
+            r"\overline{z^{\mathord{'}}}{}^{\mathord{'}}",
+        ),
+        (r"\vec v x'", r"\vec v x^{\mathord{'}}"),
+        // After a digit: a mark, on an empty base.
+        (r"42'\,58''", r"42{}^{\mathord{'}}\,58{}^{\mathord{''}}"),
+        (r"T_{2'}", r"T_{2{}^{\mathord{'}}}"),
+        (r"x\_1'", r"x\_1{}^{\mathord{'}}"),
+        // Words are kept, the math beside them is not.
+        (
+            r"\text{Kepler's} + x'",
+            r"\text{Kepler's} + x^{\mathord{'}}",
+        ),
+        (r"x_\text{it's}'", r"x_\text{it's}^{\mathord{'}}"),
     ] {
-        assert_eq!(stack_primes(written), wanted, "{written}");
+        assert_eq!(raise_primes(written), wanted, "{written}");
     }
-    // Left as written: no subscript, an exponent after the prime (mathra
-    // stacks those itself), words, and an exponent that is not a prime.
+    // Left as written: no prime, words, an order of scripts TeX refuses, a
+    // \prime that is not at the start of its exponent, scripts of nothing.
     for same in [
-        r"x'",
-        r"f''(x)",
-        r"x'^2",
-        r"x_1'^2",
-        r"x'^2_1",
-        r"x'_1^2",
         r"x_1^{2}",
+        r"x^2_1",
+        r"\vec{v}_1^2",
+        r"\hat{x}",
         r"x_1^{\primes}",
-        r"x^{\prime 2}_1",
         r"\text{Kepler's}_1",
         r"\text{it's a_b' here} + c",
-        r"42'\,58''",
+        r"\tag{1'}",
+        r"x^2'",
+        r"x^2_1'",
+        r"x^{2\prime}",
+        r"v^{\,*\prime}",
         r"a_b",
         r"x_",
-        r"x'",
+        r"x^",
         r"\'_1",
-        r"x\_1'",
+        r"a \prime b",
     ] {
-        assert_eq!(stack_primes(same), same);
+        assert_eq!(raise_primes(same), same);
     }
+    // Scripts inside scripts without end: an answer, not a crash.
+    let deep = "x_{".repeat(5000) + "y'" + &"}".repeat(5000);
+    let raised = raise_primes(&deep);
+    assert!(raised.starts_with("x_{x_{") && raised.len() == deep.len());
 }
 
 #[test]
@@ -190,21 +266,72 @@ fn a_prime_and_a_subscript_take_the_width_of_the_wider() {
     }
     // A long subscript and three primes: as wide as the subscript makes it.
     assert!((width(r"x_{n+1}'''") - width(r"x_{n+1}")).abs() < 0.05);
-    // Nothing else changes: a prime alone is what mathra makes of it.
-    assert_eq!(width(r"f'(x)"), raw_width(r"f'(x)"));
     // What is read aloud is the formula as written.
     assert_eq!(typeset(r"v_1'", false, &m).unwrap().speech, "v sub 1 prime");
 }
 
-/// The reason for [`stack_primes`]. When this fails, mathra sets the prime
-/// above the subscript by itself: take the rewrite out of `math.rs`, look
-/// at the pictures again and record the goldens anew.
+#[test]
+fn a_prime_is_at_the_height_of_an_exponent() {
+    let m = built_in();
+    // How far a formula goes above the baseline.
+    let above = |tex: &str| {
+        let f = typeset(tex, false, &m).unwrap();
+        f.height - f.depth
+    };
+    // In a line of text a prime stays where mathra's own was, to a
+    // fortieth of an em: after a letter, a bracket, and a digit (an arc
+    // minute is a mark, not an exponent on top of the digit).
+    for tex in [r"x'", r"f'(x)", r"(a+b)'", r"42'\,58''"] {
+        let dw = width(tex) - raw_width(tex);
+        let dh = above(tex) - raw_height(tex) + raw_depth(tex);
+        assert!(dw.abs() < 0.03 && dh.abs() < 0.03, "{tex}: {dw} {dh}");
+    }
+    // In an exponent the prime goes up with it, and before an exponent it
+    // is level with it.
+    assert!(above(r"e^{x'}") > raw_height(r"e^{x'}") - raw_depth(r"e^{x'}") + 0.15);
+    assert!(above(r"x'^2") < raw_height(r"x'^2") - raw_depth(r"x'^2") - 0.08);
+    // After an accent it is beside the letter, with a subscript or without:
+    // nothing goes higher than the arrow.
+    for tex in [r"\vec{v}'", r"\vec{v}_1'"] {
+        assert!((above(tex) - above(r"\vec{v}")).abs() < 0.001, "{tex}");
+    }
+    // What is read aloud is the formula as written.
+    for (tex, said) in [
+        (r"x'", "x prime"),
+        (r"e^{x'}", "e to the x prime"),
+        (r"42'", "42 prime"),
+    ] {
+        assert_eq!(typeset(tex, false, &m).unwrap().speech, said);
+    }
+}
+
+/// The first reason for [`raise_primes`]. When this fails, mathra sets the
+/// prime above the subscript by itself.
 #[test]
 fn mathra_still_sets_a_prime_beside_its_subscript() {
     let (side_by_side, bare) = (raw_width(r"v_1'"), raw_width(r"v_1"));
     assert!(
         side_by_side > bare + 0.25,
         "v_1' is {side_by_side} em and v_1 is {bare} em: mathra stacks them now"
+    );
+}
+
+/// The second reason for [`raise_primes`]. When this fails, mathra raises a
+/// prime in an exponent, or sets it level with the exponent after it. When
+/// both this and the test above fail, take the rewrite out of `math.rs`,
+/// look at the pictures of `docs/design/wiki-reader` again and record the
+/// goldens anew; when one fails, look at the pictures and narrow it.
+#[test]
+fn mathra_still_sets_a_prime_low_in_small_sizes() {
+    let (low, raised) = (raw_height(r"e^{x'}"), raw_height(r"e^{x^{\mathord{'}}}"));
+    assert!(
+        low < raised - 0.15,
+        "e^{{x'}} is {low} em high, with the prime as an exponent {raised} em: mathra raises it now"
+    );
+    let (apart, level) = (raw_height(r"x'^2"), raw_height(r"x^{\mathord{'}2}"));
+    assert!(
+        apart > level + 0.08,
+        "x'^2 is {apart} em high, with the prime in the exponent {level} em: mathra sets them level now"
     );
 }
 
@@ -303,22 +430,92 @@ fn all_census_formulas_typeset() {
     assert!(list.len() > 1000, "{}: only {} formulas", path, list.len());
     let m = built_in();
     let mut failed = Vec::new();
-    let mut moved = 0;
+    let mut raised = 0;
     for tex in &list {
         let expanded = m.expand(tex).unwrap_or_default();
-        if stack_primes(&expanded) != expanded {
-            moved += 1;
-        }
+        let rewritten = raise_primes(&expanded);
         for display in [false, true] {
             if let Err(e) = typeset(tex, display, &m) {
                 failed.push(e.to_string());
             }
+            // What mathra sets as written, it sets with the primes raised:
+            // `typeset` would fall back to the formula as written, unseen.
+            if rewritten != expanded
+                && raw(&expanded, display).is_ok()
+                && let Err(e) = raw(&rewritten, display)
+            {
+                failed.push(format!("with the primes raised, {e}: {rewritten}"));
+            }
+        }
+        if rewritten != expanded {
+            raised += 1;
         }
     }
     println!(
-        "{} formulas, {moved} with a prime moved over its subscript, {} failures",
+        "{} formulas, {raised} with primes written as exponents, {} failures",
         list.len(),
         failed.len()
     );
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// How long typesetting takes: every census formula inline and as a display
+/// formula, and the formulas of each fixture page. Run by hand, optimised:
+///
+/// `NATURAE_FORMULA_CENSUS=/path/to/list cargo test --release -p naturae-wiki --test math -- --ignored --nocapture how_long`
+#[test]
+#[ignore = "a measurement; needs the list named by NATURAE_FORMULA_CENSUS"]
+fn how_long_typesetting_takes() {
+    use std::time::{Duration, Instant};
+    let path = std::env::var("NATURAE_FORMULA_CENSUS")
+        .expect("NATURAE_FORMULA_CENSUS names the list of formulas");
+    let list = formula_list(&std::fs::read_to_string(&path).unwrap());
+    let m = built_in();
+    // Once unmeasured: the font is read on the first formula.
+    typeset("x", false, &m).unwrap();
+    let mut each: Vec<Duration> = Vec::with_capacity(list.len() * 2);
+    let mut primed = Duration::ZERO;
+    for tex in &list {
+        for display in [false, true] {
+            let start = Instant::now();
+            let done = typeset(tex, display, &m);
+            let took = start.elapsed();
+            assert!(done.is_ok());
+            each.push(took);
+            if tex.contains('\'') || tex.contains("\\prime") {
+                primed += took;
+            }
+        }
+    }
+    let total: Duration = each.iter().sum();
+    each.sort();
+    println!(
+        "census: {} settings in {total:.1?} (those with a prime {primed:.1?}), median {:.1?}, p99 {:.1?}, slowest {:.1?}",
+        each.len(),
+        each[each.len() / 2],
+        each[each.len() * 99 / 100],
+        each[each.len() - 1],
+    );
+    for name in [
+        "page-clausius-statement.json",
+        "page-ideal-gas-processes.json",
+        "page-keplers-laws.json",
+        "pages/noethers-theorem-for-fields.json",
+    ] {
+        let page: Page = serde_json::from_str(&fixture(name)).unwrap();
+        let found = blocks::formulas(&blocks::parse(&page.html).unwrap());
+        let mut best = Duration::MAX;
+        let mut distinct = 0;
+        for _ in 0..20 {
+            let mut all = Formulas::new(built_in());
+            let start = Instant::now();
+            all.typeset_all(&found);
+            best = best.min(start.elapsed());
+            distinct = all.len();
+        }
+        println!(
+            "{name}: {} formulas, {distinct} distinct, {best:.1?} (best of 20)",
+            found.len()
+        );
+    }
 }
