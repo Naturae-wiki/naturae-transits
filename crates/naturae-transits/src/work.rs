@@ -958,7 +958,7 @@ pub fn run_with(
         check_live: false,
     };
     worker.recover()?;
-    if worker.check_live && worker.pending_key.is_none() {
+    if worker.check_live {
         worker.give_back_unknown()?;
     }
     let outcome = worker.turns();
@@ -1027,9 +1027,9 @@ struct Worker<'a> {
     /// of an earlier run): the next claim is sent with it again, so a star
     /// the site handed out then comes back here instead of a new one.
     pending_key: Option<Uuid>,
-    /// The previous run stopped around a claim: the stars the site counts as
-    /// held by this computer are checked, at start or, when there is a
-    /// pending key, once it is settled (see [`Worker::give_back_unknown`]).
+    /// The previous run stopped around a claim whose record has no key (an
+    /// older version): the stars the site counts as held by this computer
+    /// are checked at start (see [`Worker::give_back_unknown`]).
     check_live: bool,
 }
 
@@ -1178,7 +1178,6 @@ impl Worker<'_> {
                 .any(|e| !intent.held.contains(&e.task.id))
         });
         if !saved {
-            self.check_live = true;
             let when = intent.as_ref().map_or_else(String::new, |i| {
                 format!(
                     " ({} ago)",
@@ -1197,6 +1196,9 @@ impl Worker<'_> {
                 self.pending_key = Some(key);
                 return;
             }
+            // A record without a key (an older version): the star cannot be
+            // asked for again, so the stars the site lists are checked.
+            self.check_live = true;
             say(&format!(
                 "The last run stopped while it was asking naturae.wiki for a star{when}. If \
                  the site handed one out and lists it, it is given back now; a site that does \
@@ -1593,13 +1595,13 @@ impl Worker<'_> {
 
     /// Gives back, as `stopped`, every star the site counts as held by this
     /// computer that the state does not hold: one handed out to a run that
-    /// stopped before it could keep it. Asked once, only when the previous
-    /// run stopped around a claim (`claim.json` was left): at start, or, when
-    /// that claim is asked again with its key, once the answer came (so the
-    /// star it brings back is kept, not given back). Not at every start: a
-    /// second `work` with the same connection and another `--state-dir`
-    /// would lose its stars. An answer that does not come, and a site older
-    /// than the list, change nothing.
+    /// stopped before it could keep it. Asked once, at start, only when the
+    /// previous run stopped around a claim and its record (`claim.json`) has
+    /// no key (an older version). A keyed claim is asked again instead,
+    /// which brings that star back, so the list is not needed. Not in any
+    /// other case: a second `work` with the same connection and another
+    /// `--state-dir` would lose its stars. An answer that does not come, and
+    /// a site older than the list, change nothing.
     fn give_back_unknown(&mut self) -> Result<()> {
         self.check_live = false;
         let Ok(me) = self.api.me() else {
@@ -1713,9 +1715,6 @@ impl Worker<'_> {
             let next = self.claim_one(turn, key);
             if self.pending_key.is_none() {
                 self.clear_intent();
-                if self.check_live {
-                    self.give_back_unknown()?;
-                }
             }
             if let Some(claimed) = next? {
                 return Ok(claimed);
@@ -4527,6 +4526,39 @@ mod tests {
         run_once(&fake, &stub, &settings(&dir)).unwrap();
         assert_eq!(fake.me_count(), 0);
         assert!(fake.releases().is_empty());
+    }
+
+    #[test]
+    fn a_keyed_claim_record_never_gives_back_stars_this_computer_does_not_hold() {
+        // Another `work` with the same connection and another `--state-dir`
+        // holds `other`. The keyed claim brings back what this run lost, so
+        // nothing listed as live is given back, whatever the claim answers.
+        let other = task(&[1]);
+        let lost = task(&[1]);
+        for brings_back in [false, true] {
+            let dir = TempDir::new("keyed-no-give-back");
+            let stub = bucket_stub(Reply::ok(fixture()));
+            put_state(&dir.state(), &[]);
+            put_keyed_intent(&dir, &[], Some(Uuid::from_u128(0x5eed)));
+            let fake = if brings_back {
+                Fake::with_task(&lost)
+            } else {
+                Fake::default()
+            };
+            fake.live
+                .borrow_mut()
+                .push(transit_protocol::LiveAssignment {
+                    id: other.id,
+                    tic: other.tic,
+                    campaign: other.campaign.clone(),
+                    deadline: other.deadline,
+                });
+            let (result, _) = run_loop(&fake, &stub, &settings(&dir), 2, &|| {});
+            result.unwrap();
+            assert!(fake.releases().is_empty(), "{:?}", fake.releases());
+            assert_eq!(fake.me_count(), 0);
+            assert!(!intent_path(&dir).exists());
+        }
     }
 
     #[test]

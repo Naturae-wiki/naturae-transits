@@ -146,10 +146,13 @@ a.submitted_at is null and a.released_at is null and a.deadline > now()
 order by a.claimed_at`. Only the calling computer's own rows: nothing about
 other computers or accounts.
 
-Program: at start, with a `claim.json` left, ask `me`; every live id that
-`state.json` does not hold is released (`POST …/release`, reason
-`stopped`), so the star goes to someone else at once instead of in two
-days. `status` can say "held by this computer: N" from the same list. The
+Program: at start, with a `claim.json` left that has no key (written by
+an older version), ask `me`; every live id that `state.json` does not hold
+is released (`POST …/release`, reason `stopped`), so the star goes to
+someone else at once instead of in two days. A record with a key does not
+ask `me`: the keyed claim brings the star back, and the list also holds
+the stars of another `work` run with the same token and another
+`--state-dir`, which must not be given back. `status` can say "held by this computer: N" from the same list. The
 part works for crashes that happened before part 1 shipped, and for any
 other way the state was lost (a deleted folder, a restored backup).
 
