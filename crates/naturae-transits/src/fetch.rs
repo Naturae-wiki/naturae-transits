@@ -59,6 +59,38 @@ const MAX_FILE_DEADLINE: Duration = Duration::from_secs(6 * 3600);
 /// spurious failure.
 const STALE_PART: Duration = Duration::from_secs(2 * 6 * 3600);
 
+/// A file the bucket served that is not what was asked for (not a light
+/// curve of the star and sector, or too large): its content is at fault,
+/// not the network.
+#[derive(Debug)]
+pub struct BadContent(pub String);
+
+impl std::fmt::Display for BadContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadContent {}
+
+/// What a failed download means for the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchFailure {
+    /// The bucket or the network failed (or the disk here): try again later.
+    Network,
+    /// The bucket served a file that is not a valid light curve of the task.
+    BadContent,
+}
+
+/// Classifies an error of [`light_curves`].
+pub fn classify(error: &anyhow::Error) -> FetchFailure {
+    if error.chain().any(|e| e.is::<BadContent>()) {
+        FetchFailure::BadContent
+    } else {
+        FetchFailure::Network
+    }
+}
+
 /// Caps on what one task may download.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limits {
@@ -221,7 +253,16 @@ impl PartFile {
     ) -> Result<Self> {
         for token in tokens {
             let path = dir.join(format!("{name}.{token}.part"));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            // Private from its creation: the light curves are public, but the
+            // folder they land in may not be meant for others to read.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
                 Ok(file) => {
                     return Ok(Self {
                         path,
@@ -383,16 +424,16 @@ fn remove_stale_parts(dir: &Path, tic: u64) {
     }
 }
 
-/// Errors unless `bytes` is a light curve of `tic` in `sector`.
+/// Errors ([`BadContent`]) unless `bytes` is a light curve of `tic` in `sector`.
 fn check_light_curve(bytes: &[u8], what: &str, tic: u64, sector: u16) -> Result<()> {
-    let data =
-        fits::read_sector(bytes).map_err(|e| anyhow!("{what}: not a valid light curve: {e}"))?;
+    let data = fits::read_sector(bytes)
+        .map_err(|e| BadContent(format!("{what}: not a valid light curve: {e}")))?;
     if data.tic != tic || data.sector != sector {
-        bail!(
+        return Err(BadContent(format!(
             "{what}: file is for TIC {} sector {}, expected TIC {tic} sector {sector}",
-            data.tic,
-            data.sector
-        );
+            data.tic, data.sector
+        ))
+        .into());
     }
     Ok(())
 }
@@ -488,7 +529,7 @@ impl Bucket {
             .and_then(|v| v.parse::<u64>().ok())
             && length > cap
         {
-            bail!("{url}: {length} bytes, more than {limit}");
+            return Err(BadContent(format!("{url}: {length} bytes, more than {limit}")).into());
         }
         let mut part = PartFile::create(dir, name)?;
         let mut reader = response.body_mut().as_reader();
@@ -507,7 +548,7 @@ impl Bucket {
                 break;
             }
             if bytes.len() as u64 + n as u64 > cap {
-                bail!("{url}: more than {limit}");
+                return Err(BadContent(format!("{url}: more than {limit}")).into());
             }
             bytes.extend_from_slice(&chunk[..n]);
             part.file

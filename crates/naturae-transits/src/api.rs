@@ -122,6 +122,13 @@ impl Secret {
     }
 }
 
+/// A name for a token that reveals nothing of it: the first 8 hex digits of
+/// its SHA-256. The work loop records it to tell its own results from those
+/// made under another token.
+pub fn token_fingerprint(token: &str) -> String {
+    transit_protocol::sha256_hex(token.as_bytes())[..8].to_string()
+}
+
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(<redacted>)")
@@ -200,6 +207,11 @@ impl HttpCoordinator {
     #[cfg(not(any(test, feature = "e2e")))]
     fn local_agent(_server: &str) -> anyhow::Result<ureq::Agent> {
         bail!("the server must be {COORDINATOR}")
+    }
+
+    /// The [`token_fingerprint`] of this client's token, if it has one.
+    pub fn fingerprint(&self) -> Option<String> {
+        self.token.as_ref().map(|t| token_fingerprint(t.expose()))
     }
 
     /// The server this client talks to, with its trailing slash.

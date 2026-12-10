@@ -4,25 +4,37 @@
 //! What survives a crash, and where (all under the state directory, which
 //! holds no token):
 //!
-//! * `state.json`: the assignments this computer holds and how far each got
-//!   ([`Stage`]). Written whole to a fresh temporary file and renamed.
+//! * `state.json`: the assignments this computer holds, how far each got
+//!   ([`Stage`]), how many analyses each started and how often the site
+//!   answered 404 to its result, and a fingerprint of the token they were
+//!   claimed with. Written whole to a fresh temporary file and renamed.
 //! * `results/<assignment>.json`: a finished [`ResultSubmission`], written
-//!   the same way *before* the stage moves to `Analysed`. A result file is
-//!   the truth: it is sent whatever the state says, and an entry with a
-//!   result file is never analysed again.
+//!   the same way *before* the stage moves to `Analysed`. An entry with a
+//!   result file is never analysed again. Only a result whose assignment the
+//!   state holds is sent; any other is kept aside as `.orphan`.
 //! * `cache/<assignment>/`: the downloaded light curves of a task that is
 //!   not yet analysed. Resuming re-reads them and checks their SHA-256 against
 //!   the digests the state recorded; a file that differs is downloaded again.
 //!
 //! An entry leaves the state *before* its result file is deleted, so a crash
-//! between the two leaves a file that the server answers `duplicate` or
-//! `gone`, never work that is lost or an entry that is forgotten.
+//! between the two leaves a file without an entry, which is kept aside, never
+//! sent twice. A 404 to a result (an unknown assignment, or computing switched
+//! off: the site answers both alike) keeps it; it is dropped only after
+//! repeated 404s while claims succeed. An analysis that panics, or that two
+//! runs started without finishing, gives the star back after two attempts.
 //!
-//! Local files are never followed through links (`fetch::open_regular`), the
-//! state directory is private (mode 0700 on Unix) and locked while a loop
-//! runs. Nothing from the server becomes a path: directory names are
-//! assignment ids this program parsed, file names are light-curve keys it
-//! validated for the task's own TIC and sector.
+//! Claims are spaced (a floor that grows while tasks end without a result
+//! sent) and failures back off, so a coordinator that hands out useless tasks
+//! cannot make the loop spin.
+//!
+//! Local files are never followed through links (`fetch::open_regular`); the
+//! state directory must belong to this user and be closed to others' writes,
+//! and its directories are made `0700` and its files `0600` (on Unix); it is
+//! locked while a loop runs. A folder that holds other files and is not a
+//! state directory is refused, and only names of the exact shapes this
+//! program writes are ever deleted. Nothing from the server becomes a path:
+//! directory names are assignment ids this program parsed, file names are
+//! light-curve keys it validated for the task's own TIC and sector.
 //!
 //! What goes to the coordinator is only what the protocol defines: the report,
 //! its digest, the file digests, the client info; a release carries a fixed
@@ -33,11 +45,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use transit_core::Params;
 use transit_core::analyze::analyze;
@@ -78,6 +90,17 @@ const MIN_WAIT: u64 = 5;
 /// 336 hours) and at most a day behind (clocks differ).
 const MAX_DEADLINE_AHEAD: i64 = 15 * 24 * 3600;
 const MAX_DEADLINE_BEHIND: i64 = 24 * 3600;
+/// A result the site answers 404 is dropped only once it was refused that
+/// way this many times, a claim having succeeded in the same run.
+const NOT_FOUND_DROP: u32 = 3;
+/// Shortest time between two claims, in seconds, whatever their outcome. It
+/// doubles with each task in a row that ends without a result sent, up to
+/// [`MAX_CLAIM_GAP`].
+const MIN_CLAIM_GAP: u64 = 5;
+const MAX_CLAIM_GAP: u64 = 900;
+/// Analyses started for one task (counting those a crash or a kill cut
+/// short) before it is given back.
+const MAX_ATTEMPTS: u32 = 2;
 /// Downloads tried for one task before it is given back as a bad file.
 const DOWNLOAD_ATTEMPTS: u32 = 2;
 
@@ -102,6 +125,12 @@ pub struct Entry {
     pub files: Vec<FileDigest>,
     #[serde(default)]
     pub missing: Vec<u16>,
+    /// Times the site answered 404 to this result.
+    #[serde(default)]
+    pub not_found: u32,
+    /// Analyses started for this task (recorded before each starts).
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 /// `state.json`.
@@ -109,6 +138,10 @@ pub struct Entry {
 pub struct State {
     pub version: u32,
     pub entries: Vec<Entry>,
+    /// The fingerprint of the token the entries were claimed with (not the
+    /// token: eight hex digits of its SHA-256).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 impl State {
@@ -116,6 +149,7 @@ impl State {
         Self {
             version: STATE_VERSION,
             entries: Vec::new(),
+            owner: None,
         }
     }
 }
@@ -129,6 +163,9 @@ pub struct Settings {
     pub max_tasks: Option<u64>,
     /// The directory holding `state.json`, `cache/`, `results/` and `lock`.
     pub state_dir: PathBuf,
+    /// [`token_fingerprint`](crate::api::token_fingerprint) of the token in
+    /// use: results made under another token are not sent with this one.
+    pub owner: Option<String>,
 }
 
 /// Most `--jobs` a machine with `cores` cores may run: half of them, and
@@ -179,9 +216,13 @@ pub fn check_jobs(jobs: usize, cores: usize) -> Result<()> {
 pub fn default_state_dir(verifier: bool) -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("wiki", "Naturae", "naturae-transits")
         .ok_or_else(|| anyhow!("could not find a data directory; use --state-dir <dir>"))?;
-    Ok(dirs
-        .data_dir()
-        .join(if verifier { "verify" } else { "work" }))
+    // On Windows the roaming folder would copy the work between computers.
+    let base = if cfg!(windows) {
+        dirs.data_local_dir()
+    } else {
+        dirs.data_dir()
+    };
+    Ok(base.join(if verifier { "verify" } else { "work" }))
 }
 
 /// Why the loop ended without an error.
@@ -307,7 +348,49 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Creates `path` (private on Unix) and refuses a link in its place.
+/// Whether a directory with `mode`, owned by `uid`, may hold the state of
+/// a process running as `euid`: its own, and nobody else may write to it.
+#[cfg(unix)]
+fn dir_is_private(mode: u32, uid: u32, euid: u32) -> bool {
+    uid == euid && mode & 0o022 == 0
+}
+
+/// Errors unless `path` is a real directory (not a link) that, on Unix,
+/// belongs to this user and that nobody else can write to; then makes it
+/// `0700`.
+fn check_ours(path: &Path) -> Result<()> {
+    let meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if !meta.file_type().is_dir() {
+        bail!(
+            "{} is not a directory (a link?); refusing to use it",
+            path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if !dir_is_private(meta.mode(), meta.uid(), euid) {
+            bail!(
+                "{} belongs to another user or can be changed by other users (mode {:o}); \
+                 refusing to use it. Use a folder of your own (--state-dir), or run \
+                 `chmod 700` on it",
+                path.display(),
+                meta.mode() & 0o777
+            );
+        }
+        if meta.mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("making {} private", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Creates `path` (private on Unix) and refuses a link in its place, or a
+/// directory that is not this user's alone.
 fn private_dir(path: &Path) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -319,7 +402,36 @@ fn private_dir(path: &Path) -> Result<()> {
     builder
         .create(path)
         .with_context(|| format!("creating {}", path.display()))?;
-    fetch::real_dir(path)
+    check_ours(path)
+}
+
+/// Names a state directory holds; any other name, with neither `state.json`
+/// nor `lock`, means the folder is something else.
+const OWN_NAMES: [&str; 5] = [
+    "state.json",
+    "lock",
+    "cache",
+    "results",
+    "state.json.corrupt",
+];
+
+/// Refuses an existing folder that holds files but is not a state directory:
+/// its files would be read, and some removed, as if they were ours.
+fn refuse_foreign(root: &Path) -> Result<()> {
+    let names: Vec<String> = std::fs::read_dir(root)
+        .with_context(|| format!("reading {}", root.display()))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let marked = names.iter().any(|n| n == "state.json" || n == "lock");
+    if marked || names.iter().all(|n| OWN_NAMES.contains(&n.as_str())) {
+        return Ok(());
+    }
+    bail!(
+        "{} is not a state directory of naturae-transits: it holds other files and no \
+         state.json. Choose a new or empty folder with --state-dir.",
+        root.display()
+    )
 }
 
 /// The files of one state directory.
@@ -331,6 +443,10 @@ struct Dirs {
 
 impl Dirs {
     fn prepare(root: &Path) -> Result<Self> {
+        if std::fs::symlink_metadata(root).is_ok() {
+            check_ours(root)?;
+            refuse_foreign(root)?;
+        }
         private_dir(root)?;
         let dirs = Self {
             root: root.to_path_buf(),
@@ -384,7 +500,23 @@ impl Lock {
     }
 }
 
-/// Removes leftovers of an interrupted atomic write (`.<name>.<hex>.tmp`) in `dir`.
+/// Whether `name` is a temporary file of [`write_atomic`]:
+/// `.<name>.<16 lowercase hex digits>.tmp`.
+fn is_our_temp(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(stem, token)| {
+            !stem.is_empty()
+                && token.len() == 16
+                && token
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Removes leftovers of an interrupted atomic write in `dir`: regular files
+/// named as [`is_our_temp`] says, and nothing else.
 fn remove_temps(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -392,33 +524,33 @@ fn remove_temps(dir: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let ours = name.starts_with('.')
-            && name.ends_with(".tmp")
-            && entry.file_type().is_ok_and(|t| t.is_file());
-        if ours {
+        if is_our_temp(name) && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
 /// Renames `path` to `path` + `.suffix` (replacing an older one) and keeps
-/// at most [`MAX_KEPT`] such files in the directory.
-fn keep_aside(path: &Path, suffix: &str) {
+/// at most [`MAX_KEPT`] files with that suffix in the directory.
+fn keep_aside(path: &Path, suffix: &str) -> Result<()> {
     let mut kept = path.as_os_str().to_os_string();
     kept.push(".");
     kept.push(suffix);
-    let _ = std::fs::rename(path, PathBuf::from(kept));
-    let Some(dir) = path.parent() else { return };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    std::fs::rename(path, PathBuf::from(kept))
+        .with_context(|| format!("setting {} aside as .{suffix}", path.display()))?;
+    let Some(dir) = path.parent() else {
+        return Ok(());
     };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    let ending = format!(".{suffix}");
     let mut aside: Vec<(SystemTime, PathBuf)> = entries
         .flatten()
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            (name.ends_with(".conflict") || name.ends_with(".refused"))
-                && e.file_type().is_ok_and(|t| t.is_file())
+            name.ends_with(&ending) && e.file_type().is_ok_and(|t| t.is_file())
         })
         .map(|e| {
             let at = e
@@ -433,6 +565,7 @@ fn keep_aside(path: &Path, suffix: &str) {
         let (_, old) = aside.remove(0);
         let _ = std::fs::remove_file(old);
     }
+    Ok(())
 }
 
 /// Removes a directory of ours, never following a link.
@@ -486,19 +619,32 @@ enum Failure {
     Engine(String),
     /// The submission failed the protocol's own check: a bug in this program.
     Check(&'static str, Box<ResultSubmission>),
+    /// The engine panicked.
+    Panic,
 }
 
 /// The submission and its number of signals, or why there is none.
 type Analysed = Result<(ResultSubmission, usize), Failure>;
 
-/// Runs the engine on `loaded` and builds the submission, checked against
+/// The engine as the loop calls it: the light curves of one star in, the
+/// canonical report out (or why there is none).
+pub type Engine = Arc<dyn Fn(&[&[u8]]) -> Result<String, String> + Send + Sync>;
+
+/// This build's engine with its default parameters.
+pub fn default_engine() -> Engine {
+    Arc::new(|files: &[&[u8]]| {
+        analyze(files, &Params::default())
+            .map(|report| report.canonical_json())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Runs `engine` on `loaded` and builds the submission, checked against
 /// the task the way the server will check it.
-fn analyse(task: &Task, missing: &[u16], loaded: &[Loaded]) -> Analysed {
+fn analyse(engine: &Engine, task: &Task, missing: &[u16], loaded: &[Loaded]) -> Analysed {
     let slices: Vec<&[u8]> = loaded.iter().map(|l| l.data.as_slice()).collect();
     let started = Instant::now();
-    let report =
-        analyze(&slices, &Params::default()).map_err(|e| Failure::Engine(e.to_string()))?;
-    let json = report.canonical_json();
+    let json = engine(&slices).map_err(Failure::Engine)?;
     let sub = ResultSubmission {
         client: client_info(),
         report_sha256: sha256_hex(json.as_bytes()),
@@ -509,6 +655,8 @@ fn analyse(task: &Task, missing: &[u16], loaded: &[Loaded]) -> Analysed {
     };
     match self_check(task, &sub) {
         Ok(signals) => Ok((sub, signals)),
+        // Every file read but no sector analysed: not a result, a bad file.
+        Err(Refusal::NoSectors) => Err(Failure::Engine("no sector could be analysed".into())),
         Err(refusal) => Err(Failure::Check(refusal.code(), Box::new(sub))),
     }
 }
@@ -532,8 +680,11 @@ fn self_check(task: &Task, sub: &ResultSubmission) -> Result<usize, Refusal> {
 enum Class {
     /// Stop and tell the volunteer (`user_error`).
     Stop,
-    /// 404 or 410: the assignment (or, for a claim, the feature) is gone.
+    /// 410: the assignment is over.
     Gone,
+    /// 404: an unknown assignment, or computing switched off (the site
+    /// answers both the same way).
+    NotFound,
     /// 409 already submitted.
     Conflict,
     /// 413: too large.
@@ -557,7 +708,8 @@ fn classify(error: &ApiError) -> Class {
         (401 | 403 | 426, _)
         | (409, ErrorCode::EngineMismatch | ErrorCode::TooManyDevices)
         | (400, ErrorCode::InvalidRequest) => Class::Stop,
-        (404 | 410, _) => Class::Gone,
+        (404, _) => Class::NotFound,
+        (410, _) => Class::Gone,
         (409, ErrorCode::AlreadySubmitted) => Class::Conflict,
         (413, _) => Class::TooLarge,
         (422, ErrorCode::InvalidResult) => Class::Refused(
@@ -601,6 +753,23 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Longest one analysis may run before the program stops (the attempt is
+/// recorded first, so the next start counts it).
+pub const ANALYSIS_LIMIT: Duration = Duration::from_secs(2 * 3600);
+
+/// What the loop needs from the outside, so that tests choose the time.
+pub struct Hooks<'a> {
+    /// Pauses; should return early when `stop` is set.
+    pub sleeper: &'a dyn Fn(Duration),
+    /// `jitter(d)` is a number of seconds in `0..=d`.
+    pub jitter: &'a dyn Fn(u64) -> u64,
+    /// The time, as the sleeper moves it.
+    pub now: &'a dyn Fn() -> Instant,
+    pub engine: Engine,
+    /// See [`ANALYSIS_LIMIT`].
+    pub analysis_limit: Duration,
+}
+
 /// Runs the loop until a limit is reached, the volunteer interrupts it, the
 /// site switches computing off, or something that needs the volunteer
 /// happens (an error). `sleeper` pauses between turns; it should return
@@ -612,18 +781,23 @@ pub fn run(
     stop: &AtomicBool,
     sleeper: &dyn Fn(Duration),
 ) -> Result<Summary> {
-    run_with(api, bucket, s, stop, sleeper, &random_upto)
+    let hooks = Hooks {
+        sleeper,
+        jitter: &random_upto,
+        now: &Instant::now,
+        engine: default_engine(),
+        analysis_limit: ANALYSIS_LIMIT,
+    };
+    run_with(api, bucket, s, stop, &hooks)
 }
 
-/// [`run`] with the jitter of the back-off chosen by the caller: `jitter(d)`
-/// is a number of seconds in `0..=d`.
+/// [`run`] with the time and the engine chosen by the caller.
 pub fn run_with(
     api: &dyn Coordinator,
     bucket: &Bucket,
     s: &Settings,
     stop: &AtomicBool,
-    sleeper: &dyn Fn(Duration),
-    jitter: &dyn Fn(u64) -> u64,
+    hooks: &Hooks<'_>,
 ) -> Result<Summary> {
     s.check()?;
     let dirs = Dirs::prepare(&s.state_dir)?;
@@ -637,13 +811,15 @@ pub fn run_with(
         bucket,
         s,
         stop,
-        sleeper,
-        jitter,
+        hooks,
         dirs,
         pool,
         state: State::empty(),
         held: HashMap::new(),
         summary: Summary::default(),
+        last_claim: None,
+        claimed_ok: false,
+        barren: 0,
     };
     worker.recover()?;
     let outcome = worker.turns();
@@ -665,6 +841,9 @@ struct Turn {
     worked: bool,
     /// Something failed in a way that calls for a back-off.
     failed: bool,
+    /// A result was kept back (answered 404): back off after this turn, but
+    /// still ask for a star, whose answer tells whether computing is on.
+    held: bool,
     /// The longest `Retry-After` an error carried.
     retry_after: Option<u32>,
     /// The server said there is nothing to do, and when to ask again.
@@ -688,8 +867,7 @@ struct Worker<'a> {
     bucket: &'a Bucket,
     s: &'a Settings,
     stop: &'a AtomicBool,
-    sleeper: &'a dyn Fn(Duration),
-    jitter: &'a dyn Fn(u64) -> u64,
+    hooks: &'a Hooks<'a>,
     dirs: Dirs,
     pool: rayon::ThreadPool,
     state: State,
@@ -697,6 +875,12 @@ struct Worker<'a> {
     /// that were checked and hashed.
     held: HashMap<Uuid, Vec<Loaded>>,
     summary: Summary,
+    /// When the last claim went out.
+    last_claim: Option<Instant>,
+    /// A claim was answered in this run: the site is up and computing is on.
+    claimed_ok: bool,
+    /// Tasks in a row that ended without a result sent (given back or dropped).
+    barren: u32,
 }
 
 impl Worker<'_> {
@@ -721,6 +905,34 @@ impl Worker<'_> {
         self.state.entries.iter().position(|e| e.task.id == id)
     }
 
+    /// The shortest time from the last claim to the next.
+    fn claim_gap(&self) -> Duration {
+        let factor = 1u64 << self.barren.min(16);
+        Duration::from_secs(MIN_CLAIM_GAP.saturating_mul(factor).min(MAX_CLAIM_GAP))
+    }
+
+    /// Waits until the next claim may go out. False if the loop is stopping.
+    fn pace_claim(&mut self) -> bool {
+        if let Some(last) = self.last_claim {
+            let since = (self.hooks.now)().saturating_duration_since(last);
+            let gap = self.claim_gap();
+            if since < gap {
+                (self.hooks.sleeper)(gap - since);
+            }
+        }
+        if self.stopping() {
+            return false;
+        }
+        self.last_claim = Some((self.hooks.now)());
+        true
+    }
+
+    /// A result is dropped: it counts, and the next claim waits longer.
+    fn dropped(&mut self) {
+        self.summary.dropped += 1;
+        self.barren = self.barren.saturating_add(1);
+    }
+
     fn limit_reached(&self) -> bool {
         self.s
             .limit()
@@ -735,7 +947,22 @@ impl Worker<'_> {
     fn recover(&mut self) -> Result<()> {
         remove_temps(&self.dirs.root);
         remove_temps(&self.dirs.results);
-        let loaded = self.load_state()?;
+        let mut loaded = self.load_state()?;
+        if let (Some(mine), Some(theirs)) = (&self.s.owner, &loaded.owner)
+            && mine != theirs
+        {
+            say(&format!(
+                "the work in {} was taken with another connection (another account or an \
+                 earlier link of this computer); its results are kept aside as .foreign and \
+                 not sent with this one",
+                self.dirs.root.display()
+            ));
+            for (_, path) in self.pending_results() {
+                keep_aside(&path, "foreign")?;
+            }
+            loaded.entries.clear();
+        }
+        self.state.owner = self.s.owner.clone().or(loaded.owner);
         let mut seen = HashSet::new();
         let mut kept = Vec::new();
         for mut entry in loaded.entries {
@@ -807,7 +1034,7 @@ impl Worker<'_> {
                      starting again (results waiting to be sent are not affected)",
                     path.display()
                 ));
-                keep_aside_state(&path);
+                keep_aside_state(&path)?;
                 Ok(State::empty())
             }
         }
@@ -826,7 +1053,10 @@ impl Worker<'_> {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !wanted.contains(&name) {
+            // Only directories named exactly as this program names them.
+            let ours = Uuid::parse_str(&name).is_ok_and(|id| id.to_string() == name)
+                && entry.file_type().is_ok_and(|t| t.is_dir());
+            if ours && !wanted.contains(&name) {
                 remove_dir(&entry.path());
             }
         }
@@ -838,6 +1068,7 @@ impl Worker<'_> {
         let mut failures = 0u32;
         loop {
             if self.stopping() {
+                say("stopping; the work in progress is saved for the next start");
                 self.summary.stopped = Stopped::Interrupted;
                 return Ok(());
             }
@@ -861,9 +1092,9 @@ impl Worker<'_> {
                 continue;
             }
             // Wait, if there is a reason to.
-            let wait = if turn.failed {
+            let wait = if turn.failed || turn.held {
                 failures = failures.saturating_add(1);
-                let base = (self.jitter)(backoff_seconds(failures)).max(MIN_WAIT);
+                let base = (self.hooks.jitter)(backoff_seconds(failures)).max(MIN_WAIT);
                 let asked = u64::from(turn.retry_after.unwrap_or(0)).min(RETRY_MAX);
                 let seconds = base.max(asked);
                 say(&format!(
@@ -888,7 +1119,7 @@ impl Worker<'_> {
                 }
             };
             if let Some(seconds) = wait {
-                (self.sleeper)(Duration::from_secs(seconds));
+                (self.hooks.sleeper)(Duration::from_secs(seconds));
             }
         }
     }
@@ -932,38 +1163,39 @@ impl Worker<'_> {
                         "a saved result cannot be read ({}); keeping it as .refused",
                         plain(&format!("{e:#}"))
                     ));
-                    keep_aside(&path, "refused");
+                    keep_aside(&path, "refused")?;
                     self.forget(id)?;
-                    self.summary.dropped += 1;
+                    self.dropped();
                     turn.progress = true;
                     continue;
                 }
             };
-            // The file is checked once more before it leaves: against its
-            // task if it is still held, else for the digest alone.
-            let task = self
+            // Only a result of an assignment the state holds is sent: a file
+            // without one is a leftover (or was put there by someone else).
+            let Some(task) = self
                 .entry_index(id)
-                .map(|i| self.state.entries[i].task.clone());
-            let tic = task
-                .as_ref()
-                .map(|t| t.tic)
-                .or_else(|| parse_envelope(&sub.report).ok().map(|e| e.tic));
-            let unfit = match &task {
-                Some(task) => self_check(task, &sub).err().map(|r| r.code()),
-                None => (sha256_hex(sub.report.as_bytes()) != sub.report_sha256)
-                    .then_some("digest_mismatch"),
-            };
-            if let Some(code) = unfit {
+                .map(|i| self.state.entries[i].task.clone())
+            else {
                 say(&format!(
-                    "a saved result for {} fails the checks ({code}); keeping it as .refused",
-                    star(tic, id)
+                    "a saved result for assignment {id} has no entry in the state; keeping it \
+                     as .orphan, not sending it"
                 ));
-                keep_aside(&path, "refused");
-                if task.is_some() {
-                    self.give_back(id, ReleaseReason::Stopped)?;
-                }
+                keep_aside(&path, "orphan")?;
+                turn.progress = true;
+                continue;
+            };
+            let tic = Some(task.tic);
+            // The file is checked once more against its task before it leaves.
+            if let Err(refusal) = self_check(&task, &sub) {
+                say(&format!(
+                    "a saved result for {} fails the checks ({}); keeping it as .refused",
+                    star(tic, id),
+                    refusal.code()
+                ));
+                keep_aside(&path, "refused")?;
+                self.give_back(id, ReleaseReason::Stopped)?;
                 self.forget(id)?;
-                self.summary.dropped += 1;
+                self.dropped();
                 turn.progress = true;
                 continue;
             }
@@ -971,9 +1203,10 @@ impl Worker<'_> {
                 Ok(_) => {
                     let signals = parse_envelope(&sub.report).map_or(0, |e| e.signals());
                     self.forget(id)?;
-                    let _ = std::fs::remove_file(&path);
+                    remove_sent(&path)?;
                     self.summary.sent += 1;
                     self.summary.signals += signals as u64;
+                    self.barren = 0;
                     turn.progress = true;
                     say(&format!("sent result for {}", star(tic, id)));
                 }
@@ -985,8 +1218,8 @@ impl Worker<'_> {
                             star(tic, id)
                         ));
                         self.forget(id)?;
-                        let _ = std::fs::remove_file(&path);
-                        self.summary.dropped += 1;
+                        remove_sent(&path)?;
+                        self.dropped();
                         turn.progress = true;
                     }
                     Class::Conflict => {
@@ -996,9 +1229,40 @@ impl Worker<'_> {
                             star(tic, id)
                         ));
                         self.forget(id)?;
-                        keep_aside(&path, "conflict");
-                        self.summary.dropped += 1;
+                        keep_aside(&path, "conflict")?;
+                        self.dropped();
                         turn.progress = true;
+                    }
+                    Class::NotFound => {
+                        let refusals = match self.entry_index(id) {
+                            Some(i) => {
+                                let e = &mut self.state.entries[i];
+                                e.not_found = e.not_found.saturating_add(1);
+                                let n = e.not_found;
+                                self.save()?;
+                                n
+                            }
+                            None => 0,
+                        };
+                        if self.claimed_ok && refusals >= NOT_FOUND_DROP {
+                            say(&format!(
+                                "the site does not know the assignment of {} ({refusals} times, \
+                                 while it hands out stars); dropped the result",
+                                star(tic, id)
+                            ));
+                            self.forget(id)?;
+                            remove_sent(&path)?;
+                            self.dropped();
+                            turn.progress = true;
+                        } else {
+                            say(&format!(
+                                "the site does not know the result for {} just now (computing \
+                                 may be switched off there); keeping it for later",
+                                star(tic, id)
+                            ));
+                            turn.held = true;
+                            break;
+                        }
                     }
                     Class::TooLarge => {
                         say(&format!(
@@ -1006,8 +1270,8 @@ impl Worker<'_> {
                             star(tic, id)
                         ));
                         self.forget(id)?;
-                        let _ = std::fs::remove_file(&path);
-                        self.summary.dropped += 1;
+                        remove_sent(&path)?;
+                        self.dropped();
                         turn.progress = true;
                     }
                     Class::Refused(reason) => {
@@ -1017,8 +1281,8 @@ impl Worker<'_> {
                             star(tic, id)
                         ));
                         self.forget(id)?;
-                        keep_aside(&path, "refused");
-                        self.summary.dropped += 1;
+                        keep_aside(&path, "refused")?;
+                        self.dropped();
                         turn.progress = true;
                     }
                     Class::Retry(after) => {
@@ -1058,11 +1322,12 @@ impl Worker<'_> {
             Ok(()) => {}
             Err(error) => match classify(&error) {
                 Class::Stop => return Err(user_error(error)),
-                Class::Gone => {}
+                Class::Gone | Class::NotFound => {}
                 _ => say("could not tell the site; it takes the star back at its deadline"),
             },
         }
         self.summary.released += 1;
+        self.barren = self.barren.saturating_add(1);
         Ok(())
     }
 
@@ -1080,12 +1345,16 @@ impl Worker<'_> {
                 || self.pending_results().len() >= MAX_PENDING_RESULTS
                 || self.state.entries.len() >= MAX_ENTRIES
                 || self.stopping()
+                || !self.pace_claim()
             {
                 return Ok(Claimed::Some);
             }
             let answer = self.api.claim(&ClaimRequest {
                 client: client_info(),
             });
+            if answer.is_ok() {
+                self.claimed_ok = true;
+            }
             let task = match answer {
                 Ok(response) => match response.task {
                     Some(task) => task,
@@ -1103,7 +1372,7 @@ impl Worker<'_> {
                     Class::Stop => return Err(user_error(error)),
                     // An unknown path and "assignment not found" are the same
                     // answer: for a claim it means computing is switched off.
-                    Class::Gone if matches!(&error, ApiError::Http { status: 404, .. }) => {
+                    Class::NotFound => {
                         say("computing is switched off on naturae.wiki at the moment; \
                              nothing was taken. Try again later.");
                         return Ok(Claimed::Off);
@@ -1162,6 +1431,8 @@ impl Worker<'_> {
                 stage: Stage::Claimed,
                 files: Vec::new(),
                 missing: Vec::new(),
+                not_found: 0,
+                attempts: 0,
             });
             if let Err(error) = self.save() {
                 // No room to keep it: give it back, and stop.
@@ -1205,6 +1476,18 @@ impl Worker<'_> {
             let Some(i) = self.entry_index(id) else {
                 continue;
             };
+            if self.state.entries[i].attempts >= MAX_ATTEMPTS {
+                say(&format!(
+                    "the analysis of TIC {} did not finish {}: the program crashed, was \
+                     stopped or the engine failed; giving the star back",
+                    self.state.entries[i].task.tic,
+                    plural(MAX_ATTEMPTS as usize, "time", "times")
+                ));
+                self.give_back(id, ReleaseReason::BadFile)?;
+                self.forget(id)?;
+                turn.fail(None);
+                continue;
+            }
             match self.held.remove(&id) {
                 Some(loaded) => {
                     let e = &self.state.entries[i];
@@ -1234,12 +1517,16 @@ impl Worker<'_> {
         if inputs.is_empty() {
             return Ok(());
         }
-        let outcomes: Vec<(Uuid, Analysed)> = self.pool.install(|| {
-            inputs
-                .par_iter()
-                .map(|(id, task, missing, loaded)| (*id, analyse(task, missing, loaded)))
-                .collect()
-        });
+        // Each attempt is on disk before it starts: one that never ends (a
+        // crash, a kill, the wall-clock limit) still counts at the next start.
+        for (id, ..) in &inputs {
+            if let Some(i) = self.entry_index(*id) {
+                let e = &mut self.state.entries[i];
+                e.attempts = e.attempts.saturating_add(1);
+            }
+        }
+        self.save()?;
+        let outcomes = self.analyse_all(inputs)?;
         for (id, outcome) in outcomes {
             let Some(i) = self.entry_index(id) else {
                 continue;
@@ -1278,6 +1565,25 @@ impl Worker<'_> {
                     self.forget(id)?;
                     turn.fail(None);
                 }
+                Err(Failure::Panic) => {
+                    let attempts = self.state.entries[i].attempts;
+                    if attempts >= MAX_ATTEMPTS {
+                        say(&format!(
+                            "the analysis of TIC {} failed {}; giving the star back",
+                            task.tic,
+                            plural(attempts as usize, "time", "times")
+                        ));
+                        self.give_back(id, ReleaseReason::BadFile)?;
+                        self.forget(id)?;
+                    } else {
+                        say(&format!(
+                            "the analysis of TIC {} failed (a bug in the engine); it is tried \
+                             once more later",
+                            task.tic
+                        ));
+                    }
+                    turn.fail(None);
+                }
                 Err(Failure::Check(code, sub)) => {
                     // A bug: keep what was made, give the star back, stop loudly.
                     if let Ok(json) = serde_json::to_vec(&sub) {
@@ -1296,6 +1602,57 @@ impl Worker<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Runs the analyses on the pool and waits for them, at most
+    /// `analysis_limit` (wall-clock): past it the program must stop, since
+    /// the engine cannot be interrupted. A panic is an outcome, not a crash.
+    fn analyse_all(
+        &self,
+        inputs: Vec<(Uuid, Task, Vec<u16>, Vec<Loaded>)>,
+    ) -> Result<Vec<(Uuid, Analysed)>> {
+        let count = inputs.len();
+        let tics: Vec<String> = inputs.iter().map(|(_, t, ..)| t.tic.to_string()).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (id, task, missing, loaded) in inputs {
+            let tx = tx.clone();
+            let engine = Arc::clone(&self.hooks.engine);
+            self.pool.spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    analyse(&engine, &task, &missing, &loaded)
+                }))
+                .unwrap_or(Err(Failure::Panic));
+                let _ = tx.send((id, outcome));
+            });
+        }
+        drop(tx);
+        // The real clock: the analysis runs in real time whatever the hooks say.
+        let deadline = Instant::now() + self.hooks.analysis_limit;
+        let mut outcomes = Vec::with_capacity(count);
+        let mut told = false;
+        while outcomes.len() < count {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                bail!(
+                    "the analysis of TIC {} has run for more than {}: stopping the program. \
+                     The attempt is recorded; a star whose analysis does not finish twice is \
+                     given back at the next start.",
+                    tics.join(", TIC "),
+                    minutes(self.hooks.analysis_limit.as_secs())
+                );
+            }
+            match rx.recv_timeout(left.min(Duration::from_millis(500))) {
+                Ok(outcome) => outcomes.push(outcome),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if self.stopping() && !told {
+                        say("stopping after the current analysis (Ctrl-C again to stop now)");
+                        told = true;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        Ok(outcomes)
     }
 
     /// Reads the cached light curves of entry `i` and checks them against
@@ -1321,8 +1678,10 @@ impl Worker<'_> {
         Ok(loaded)
     }
 
-    /// Downloads the light curves of entry `id` (twice at most, each time
-    /// from scratch) and moves it to `Downloaded`, or gives it back.
+    /// Downloads the light curves of entry `id` and moves it to
+    /// `Downloaded`. A file that is not a valid light curve is fetched once
+    /// more, then the star is given back (`bad_file`); a bucket or network
+    /// failure keeps the star for a later turn, until its deadline.
     fn download(&mut self, id: Uuid, turn: &mut Turn) -> Result<()> {
         let Some(i) = self.entry_index(id) else {
             return Ok(());
@@ -1332,6 +1691,7 @@ impl Worker<'_> {
         let mut last = String::new();
         for _ in 0..DOWNLOAD_ATTEMPTS {
             remove_dir(&dir);
+            private_dir(&dir)?;
             match fetch::light_curves(self.bucket, task.tic, &task.sectors, &dir, &self.s.limits) {
                 Ok(found) if found.found.is_empty() => {
                     say(&format!(
@@ -1340,7 +1700,9 @@ impl Worker<'_> {
                     ));
                     self.give_back(id, ReleaseReason::BadFile)?;
                     self.forget(id)?;
-                    turn.worked();
+                    // Not a reason to ask again at once: a coordinator that
+                    // only hands out such stars would make the loop spin.
+                    turn.fail(None);
                     return Ok(());
                 }
                 Ok(found) => {
@@ -1378,6 +1740,27 @@ impl Worker<'_> {
                     turn.worked();
                     return Ok(());
                 }
+                Err(e) if fetch::classify(&e) == fetch::FetchFailure::Network => {
+                    remove_dir(&dir);
+                    let why = plain(&format!("{e:#}"));
+                    if task.deadline.unix_timestamp() < unix_now() {
+                        say(&format!(
+                            "could not download TIC {} before its deadline ({why}); giving it back",
+                            task.tic
+                        ));
+                        self.give_back(id, ReleaseReason::Stopped)?;
+                        self.forget(id)?;
+                    } else {
+                        // The bucket or the network is down: keep the star
+                        // and try again after the back-off.
+                        say(&format!(
+                            "could not download TIC {} just now ({why}); trying again later",
+                            task.tic
+                        ));
+                    }
+                    turn.fail(None);
+                    return Ok(());
+                }
                 Err(e) => last = plain(&format!("{e:#}")),
             }
         }
@@ -1387,9 +1770,8 @@ impl Worker<'_> {
         ));
         self.give_back(id, ReleaseReason::BadFile)?;
         self.forget(id)?;
-        // A bucket that is down looks like this too: do not claim again at once.
+        // Not a reason to ask again at once.
         turn.fail(None);
-        turn.worked();
         Ok(())
     }
 }
@@ -1409,11 +1791,28 @@ fn star(tic: Option<u64>, id: Uuid) -> String {
     }
 }
 
+/// Deletes a result file the site took or no longer wants. A failure stops
+/// the run: the result must not be counted again.
+fn remove_sent(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "could not delete {}, which the site already has; delete it before starting \
+                 again",
+                path.display()
+            )
+        }),
+    }
+}
+
 /// Keeps a damaged `state.json` as `state.json.corrupt` (one only).
-fn keep_aside_state(path: &Path) {
+fn keep_aside_state(path: &Path) -> Result<()> {
     let mut kept = path.as_os_str().to_os_string();
     kept.push(".corrupt");
-    let _ = std::fs::rename(path, PathBuf::from(kept));
+    std::fs::rename(path, PathBuf::from(kept))
+        .with_context(|| format!("setting {} aside", path.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1423,24 +1822,21 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 extern "C" fn on_signal(signal: libc::c_int) {
-    // Only async-signal-safe calls: an atomic, write(2), signal(2), raise(2).
+    // Only async-signal-safe calls: an atomic, signal(2), raise(2). The loop
+    // tells the volunteer when it sees the flag.
     if INTERRUPTED.swap(true, Ordering::SeqCst) {
         // The second time, stop at once (the state is crash-safe).
         unsafe {
             libc::signal(signal, libc::SIG_DFL);
             libc::raise(signal);
         }
-    } else {
-        const MESSAGE: &[u8] = b"\nstopping after the current step (Ctrl-C again to stop now)\n";
-        unsafe {
-            libc::write(2, MESSAGE.as_ptr().cast(), MESSAGE.len());
-        }
     }
 }
 
 /// A flag that Ctrl-C (and SIGTERM) sets. On Unix the first signal asks the
-/// loop to stop after its current step and the second ends the process; on
-/// other systems Ctrl-C ends the process at once, which the state survives.
+/// loop to stop after its current step and the second ends the process; a
+/// signal the program was started with ignored stays ignored. On other
+/// systems Ctrl-C ends the process at once, which the state survives.
 pub fn interrupt_flag() -> &'static AtomicBool {
     #[cfg(unix)]
     {
@@ -1448,7 +1844,9 @@ pub fn interrupt_flag() -> &'static AtomicBool {
         for signal in [libc::SIGINT, libc::SIGTERM] {
             // SAFETY: `on_signal` only does async-signal-safe work.
             unsafe {
-                libc::signal(signal, handler);
+                if libc::signal(signal, handler) == libc::SIG_IGN {
+                    libc::signal(signal, libc::SIG_IGN);
+                }
             }
         }
     }
@@ -1583,6 +1981,7 @@ mod tests {
             once: true,
             max_tasks: None,
             state_dir: dir.state(),
+            owner: None,
         }
     }
 
@@ -1642,6 +2041,8 @@ mod tests {
                 Vec::new()
             },
             missing: Vec::new(),
+            not_found: 0,
+            attempts: 0,
         }
     }
 
@@ -1651,6 +2052,7 @@ mod tests {
         let state = State {
             version: STATE_VERSION,
             entries: entries.to_vec(),
+            owner: None,
         };
         write_atomic(
             &dirs.root,
@@ -1801,9 +2203,74 @@ mod tests {
         }
     }
 
-    /// Runs the loop with the largest back-off jitter (so waits are exact) and
-    /// a sleeper that records each wait and stops the loop at the `stop_after`-th.
-    /// `during` sees each wait too.
+    /// A clock that only the sleeper moves.
+    struct Clock {
+        start: Instant,
+        elapsed: std::cell::Cell<Duration>,
+    }
+
+    impl Clock {
+        fn new() -> Self {
+            Self {
+                start: Instant::now(),
+                elapsed: std::cell::Cell::new(Duration::ZERO),
+            }
+        }
+        fn now(&self) -> Instant {
+            self.start + self.elapsed.get()
+        }
+        fn advance(&self, d: Duration) {
+            self.elapsed.set(self.elapsed.get() + d);
+        }
+    }
+
+    /// Runs the loop with `engine`, the largest back-off jitter (so waits are
+    /// exact), a clock that only the sleeper moves and a sleeper that records
+    /// each wait and stops the loop at the `stop_after`-th. `during` sees each
+    /// wait too.
+    fn run_engine(
+        api: &dyn Coordinator,
+        bucket: &Stub,
+        s: &Settings,
+        stop_after: usize,
+        during: &dyn Fn(),
+        engine: Engine,
+    ) -> (Result<Summary>, Vec<Duration>) {
+        run_limited(api, bucket, s, stop_after, during, engine, ANALYSIS_LIMIT)
+    }
+
+    fn run_limited(
+        api: &dyn Coordinator,
+        bucket: &Stub,
+        s: &Settings,
+        stop_after: usize,
+        during: &dyn Fn(),
+        engine: Engine,
+        analysis_limit: Duration,
+    ) -> (Result<Summary>, Vec<Duration>) {
+        let stop = AtomicBool::new(false);
+        let waits = RefCell::new(Vec::new());
+        let clock = Clock::new();
+        let sleeper = |d: Duration| {
+            during();
+            clock.advance(d);
+            waits.borrow_mut().push(d);
+            if waits.borrow().len() >= stop_after {
+                stop.store(true, Ordering::SeqCst);
+            }
+        };
+        let now = || clock.now();
+        let hooks = Hooks {
+            sleeper: &sleeper,
+            jitter: &|d| d,
+            now: &now,
+            engine,
+            analysis_limit,
+        };
+        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
+        (result, waits.into_inner())
+    }
+
     fn run_loop(
         api: &dyn Coordinator,
         bucket: &Stub,
@@ -1811,24 +2278,18 @@ mod tests {
         stop_after: usize,
         during: &dyn Fn(),
     ) -> (Result<Summary>, Vec<Duration>) {
-        let stop = AtomicBool::new(false);
-        let waits = RefCell::new(Vec::new());
-        let sleeper = |d: Duration| {
-            during();
-            waits.borrow_mut().push(d);
-            if waits.borrow().len() >= stop_after {
-                stop.store(true, Ordering::SeqCst);
-            }
-        };
-        let result = run_with(
-            api,
-            &Bucket::local(&bucket.base()),
-            s,
-            &stop,
-            &sleeper,
-            &|d| d,
-        );
-        (result, waits.into_inner())
+        run_engine(api, bucket, s, stop_after, during, default_engine())
+    }
+
+    /// Hooks with the real clock and engine and `sleeper`.
+    fn plain_hooks<'a>(sleeper: &'a dyn Fn(Duration), jitter: &'a dyn Fn(u64) -> u64) -> Hooks<'a> {
+        Hooks {
+            sleeper,
+            jitter,
+            now: &Instant::now,
+            engine: default_engine(),
+            analysis_limit: ANALYSIS_LIMIT,
+        }
     }
 
     fn run_once(api: &dyn Coordinator, bucket: &Stub, s: &Settings) -> Result<Summary> {
@@ -1986,8 +2447,7 @@ mod tests {
             &Bucket::local(&stub.base()),
             &settings(&dir),
             &stop,
-            &sleeper,
-            &|_| 0,
+            &plain_hooks(&sleeper, &|_| 0),
         )
         .unwrap();
         assert_eq!(waits.into_inner(), vec![secs(MIN_WAIT)]);
@@ -2129,18 +2589,17 @@ mod tests {
 
     #[test]
     fn gone_drops_result() {
+        // 410 is the server's word that the assignment is over; 413 that the
+        // result can never be taken. Both drop it at once.
         for answer in [
             (410, r#"{"error":"gone"}"#),
-            (404, r#"{"error":"not_found"}"#),
-            (404, ""),
             (413, r#"{"error":"too_large"}"#),
         ] {
             let (dir, stub, _, _) = saved_result("gone");
             let fake = Fake::default();
-            fake.submits.borrow_mut().push_back(Err(http(
-                answer.0,
-                if answer.1.is_empty() { "{}" } else { answer.1 },
-            )));
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(http(answer.0, answer.1)));
             let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
             let summary = result.unwrap();
             assert_eq!((summary.sent, summary.dropped), (0, 1), "{answer:?}");
@@ -2148,8 +2607,68 @@ mod tests {
             assert_eq!(state_entries(&dir), 0, "{answer:?}");
             // And the loop goes on: it asked for a new star.
             assert_eq!(fake.claim_count(), 1, "{answer:?}");
-            assert_eq!(state_entries(&dir), 0, "{answer:?}");
         }
+    }
+
+    #[test]
+    fn a_first_404_on_submit_keeps_the_result_and_backs_off() {
+        // The site answers 404 both for an unknown assignment and when
+        // computing is switched off: never a reason to delete finished work.
+        for body in [r#"{"error":"not_found"}"#, "{}"] {
+            let (dir, stub, t, _) = saved_result("404-first");
+            let fake = Fake::default();
+            fake.submits.borrow_mut().push_back(Err(http(404, body)));
+            let (result, waits) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+            let summary = result.unwrap();
+            assert_eq!((summary.sent, summary.dropped), (0, 0), "{body}");
+            assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+            assert_eq!(state_entries(&dir), 1);
+            assert_eq!(waits, vec![secs(BACKOFF_START)], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_result_refused_with_404_is_dropped_only_after_repeated_refusals() {
+        let (dir, stub, t, _) = saved_result("404-again");
+        let fake = Fake::default();
+        for _ in 0..NOT_FOUND_DROP {
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(http(404, r#"{"error":"not_found"}"#)));
+        }
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, _) = run_loop(&fake, &stub, &s, 10, &|| {});
+        let summary = result.unwrap();
+        assert_eq!((summary.sent, summary.dropped), (0, 1));
+        assert_eq!(fake.submissions().len(), NOT_FOUND_DROP as usize);
+        assert!(fake.submissions().iter().all(|(id, _)| *id == t.id));
+        assert!(dir.names("results").is_empty());
+        assert_eq!(state_entries(&dir), 0);
+    }
+
+    #[test]
+    fn a_result_refused_with_404_is_kept_while_no_claim_succeeds() {
+        let (dir, stub, t, _) = saved_result("404-noclaim");
+        let fake = Fake::default();
+        for _ in 0..20 {
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(http(404, r#"{"error":"not_found"}"#)));
+            fake.claims
+                .borrow_mut()
+                .push_back(Err(ApiError::Network("down".into())));
+        }
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, _) = run_loop(&fake, &stub, &s, 8, &|| {});
+        assert_eq!(result.unwrap().dropped, 0);
+        assert!(fake.submissions().len() > NOT_FOUND_DROP as usize);
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+        // The count survives a restart.
+        let bytes = std::fs::read(dir.state().join("state.json")).unwrap();
+        let state: State = serde_json::from_slice(&bytes).unwrap();
+        assert!(state.entries[0].not_found > NOT_FOUND_DROP);
     }
 
     #[test]
@@ -2292,20 +2811,38 @@ mod tests {
     }
 
     #[test]
-    fn crash_after_acceptance_before_cleanup_sends_again_harmlessly() {
-        // The entry is gone from the state but the file is still there.
+    fn a_result_without_its_entry_is_set_aside_not_sent() {
+        // A crash after acceptance, before cleanup, leaves the file without
+        // its entry; so does a file planted by someone else. Neither is sent.
         let dir = TempDir::new("crash-sent");
         let stub = bucket_stub(Reply::ok(fixture()));
         let t = task(&[1]);
         let dirs = put_state(&dir.state(), &[]);
         put_result(&dirs, t.id, &finished(&t));
         let fake = Fake::default();
-        fake.submits.borrow_mut().push_back(Ok(ResultReceipt {
-            status: ReceiptStatus::Duplicate,
-        }));
-        assert_eq!(run_once(&fake, &stub, &settings(&dir)).unwrap().sent, 1);
-        assert!(dir.names("results").is_empty());
-        assert_eq!(fake.claim_count(), 0);
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert_eq!(result.unwrap().sent, 0);
+        assert!(fake.submissions().is_empty());
+        assert_eq!(dir.names("results"), vec![format!("{}.json.orphan", t.id)]);
+    }
+
+    #[test]
+    fn orphan_results_kept_aside_are_bounded() {
+        let dir = TempDir::new("orphan-cap");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let dirs = put_state(&dir.state(), &[]);
+        for _ in 0..MAX_KEPT + 5 {
+            let t = task(&[1]);
+            put_result(&dirs, t.id, &finished(&t));
+        }
+        let fake = Fake::default();
+        run_loop(&fake, &stub, &settings(&dir), 1, &|| {})
+            .0
+            .unwrap();
+        assert!(fake.submissions().is_empty());
+        let names = dir.names("results");
+        assert_eq!(names.len(), MAX_KEPT, "{names:?}");
+        assert!(names.iter().all(|n| n.ends_with(".json.orphan")));
     }
 
     #[test]
@@ -2338,7 +2875,9 @@ mod tests {
     }
 
     #[test]
-    fn damaged_state_is_set_aside_and_results_still_go() {
+    fn damaged_state_is_set_aside_and_its_results_too() {
+        // Without the state no result can be matched to the assignment it
+        // answers: they are kept aside, not sent.
         let dir = TempDir::new("corrupt");
         let stub = bucket_stub(Reply::ok(fixture()));
         let t = task(&[1]);
@@ -2346,8 +2885,10 @@ mod tests {
         std::fs::write(dirs.state(), b"{not json").unwrap();
         put_result(&dirs, t.id, &finished(&t));
         let fake = Fake::default();
-        assert_eq!(run_once(&fake, &stub, &settings(&dir)).unwrap().sent, 1);
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert_eq!(result.unwrap().sent, 0);
         assert!(dir.state().join("state.json.corrupt").exists());
+        assert_eq!(dir.names("results"), vec![format!("{}.json.orphan", t.id)]);
         assert_eq!(state_entries(&dir), 0);
     }
 
@@ -2364,17 +2905,31 @@ mod tests {
     }
 
     #[test]
-    fn leftover_temporary_files_are_removed() {
+    fn leftover_temporary_files_are_removed_and_nothing_else() {
         let dir = TempDir::new("temps");
         let stub = bucket_stub(Reply::ok(fixture()));
         let dirs = put_state(&dir.state(), &[]);
         std::fs::write(dirs.root.join(".state.json.0123456789abcdef.tmp"), b"half").unwrap();
         std::fs::write(dirs.results.join(".x.json.0123456789abcdef.tmp"), b"half").unwrap();
+        // Names that only look like ours stay.
+        let kept = [
+            ".notes.tmp",
+            ".x.json.0123456789ABCDEF.tmp",
+            ".x.json.0123456789abcde.tmp",
+            "..0123456789abcdef.tmp",
+            "x.json.0123456789abcdef.tmp",
+        ];
+        for name in kept {
+            std::fs::write(dirs.root.join(name), b"mine").unwrap();
+        }
         run_loop(&Fake::default(), &stub, &settings(&dir), 1, &|| {})
             .0
             .unwrap();
         assert!(!dirs.root.join(".state.json.0123456789abcdef.tmp").exists());
         assert!(dir.names("results").is_empty());
+        for name in kept {
+            assert!(dirs.root.join(name).exists(), "{name} was removed");
+        }
     }
 
     #[test]
@@ -2382,11 +2937,83 @@ mod tests {
         let dir = TempDir::new("orphans");
         let stub = bucket_stub(Reply::ok(fixture()));
         let dirs = put_state(&dir.state(), &[]);
-        put_cache(&dirs, fresh_id(), &fixture());
+        let orphan = fresh_id();
+        put_cache(&dirs, orphan, &fixture());
+        // Not ours: a non-UUID directory, a file, a UUID in capitals, and a
+        // file named like an assignment.
+        std::fs::create_dir_all(dirs.cache.join("notes")).unwrap();
+        std::fs::write(dirs.cache.join("notes").join("a.txt"), b"mine").unwrap();
+        std::fs::write(dirs.cache.join("keep.txt"), b"mine").unwrap();
+        let upper = fresh_id().to_string().to_uppercase();
+        std::fs::create_dir_all(dirs.cache.join(&upper)).unwrap();
+        let file_named_like_one = fresh_id().to_string();
+        std::fs::write(dirs.cache.join(&file_named_like_one), b"mine").unwrap();
         run_loop(&Fake::default(), &stub, &settings(&dir), 1, &|| {})
             .0
             .unwrap();
-        assert!(dir.names("cache").is_empty());
+        let mut expected = vec![
+            "keep.txt".to_string(),
+            "notes".to_string(),
+            upper,
+            file_named_like_one,
+        ];
+        expected.sort();
+        assert_eq!(dir.names("cache"), expected);
+        assert!(dirs.cache.join("notes").join("a.txt").exists());
+        assert!(!dirs.cache_of(orphan).exists());
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_state_directory_is_refused() {
+        let dir = TempDir::new("foreign-dir");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let root = dir.state();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(root.join("thesis.tex"), b"mine").unwrap();
+        std::fs::write(root.join(".draft.tmp"), b"mine").unwrap();
+        std::fs::write(root.join("cache").join("notes"), b"mine").unwrap();
+        let fake = Fake::default();
+        let message = text(run_once(&fake, &stub, &settings(&dir)));
+        assert!(message.contains("not a state directory"), "{message}");
+        assert!(fake.calls().is_empty());
+        assert!(root.join("thesis.tex").exists());
+        assert!(root.join(".draft.tmp").exists());
+        assert!(root.join("cache").join("notes").exists());
+        assert!(!root.join("state.json").exists());
+        // An empty folder is fine.
+        let empty = TempDir::new("empty-dir");
+        std::fs::create_dir_all(empty.state()).unwrap();
+        run_loop(&Fake::default(), &stub, &settings(&empty), 1, &|| {})
+            .0
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_directories_open_to_others_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let stub = bucket_stub(Reply::ok(fixture()));
+        for (sub, mode) in [
+            ("", 0o777),
+            ("", 0o775),
+            ("cache", 0o757),
+            ("results", 0o770),
+        ] {
+            let dir = TempDir::new("open-dir");
+            let dirs = put_state(&dir.state(), &[]);
+            let path = dirs.root.join(sub);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let fake = Fake::default();
+            let message = text(run_once(&fake, &stub, &settings(&dir)));
+            assert!(message.contains("other users"), "{sub} {mode:o}: {message}");
+            assert!(fake.calls().is_empty());
+        }
+        // Another owner: judged on the numbers (tests cannot chown).
+        assert!(dir_is_private(0o40755, 501, 501));
+        assert!(dir_is_private(0o40700, 501, 501));
+        assert!(!dir_is_private(0o40700, 0, 501));
+        assert!(!dir_is_private(0o40720, 501, 501));
+        assert!(!dir_is_private(0o40702, 501, 501));
     }
 
     #[test]
@@ -2425,6 +3052,47 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_outage_is_waited_out_not_given_back() {
+        let dir = TempDir::new("outage");
+        // The listing fails twice (the bucket is down), then works.
+        let stub = Stub::start_sequences(HashMap::from([
+            (
+                listing_path(TIC, 1),
+                vec![
+                    Reply::new(503, "<Error>SlowDown</Error>"),
+                    Reply::new(503, "<Error>SlowDown</Error>"),
+                    listing(&[pimen_key()]),
+                ],
+            ),
+            (format!("/{}", pimen_key()), vec![Reply::ok(fixture())]),
+        ]));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let mut s = settings(&dir);
+        s.once = true;
+        let (result, waits) = run_loop(&fake, &stub, &s, 10, &|| {});
+        assert_eq!(result.unwrap().sent, 1);
+        assert!(fake.releases().is_empty(), "{:?}", fake.releases());
+        assert_eq!(fake.claim_count(), 1);
+        assert_eq!(waits, vec![secs(30), secs(60)]);
+    }
+
+    #[test]
+    fn a_bucket_outage_past_the_deadline_gives_the_star_back() {
+        let dir = TempDir::new("outage-late");
+        let stub = Stub::start(HashMap::from([(
+            listing_path(TIC, 1),
+            Reply::new(503, "<Error>SlowDown</Error>"),
+        )]));
+        let late = with_deadline(task(&[1]), -3600);
+        put_state(&dir.state(), &[entry(&late, Stage::Claimed)]);
+        let fake = Fake::default();
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert_eq!(result.unwrap().released, 1);
+        assert_eq!(fake.releases(), vec![(late.id, ReleaseReason::Stopped)]);
+    }
+
+    #[test]
     fn all_sectors_missing_releases_with_bad_file() {
         let dir = TempDir::new("allmissing");
         let stub = bucket_stub(Reply::ok(fixture()));
@@ -2436,7 +3104,388 @@ mod tests {
         assert!(fake.submissions().is_empty());
     }
 
+    /// A coordinator that hands out a new task for `sectors` at every claim
+    /// (forever, or until `cap` claims: then it answers 401 so the loop stops).
+    struct Endless {
+        sectors: Vec<u16>,
+        cap: usize,
+        fake: Fake,
+    }
+
+    impl Coordinator for Endless {
+        fn link_start(
+            &self,
+            r: &transit_protocol::LinkRequest,
+        ) -> Result<transit_protocol::LinkStart, ApiError> {
+            self.fake.link_start(r)
+        }
+        fn link_poll(&self, c: &str) -> Result<transit_protocol::LinkGranted, ApiError> {
+            self.fake.link_poll(c)
+        }
+        fn claim(&self, r: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
+            if self.fake.claim_count() >= self.cap {
+                return Err(http(401, r#"{"error":"invalid_token"}"#));
+            }
+            self.fake.give(&task(&self.sectors));
+            self.fake.claim(r)
+        }
+        fn submit(&self, id: Uuid, s: &ResultSubmission) -> Result<ResultReceipt, ApiError> {
+            self.fake.submit(id, s)
+        }
+        fn release(&self, id: Uuid, r: ReleaseReason) -> Result<(), ApiError> {
+            self.fake.release(id, r)
+        }
+        fn me(&self) -> Result<transit_protocol::MeResponse, ApiError> {
+            self.fake.me()
+        }
+        fn unlink(&self) -> Result<(), ApiError> {
+            self.fake.unlink()
+        }
+        fn upload_campaign(&self, c: &transit_protocol::CampaignFile) -> Result<(), ApiError> {
+            self.fake.upload_campaign(c)
+        }
+        fn campaign_state(&self, n: &str, s: &str) -> Result<(), ApiError> {
+            self.fake.campaign_state(n, s)
+        }
+    }
+
+    /// An engine that answers the fixture's report at once.
+    fn quick_engine() -> Engine {
+        Arc::new(|_: &[&[u8]]| Ok(expected().0.clone()))
+    }
+
+    /// Runs the loop until `seconds` of simulated time have passed.
+    fn run_for(
+        api: &dyn Coordinator,
+        bucket: &Stub,
+        s: &Settings,
+        seconds: u64,
+        engine: Engine,
+    ) -> (Result<Summary>, Vec<Duration>) {
+        let stop = AtomicBool::new(false);
+        let waits = RefCell::new(Vec::new());
+        let clock = Clock::new();
+        let sleeper = |d: Duration| {
+            clock.advance(d);
+            waits.borrow_mut().push(d);
+            if clock.elapsed.get() >= secs(seconds) {
+                stop.store(true, Ordering::SeqCst);
+            }
+        };
+        let now = || clock.now();
+        let hooks = Hooks {
+            sleeper: &sleeper,
+            jitter: &|d| d,
+            now: &now,
+            engine,
+            analysis_limit: ANALYSIS_LIMIT,
+        };
+        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
+        (result, waits.into_inner())
+    }
+
+    #[test]
+    fn tasks_with_no_file_anywhere_do_not_make_the_loop_spin() {
+        // A hostile or broken coordinator: every task names only sector 2,
+        // which the bucket does not have.
+        let dir = TempDir::new("spin");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let api = Endless {
+            sectors: vec![2],
+            cap: 200,
+            fake: Fake::default(),
+        };
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, waits) = run_for(&api, &stub, &s, 3600, default_engine());
+        let claims = api.fake.claim_count();
+        assert!(result.is_ok(), "{claims} claims in an hour: {result:?}");
+        // Back-off and the floor between claims: a handful per simulated hour.
+        assert!(claims <= 12, "{claims} claims in an hour; waits {waits:?}");
+        assert!(
+            api.fake
+                .releases()
+                .iter()
+                .all(|(_, r)| *r == ReleaseReason::BadFile)
+        );
+        assert!(api.fake.submissions().is_empty());
+    }
+
+    #[test]
+    fn claims_are_spaced_whatever_the_outcome() {
+        // Every task is answered at once, so no back-off: the floor alone.
+        let dir = TempDir::new("floor");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let api = Endless {
+            sectors: vec![1],
+            cap: 50,
+            fake: Fake::default(),
+        };
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, waits) = run_for(&api, &stub, &s, 60, quick_engine());
+        assert!(result.is_ok(), "{result:?}");
+        let claims = api.fake.claim_count();
+        assert!(
+            (2..=13).contains(&claims),
+            "{claims} claims in a minute: {waits:?}"
+        );
+        assert!(waits.iter().all(|w| *w >= secs(MIN_CLAIM_GAP)), "{waits:?}");
+        assert_eq!(api.fake.submissions().len(), claims);
+    }
+
+    fn saved_state(dir: &TempDir) -> State {
+        serde_json::from_slice(&std::fs::read(dir.state().join("state.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_panicking_analysis_is_tried_twice_then_given_back() {
+        let dir = TempDir::new("panic");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let engine: Engine = {
+            let calls = Arc::clone(&calls);
+            Arc::new(move |_: &[&[u8]]| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                panic!("engine bug")
+            })
+        };
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, _) = run_engine(&fake, &stub, &s, 4, &|| {}, engine);
+        // The loop went on after each panic.
+        let summary = result.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_ATTEMPTS as usize);
+        assert_eq!(fake.releases(), vec![(t.id, ReleaseReason::BadFile)]);
+        assert_eq!(summary.released, 1);
+        assert!(fake.submissions().is_empty());
+        assert_eq!(state_entries(&dir), 0);
+        assert!(dir.names("cache").is_empty());
+    }
+
+    #[test]
+    fn the_attempt_is_recorded_before_the_analysis_starts() {
+        let dir = TempDir::new("attempt");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine: Engine = {
+            let seen = Arc::clone(&seen);
+            let path = dir.state().join("state.json");
+            Arc::new(move |files: &[&[u8]]| {
+                let state: State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                seen.lock().unwrap().push(state.entries[0].attempts);
+                default_engine()(files)
+            })
+        };
+        let (result, _) = run_engine(&fake, &stub, &settings(&dir), 1, &|| {}, engine);
+        assert_eq!(result.unwrap().sent, 1);
+        assert_eq!(*seen.lock().unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn a_task_whose_analysis_was_interrupted_twice_is_given_back_at_start() {
+        // Two earlier runs died during the analysis (killed, out of memory).
+        let dir = TempDir::new("interrupted-twice");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let mut e = entry(&t, Stage::Downloaded);
+        e.attempts = MAX_ATTEMPTS;
+        let dirs = put_state(&dir.state(), &[e]);
+        put_cache(&dirs, t.id, &fixture());
+        let fake = Fake::default();
+        let engine: Engine = Arc::new(|_: &[&[u8]]| panic!("must not run"));
+        let (result, _) = run_engine(&fake, &stub, &settings(&dir), 1, &|| {}, engine);
+        assert_eq!(result.unwrap().released, 1);
+        assert_eq!(fake.releases(), vec![(t.id, ReleaseReason::BadFile)]);
+        assert_eq!(state_entries(&dir), 0);
+        // Once only: the next attempt still runs.
+        let dir = TempDir::new("interrupted-once");
+        let t = task(&[1]);
+        let mut e = entry(&t, Stage::Downloaded);
+        e.attempts = MAX_ATTEMPTS - 1;
+        let dirs = put_state(&dir.state(), &[e]);
+        put_cache(&dirs, t.id, &fixture());
+        let fake = Fake::default();
+        assert_eq!(run_once(&fake, &stub, &settings(&dir)).unwrap().sent, 1);
+    }
+
+    #[test]
+    fn an_analysis_past_the_wall_clock_limit_stops_the_program() {
+        let dir = TempDir::new("wallclock");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let engine: Engine = Arc::new(|_: &[&[u8]]| {
+            std::thread::sleep(Duration::from_secs(3));
+            Err("too late".into())
+        });
+        let started = Instant::now();
+        let (result, _) = run_limited(
+            &fake,
+            &stub,
+            &settings(&dir),
+            1,
+            &|| {},
+            engine,
+            Duration::from_millis(200),
+        );
+        let message = text(result);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "it waited for the engine"
+        );
+        assert!(message.contains("TIC 261136679"), "{message}");
+        assert!(message.contains("more than"), "{message}");
+        // The attempt is on disk for the next start; nothing was given back.
+        let state = saved_state(&dir);
+        assert_eq!(state.entries[0].attempts, 1);
+        assert_eq!(state.entries[0].stage, Stage::Downloaded);
+        assert!(fake.releases().is_empty());
+    }
+
+    #[test]
+    fn a_report_with_no_sector_is_given_back_not_sent() {
+        let dir = TempDir::new("nosector");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let engine: Engine = Arc::new(|files: &[&[u8]]| {
+            // Every field kept as written (the parameters byte for byte),
+            // with no sector and no signal.
+            use serde_json::value::RawValue;
+            let json = default_engine()(files)?;
+            let mut fields: std::collections::BTreeMap<String, Box<RawValue>> =
+                serde_json::from_str(&json).unwrap();
+            for name in ["sectors", "periodic", "dips"] {
+                fields.insert(name.into(), RawValue::from_string("[]".into()).unwrap());
+            }
+            Ok(serde_json::to_string(&fields).unwrap())
+        });
+        let (result, _) = run_engine(&fake, &stub, &settings(&dir), 1, &|| {}, engine);
+        assert_eq!(result.unwrap().released, 1);
+        assert_eq!(fake.releases(), vec![(t.id, ReleaseReason::BadFile)]);
+        assert!(fake.submissions().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sent_result_that_cannot_be_removed_stops_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, stub, t, dirs) = saved_result("unremovable");
+        // The site takes the result, then the folder cannot be changed.
+        struct Locking<'a>(Fake, &'a Path);
+        impl Coordinator for Locking<'_> {
+            fn link_start(
+                &self,
+                r: &transit_protocol::LinkRequest,
+            ) -> Result<transit_protocol::LinkStart, ApiError> {
+                self.0.link_start(r)
+            }
+            fn link_poll(&self, c: &str) -> Result<transit_protocol::LinkGranted, ApiError> {
+                self.0.link_poll(c)
+            }
+            fn claim(&self, r: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
+                self.0.claim(r)
+            }
+            fn submit(&self, id: Uuid, s: &ResultSubmission) -> Result<ResultReceipt, ApiError> {
+                std::fs::set_permissions(self.1, std::fs::Permissions::from_mode(0o500)).unwrap();
+                self.0.submit(id, s)
+            }
+            fn release(&self, id: Uuid, r: ReleaseReason) -> Result<(), ApiError> {
+                self.0.release(id, r)
+            }
+            fn me(&self) -> Result<transit_protocol::MeResponse, ApiError> {
+                self.0.me()
+            }
+            fn unlink(&self) -> Result<(), ApiError> {
+                self.0.unlink()
+            }
+            fn upload_campaign(&self, c: &transit_protocol::CampaignFile) -> Result<(), ApiError> {
+                self.0.upload_campaign(c)
+            }
+            fn campaign_state(&self, n: &str, s: &str) -> Result<(), ApiError> {
+                self.0.campaign_state(n, s)
+            }
+        }
+        let api = Locking(Fake::default(), &dirs.results);
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, _) = run_loop(&api, &stub, &s, 3, &|| {});
+        std::fs::set_permissions(&dirs.results, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let message = text(result);
+        assert!(message.contains("could not delete"), "{message}");
+        // Sent once, and never again.
+        assert_eq!(api.0.submissions().len(), 1);
+        assert_eq!(api.0.claim_count(), 0);
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+    }
+
+    #[test]
+    fn results_made_under_another_token_are_set_aside() {
+        let (dir, stub, t, _) = saved_result("owner");
+        let mut state = saved_state(&dir);
+        state.owner = Some("aaaaaaaa".into());
+        std::fs::write(
+            dir.state().join("state.json"),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+        let fake = Fake::default();
+        let mut s = settings(&dir);
+        s.owner = Some("bbbbbbbb".into());
+        let (result, _) = run_loop(&fake, &stub, &s, 1, &|| {});
+        assert_eq!(result.unwrap().sent, 0);
+        assert!(fake.submissions().is_empty());
+        // The old assignments are not this token's to give back either.
+        assert!(fake.releases().is_empty());
+        assert_eq!(dir.names("results"), vec![format!("{}.json.foreign", t.id)]);
+        let state = saved_state(&dir);
+        assert!(state.entries.is_empty());
+        assert_eq!(state.owner.as_deref(), Some("bbbbbbbb"));
+        // The same token sends as usual, and a state of no token is adopted.
+        for recorded in [Some("bbbbbbbb"), None] {
+            let (dir, stub, _, _) = saved_result("owner-same");
+            let mut state = saved_state(&dir);
+            state.owner = recorded.map(str::to_string);
+            std::fs::write(
+                dir.state().join("state.json"),
+                serde_json::to_vec(&state).unwrap(),
+            )
+            .unwrap();
+            let fake = Fake::default();
+            let mut s = settings(&dir);
+            s.owner = Some("bbbbbbbb".into());
+            assert_eq!(run_once(&fake, &stub, &s).unwrap().sent, 1, "{recorded:?}");
+            assert_eq!(saved_state(&dir).owner.as_deref(), Some("bbbbbbbb"));
+        }
+    }
+
     // -- limits and interruption ----------------------------------------------
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ignored_signal_stays_ignored() {
+        // Started with SIGINT ignored (as `nohup` and some service managers
+        // do): Ctrl-C must not start to stop the loop.
+        // SAFETY: only this test changes these dispositions; both are put
+        // back to the default before it ends.
+        let (int_after, term_after) = unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            interrupt_flag();
+            (
+                libc::signal(libc::SIGINT, libc::SIG_DFL),
+                libc::signal(libc::SIGTERM, libc::SIG_DFL),
+            )
+        };
+        assert_eq!(int_after, libc::SIG_IGN);
+        let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        assert_eq!(term_after, handler);
+    }
 
     #[test]
     fn interrupt_before_start_does_nothing() {
@@ -2449,8 +3498,7 @@ mod tests {
             &Bucket::local(&stub.base()),
             &settings(&dir),
             &stop,
-            &|_| panic!("no waiting"),
-            &|d| d,
+            &plain_hooks(&|_| panic!("no waiting"), &|d| d),
         )
         .unwrap();
         assert_eq!(summary.stopped, Stopped::Interrupted);
@@ -2508,8 +3556,7 @@ mod tests {
             &Bucket::local(&stub.base()),
             &settings(&dir),
             &stop,
-            &|_| panic!("no waiting"),
-            &|d| d,
+            &plain_hooks(&|_| panic!("no waiting"), &|d| d),
         )
         .unwrap();
         assert_eq!(summary.stopped, Stopped::Interrupted);
@@ -2552,9 +3599,12 @@ mod tests {
         let mut s = settings(&dir);
         s.once = false;
         s.max_tasks = Some(2);
-        let summary = run_once(&fake, &stub, &s).unwrap();
+        let (result, waits) = run_loop(&fake, &stub, &s, 5, &|| {});
+        let summary = result.unwrap();
         assert_eq!((summary.sent, summary.stopped), (2, Stopped::Limit));
         assert_eq!(fake.claim_count(), 2);
+        // The second claim waits for the floor between claims.
+        assert_eq!(waits, vec![secs(MIN_CLAIM_GAP)]);
     }
 
     #[test]
@@ -2587,53 +3637,93 @@ mod tests {
 
     // -- what is stored and what is sent -------------------------------------
 
+    /// Every file and directory under `root`, with what the scan found.
+    /// Asserts that none holds a token and, on Unix, that each is private:
+    /// files `0600`, directories `0700`.
+    fn scan_private(root: &Path, seen: &std::sync::Mutex<Vec<String>>) {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{} mode {mode:o}", path.display());
+            }
+            for e in std::fs::read_dir(&path).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let bytes = std::fs::read(&p).unwrap();
+                let body = String::from_utf8_lossy(&bytes).into_owned();
+                assert!(!body.contains("nct_"), "{}", p.display());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+                    assert_eq!(mode & 0o777, 0o600, "{} mode {mode:o}", p.display());
+                }
+                seen.lock().unwrap().push(p.display().to_string());
+            }
+        }
+    }
+
     #[test]
     fn state_files_are_private_and_hold_no_token() {
-        let dir = TempDir::new("private");
-        let stub = bucket_stub(Reply::ok(fixture()));
-        let t = task(&[1]);
-        let fake = Fake::with_task(&t);
-        fake.submits
-            .borrow_mut()
-            .push_back(Err(ApiError::Network("down".into())));
-        let seen = RefCell::new(Vec::<String>::new());
-        let root = dir.state();
-        let look = || {
-            // While a result waits, everything on disk is scanned.
-            let mut stack = vec![root.clone()];
-            while let Some(path) = stack.pop() {
-                for e in std::fs::read_dir(&path).unwrap().flatten() {
-                    let p = e.path();
-                    if p.is_dir() {
-                        stack.push(p);
-                    } else if p.file_name().is_some_and(|n| n != "lock") {
-                        let bytes = std::fs::read(&p).unwrap();
-                        let body = String::from_utf8_lossy(&bytes).into_owned();
-                        assert!(!body.contains("nct_"), "{}", p.display());
-                        seen.borrow_mut().push(p.display().to_string());
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
-                            assert_eq!(mode & 0o077, 0, "{} mode {mode:o}", p.display());
-                        }
+        for existing in [false, true] {
+            let dir = TempDir::new("private");
+            if existing {
+                // A folder the volunteer made with the usual, wider modes.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                    for sub in ["", "cache", "results"] {
+                        std::fs::DirBuilder::new()
+                            .mode(0o755)
+                            .create(dir.state().join(sub))
+                            .unwrap();
                     }
+                    std::fs::set_permissions(dir.state(), std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
                 }
+                #[cfg(not(unix))]
+                std::fs::create_dir_all(dir.state()).unwrap();
             }
-        };
-        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 5, &look);
-        assert_eq!(result.unwrap().sent, 1);
-        let seen = seen.into_inner();
-        assert!(seen.iter().any(|p| p.ends_with("state.json")), "{seen:?}");
-        assert!(
-            seen.iter()
-                .any(|p| p.ends_with(".json") && p.contains("results"))
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&root).unwrap().permissions().mode();
-            assert_eq!(mode & 0o077, 0, "state dir mode {mode:o}");
+            let stub = bucket_stub(Reply::ok(fixture()));
+            let t = task(&[1]);
+            let fake = Fake::with_task(&t);
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(ApiError::Network("down".into())));
+            let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let root = dir.state();
+            // During the analysis the downloaded files are in the cache.
+            let engine: Engine = {
+                let seen = Arc::clone(&seen);
+                let root = root.clone();
+                Arc::new(move |files: &[&[u8]]| {
+                    scan_private(&root, &seen);
+                    default_engine()(files)
+                })
+            };
+            // While a result waits, everything on disk is scanned again.
+            let look = || scan_private(&root, &seen);
+            let (result, _) = run_engine(&fake, &stub, &settings(&dir), 5, &look, engine);
+            assert_eq!(result.unwrap().sent, 1, "existing {existing}");
+            let seen = seen.lock().unwrap().clone();
+            assert!(seen.iter().any(|p| p.ends_with("state.json")), "{seen:?}");
+            assert!(
+                seen.iter()
+                    .any(|p| p.ends_with(NAME) && p.contains("cache")),
+                "{seen:?}"
+            );
+            assert!(
+                seen.iter()
+                    .any(|p| p.ends_with(".json") && p.contains("results")),
+                "{seen:?}"
+            );
+            assert!(seen.iter().any(|p| p.ends_with("lock")), "{seen:?}");
         }
     }
 
@@ -2788,7 +3878,7 @@ mod tests {
     #[test]
     fn real_404_body_is_told_apart_by_where_it_comes_from() {
         // The site answers an unknown path and an unknown assignment with the
-        // same body. A 404 on the result drops that result and the loop goes
+        // same body. A 404 on the result keeps that result and the loop goes
         // on; a 404 on the claim means computing is off, and the loop stops.
         let (dir, bucket, t, _) = saved_result("http-404");
         let not_found = || Reply::new(404, r#"{"error":"not_found"}"#);
@@ -2804,10 +3894,11 @@ mod tests {
         s.once = false;
         let (result, waits) = run_loop(&api, &bucket, &s, 5, &|| {});
         let summary = result.unwrap();
-        assert_eq!((summary.dropped, summary.sent), (1, 0));
+        // The result is kept for later; the claim's 404 stops the loop.
+        assert_eq!((summary.dropped, summary.sent), (0, 0));
         assert_eq!(summary.stopped, Stopped::ComputeOff);
         assert!(waits.is_empty());
-        assert!(dir.names("results").is_empty());
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
         assert_eq!(site.seen().len(), 2, "{:?}", site.seen());
     }
 }

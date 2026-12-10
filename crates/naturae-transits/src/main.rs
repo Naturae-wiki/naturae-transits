@@ -393,7 +393,7 @@ fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
     if let Some(mbps) = a.max_mbps {
         limits.max_mbps = Some(mbps);
     }
-    let settings = work::Settings {
+    let mut settings = work::Settings {
         jobs: a.jobs,
         limits,
         once: a.once,
@@ -402,11 +402,13 @@ fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
             Some(dir) => dir.clone(),
             None => work::default_state_dir(a.connection.verifier)?,
         },
+        owner: None,
     };
     // Refuse a bad setting before anything is asked of the site or the keychain.
     settings.check()?;
     let store = token_store(&a.connection);
     let api = coordinator(cli, &a.connection, &*store, Needs::Token)?;
+    settings.owner = api.fingerprint();
     let stop = work::interrupt_flag();
     let sleeper = |d| work::sleep_unless(d, stop);
     let summary = work::run(&api, &bucket(cli), &settings, stop, &sleeper)?;
