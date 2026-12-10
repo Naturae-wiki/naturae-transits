@@ -7,6 +7,8 @@
 //! hands to the browser is built from that base, never from an answer.
 
 pub mod api;
+/// A page's HTML as blocks the app can draw.
+pub mod blocks;
 pub mod types;
 
 // A demo build must be able to name the loopback site, and only a demo

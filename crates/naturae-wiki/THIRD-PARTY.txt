@@ -1,0 +1,10 @@
+What this crate takes from others for reading a page, and under which
+licence. The dependencies it shares with the rest of the workspace (serde,
+serde_json, ureq and theirs) are not listed here.
+
+Crates
+
+  html5gum 0.9.2            MIT
+    https://crates.io/crates/html5gum
+    The HTML tokenizer behind `blocks`. It brings no crate of its own with
+    the features used here (none).

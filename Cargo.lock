@@ -2391,6 +2391,7 @@ dependencies = [
 name = "naturae-wiki"
 version = "0.1.0"
 dependencies = [
+ "html5gum",
  "naturae-wiki",
  "serde",
  "serde_json",
