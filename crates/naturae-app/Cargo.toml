@@ -1,0 +1,17 @@
+[package]
+name = "naturae-app"
+description = "Look-and-feel prototype of the Naturae desktop window, drawn with iced."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[[bin]]
+name = "naturae-app"
+path = "src/main.rs"
+
+[dependencies]
+iced = { version = "0.14.0", features = ["canvas", "svg", "smol"] }
+png = "0.18.1"
+serde_json = "1.0.157"
+transit-core = { version = "0.1.0", path = "../transit-core" }
