@@ -102,3 +102,74 @@ Six real binaries are therefore shown as unflagged transit-like signals at the r
 ## Used data
 
 Sector 40, planets D, binaries B, quiet stars D and reference set D are now used. A later engine version must be judged on another sector, the next 100 planets and the next 50 binaries.
+
+## By-eye classification (added after the verdict)
+
+Informative only: written after the verdict, which does not depend on it. One sector per star, by eye; plots, reasons and scripts in `validation/diagnosis/field-s40/` (labels in `labels.json`, method in its `README.md`). No catalogue was queried.
+
+**Sector 40 field, periodic signals**
+
+| TIC | flags | label | reason |
+|---|---|---|---|
+| 7720507 | SecondaryEclipse, TooDeep | eclipsing_binary | 15 % primary, 4.5 % secondary at phase 0.5, P = 1.577 d |
+| 7849727 | SecondaryEclipse, TooDeep | eclipsing_binary | near-contact, 22 % / 21 % eclipses, true P = 1.987 d (also EB in sector 14) |
+| 7854182 | SecondaryEclipse, TooDeep | eclipsing_binary | 39 % primary, 10 % secondary at phase 0.5 |
+| 10490229 | SecondaryEclipse, VShaped | variable | delta Scuti (13–30 c/d); flags reject it rightly, but it is not a binary |
+| 10363353 | none | instrumental | the 100-ppm dip follows the 1-day pattern of the sector-40 background (same shape and phase; flux tracks background, coefficient 0.22). Host is an M giant of ~110 R☉, so a 1-d orbit would lie inside the star |
+
+**Sector 40 field, dips (13 on 4 stars)**
+
+| TIC | dips | label | reason |
+|---|---|---|---|
+| 7720507 | 5 | part_of_eclipse | primary eclipses of the EB |
+| 7854182 | 5 | part_of_eclipse | primary eclipses of the EB |
+| 7584971 | 1 (2397.52) | instrumental | flux step at the momentum dump at 2397.567, turned into a dip by the 1-d filter |
+| 10474531 | 2 (2397.38, 2397.49) | instrumental | same momentum dump, on another CCD |
+
+**Sector 40 field, periodic-variable labels**
+
+| TIC | labelled P (d) | label | reason |
+|---|---|---|---|
+| 10126300 | 1.683 | variable | multi-periodic gamma Dor-like pulsator (F star), strongest mode 1.665 d |
+| 10469316 | 1.194 | variable | one coherent sinusoid at 0.598 d (half the labelled period); gamma Dor mode or rotation |
+| 10589360 | 5.960 | variable | K giant with stochastic oscillation/granulation at 1–4 c/d; not periodic at 5.96 d |
+
+**Planets D, recovered and flagged (5)**
+
+| TIC | flag | verdict on the flag | reason |
+|---|---|---|---|
+| 306955329 | VShaped | false_flag | transit distorted by delta Scuti pulsation (5.3 c/d) of the host |
+| 358516596 | VShaped | false_flag | 3.2503 d vs catalogue 3.2440 d smears the fold over 1.2 h; host pulsates at 5.1 c/d; single transits are U-shaped |
+| 381856447 | VShaped | understandable | genuinely V-shaped, 1.2 h at P = 1.77 d (high impact parameter) |
+| 354619337 | SecondaryEclipse | real_secondary | ~200-ppm occultation at phase 0.51: dayside of a very hot Jupiter (matches MASCARA-1 b from memory, not checked) |
+| 372264750 | SecondaryEclipse | unclear | real recurring ~250-ppm, 2-h dip at phase 0.36; not a circular-orbit occultation, origin not settled |
+
+**Planets D, not recovered (4)**. The catalogue epoch is not in the repository, so the epochs below come from the best box at the catalogue period.
+
+| TIC | by eye | transits in the data | reason |
+|---|---|---|---|
+| 296739893 | visible | 3 clean + 1 on the orbit-start ramp | ~2950 ppm, ~1 h; the engine reported them as 3 single dips |
+| 363548415 | marginal | 2–4 (4 at the best epoch) | ~2500 ppm box at snr ~8, single events not convincing |
+| 366411016 | not_visible | 2–3 | nothing at 1700 ppm above the noise |
+| 388811663 | not_visible | 1–3 (2 at the best epoch) | nothing convincing at 1634 ppm |
+
+**Binaries B, right period and no flag (6)**
+
+| TIC | appearance | what could catch it |
+|---|---|---|
+| 10048801 | 0.09 % flat 3-h dip on a K giant (~10.6 R☉) | stellar density: the event is far too short for that star, so these are diluted eclipses of another star. Phase 0.5 is ~5σ low on white noise but under 1σ after the noise factor |
+| 11561667 | 3.2 % flat dip, faint K dwarf, 2.7 % point scatter | none in one sector |
+| 13349647 | 1.6 % U-shaped dip on a G dwarf | ellipsoidal variation at P/2, 160–290 ppm, marginal (3.5–6σ) |
+| 13840107 | 3 % eclipse on a flaring M dwarf | shallow secondary just under threshold: ~0.35 % at phase 0.5, 1.9σ after the noise factor of 6 |
+| 14091704 | 0.14 % V-shaped 1-h dip, P = 0.765 d | V shape just under threshold (shape_ratio 1.28 against 1.3) |
+| 14614418 | 2 % flat dip, P = 0.838 d, faint G dwarf | none in one sector |
+
+**Counts.**
+- Field periodic signals: 3 eclipsing_binary, 1 variable, 1 instrumental.
+- Field dips: 10 part_of_eclipse, 3 instrumental.
+- Field variable labels: 3 variable, with the labelled period wrong on 2 of them.
+- Planets D flags: 1 understandable, 1 real_secondary, 2 false_flag, 1 unclear.
+- Planets D misses: 1 visible, 1 marginal, 2 not_visible.
+- Binaries B: 2 with no test possible in one sector, 1 that only a stellar-density check would catch, and 3 that a specific check would catch: an ellipsoidal term (no such test exists yet), and the secondary and the V shape, both just under their thresholds.
+
+None of the engine's unflagged outputs on the field is astrophysical. The only unflagged periodic signal (10363353) and all 3 unmatched dips are instrumental: a 1-day background pattern and one momentum dump. So the field gives no plausible new candidate, and no catalogue check was needed. The four flagged field signals are three real binaries and one delta Scuti star. Among planets D, two of the five binary flags come from host pulsation that the 1-day filter leaves in the curve. One missed planet (296739893) is plain to the eye but was split into single dips. Two of the six unflagged binaries cannot be told from planets in one sector, and the other four each point to a specific check for the next version: stellar density, ellipsoidal term, a secondary test with less red-noise penalty, and the V-shape threshold.
