@@ -127,12 +127,12 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     };
 
     let reading = app.group() == Group::Read;
-    let here = app.reading.history.current().entry();
+    let here = app.reading.history.entry();
     let read = column![group_name(words::GROUP_READ)]
         .extend(Place::LISTED.iter().map(|place| {
             entry(
                 words::place(place),
-                reading && *place == here,
+                reading && here.as_ref() == Some(place),
                 Message::Read(crate::wiki::Msg::Go(place.clone())),
             )
         }))

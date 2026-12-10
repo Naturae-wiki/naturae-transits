@@ -62,7 +62,7 @@ pub fn head<'a>(app: &'a App, place: &Place, t: &'static Tokens) -> El<'a> {
         _ => space().into(),
     };
     row![
-        eyebrow(words::place(place), t.faint),
+        eyebrow(app.reading.head_label(place), t.faint),
         space().width(Fill),
         browser,
         step(words::BACK, history.can_back().then_some(Msg::Back), t),

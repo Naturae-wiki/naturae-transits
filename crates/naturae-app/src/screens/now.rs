@@ -160,6 +160,8 @@ fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
             .padding([9, 18])
             .on_press(if *status == Status::Disconnected {
                 Message::ConnectAgain
+            } else if matches!(status, Status::DailyLimit { .. }) {
+                Message::Nav(crate::app::Screen::Computer)
             } else if words::opens_account_page(status) {
                 Message::OpenAccountPage
             } else {

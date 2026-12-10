@@ -17,14 +17,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use iced::advanced::layout::{Limits, Node};
 use iced::advanced::widget::operation::{Outcome, Scrollable};
-use iced::advanced::widget::{Id, Operation, operate};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, operate, tree};
+use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, mouse, renderer};
 use iced::border::{Border, Radius};
 use iced::widget::operation::AbsoluteOffset;
 use iced::widget::{
     button, column, container, mouse_area, row, rule, scrollable, space, svg, table, text,
 };
-use iced::{Alignment, Background, Fill, Length, Padding, Rectangle, Shrink, Task, Vector};
+use iced::{Alignment, Background, Fill, Length, Padding, Rectangle, Shrink, Size, Task, Vector};
 use naturae_wiki::api::{Client, valid_figure, valid_id};
 use naturae_wiki::blocks::{self, Block, Inline};
 use naturae_wiki::math::{self, Failed, Formula, Macros};
@@ -790,6 +792,127 @@ fn figure<'a>(ctx: Ctx<'a>, src: &'a str, alt: &'a str, caption: Option<&'a Cont
     all.into()
 }
 
+/// The space above and under the text of a table's row.
+const TABLE_PAD: f32 = 8.0;
+
+/// A table with a line under each of its rows, the last one too.
+struct Lined<'a> {
+    table: El<'a>,
+    columns: usize,
+    color: iced::Color,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Lined<'_> {
+    fn size(&self) -> Size<Length> {
+        self.table.as_widget().size()
+    }
+
+    fn tag(&self) -> tree::Tag {
+        self.table.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.table.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.table.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.table.as_widget().diff(tree);
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
+        self.table.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.table
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.table.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.table
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.table
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        // The table's layout holds its cells, row after row: a row ends
+        // where its tallest cell does.
+        let bounds = layout.bounds();
+        let cells: Vec<Rectangle> = layout.children().map(|cell| cell.bounds()).collect();
+        for cells in cells.chunks(self.columns.max(1)) {
+            let bottom = cells
+                .iter()
+                .map(|cell| cell.y + cell.height)
+                .fold(f32::MIN, f32::max);
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle {
+                        x: bounds.x,
+                        y: bottom + TABLE_PAD - 1.0,
+                        width: bounds.width,
+                        height: 1.0,
+                    },
+                    snap: true,
+                    ..renderer::Quad::default()
+                },
+                self.color,
+            );
+        }
+    }
+}
+
+impl<'a> From<Lined<'a>> for El<'a> {
+    fn from(lined: Lined<'a>) -> Self {
+        El::new(lined)
+    }
+}
+
 fn table_of<'a>(ctx: Ctx<'a>, head: &'a [Content], rows: &'a [Vec<Content>]) -> El<'a> {
     const SIZE: f32 = 16.0;
     let cell = move |content: &'a Content, ink: Ink| -> El<'a> {
@@ -813,12 +936,19 @@ fn table_of<'a>(ctx: Ctx<'a>, head: &'a [Content], rows: &'a [Vec<Content>]) -> 
         })
     });
     // iced 0.14's table takes the colour of its lines from the theme
-    // only: lines between rows, none between columns.
+    // and draws none under the last row: it draws none here, and
+    // `Lined` draws one under every row in the app's own colour.
     let grid = table(columns, 0..rows.len())
         .padding_x(14)
-        .padding_y(8)
+        .padding_y(TABLE_PAD)
         .separator_x(0)
-        .separator_y(1);
+        .separator_y(0);
+    let grid: El<'a> = Lined {
+        table: grid.into(),
+        columns: wide,
+        color: ctx.t.border,
+    }
+    .into();
     sideways(grid, ctx.t)
 }
 

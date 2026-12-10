@@ -226,12 +226,15 @@ pub fn campaign_progress(c: &CampaignProgress) -> (String, &'static str) {
     )
 }
 
+/// The button of the daily limit's pause: it goes to "This computer".
+pub const OPEN_COMPUTER: &str = "Open This computer";
+
 /// The button next to the pill, if any.
 pub fn action(status: &Status) -> Option<&'static str> {
     match status {
         Status::Pausing | Status::NotConnected | Status::UpdateNeeded(_) => None,
-        // The limit is changed in "This computer"; nothing to press here.
-        Status::DailyLimit { .. } => None,
+        // The limit is changed in "This computer": the way there.
+        Status::DailyLimit { .. } => Some(OPEN_COMPUTER),
         Status::Disconnected => Some("Connect again"),
         s if opens_account_page(s) => Some("Open account page"),
         Status::Paused => Some("Resume"),

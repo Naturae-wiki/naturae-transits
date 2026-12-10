@@ -117,10 +117,12 @@ pub fn lines(model: &Model) -> Lines {
 }
 
 /// Whether the button of this state pauses or resumes the work (and is
-/// not "Connect again" or "Open account page", which need the window).
+/// not "Connect again", "Open account page" or "Open This computer",
+/// which need the window).
 pub fn toggles(status: &Status) -> bool {
     text::action(status).is_some()
         && *status != Status::Disconnected
+        && !matches!(status, Status::DailyLimit { .. })
         && !text::opens_account_page(status)
 }
 

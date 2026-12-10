@@ -438,6 +438,28 @@ fn settings_keep_what_they_do_not_know() {
 // ---------------------------------------------------------------- history
 
 #[test]
+fn a_page_is_under_search_only_when_reached_from_it() {
+    let page = |id: &str| Place::Page(id.into());
+    let mut history = History::default();
+    assert_eq!(history.entry(), Some(Place::Home));
+    history.go(Place::Subject("physics".into()));
+    assert_eq!(history.entry(), Some(Place::Home));
+    // From Home or a subject: no entry of the side bar is the page's.
+    history.go(page("mechanics/energy"));
+    assert_eq!(history.entry(), None);
+    // From the search, and through the links of the page found.
+    history.go(Place::Search);
+    assert_eq!(history.entry(), Some(Place::Search));
+    history.go(page("mechanics/work"));
+    history.go(page("mechanics/power"));
+    assert_eq!(history.entry(), Some(Place::Search));
+    // Back to the page opened before the search.
+    assert!(history.back() && history.back() && history.back());
+    assert_eq!(history.current(), &page("mechanics/energy"));
+    assert_eq!(history.entry(), None);
+}
+
+#[test]
 fn history_back_and_forward() {
     let mut history = History::default();
     assert_eq!(history.current(), &Place::Home);
@@ -674,6 +696,15 @@ fn a_session_asks_only_what_the_person_opens() {
     );
     let doc = run.app.reading.reader.doc(GAS).unwrap();
     assert_eq!(doc.page.title, "Ideal gas processes");
+    // The head says the page's subject, once the site said it; the page
+    // was not reached from the search, so no entry of the side bar is lit.
+    let place = Place::Page(GAS.into());
+    assert_eq!(run.app.reading.head_label(&place), "Physics");
+    assert_eq!(
+        run.app.reading.head_label(&Place::Page("not/here".into())),
+        "Read"
+    );
+    assert_eq!(run.app.reading.history.entry(), None);
     assert!(matches!(
         run.app.reading.reader.figures[FIGURE],
         wiki::page::Figure::Ready(_)

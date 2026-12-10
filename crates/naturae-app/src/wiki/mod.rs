@@ -85,15 +85,6 @@ pub enum Place {
 impl Place {
     /// The entries of the side bar, in order.
     pub const LISTED: [Place; 3] = [Place::Home, Place::Search, Place::Saved];
-
-    /// The entry of the side bar a place belongs to: a subject and a
-    /// page are reached from Home.
-    pub fn entry(&self) -> Place {
-        match self {
-            Place::Subject(_) | Place::Page(_) => Place::Home,
-            other => other.clone(),
-        }
-    }
 }
 
 /// The most places kept to go back to.
@@ -134,6 +125,22 @@ impl History {
             self.places.drain(..extra);
         }
         self.at = self.places.len() - 1;
+    }
+
+    /// The entry of the side bar to highlight: a subject is under Home; a
+    /// page under Search when the person came to it from the search
+    /// (through other pages too), under nothing otherwise.
+    pub fn entry(&self) -> Option<Place> {
+        match self.current() {
+            Place::Subject(_) => Some(Place::Home),
+            Place::Page(_) => self.places[..self.at]
+                .iter()
+                .rev()
+                .find(|place| !matches!(place, Place::Page(_)))
+                .filter(|place| **place == Place::Search)
+                .cloned(),
+            other => Some(other.clone()),
+        }
     }
 
     pub fn can_back(&self) -> bool {
@@ -287,6 +294,17 @@ impl Reading {
             .find(|a| a.id == area)
             .map(|a| a.name.clone())
             .unwrap_or_else(|| humanise(area))
+    }
+
+    /// The label at the head of a Read screen: for a page, its subject
+    /// when the site said it.
+    pub fn head_label(&self, place: &Place) -> &str {
+        if let Place::Page(id) = place
+            && let Some(subject) = self.reader.doc(id).and_then(|d| d.page.subject.as_ref())
+        {
+            return &subject.name;
+        }
+        crate::text::place(place)
     }
 
     /// The name of a subject, by its slug.

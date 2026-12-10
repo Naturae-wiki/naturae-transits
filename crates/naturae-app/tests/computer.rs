@@ -287,7 +287,10 @@ fn daily_cap_pauses_and_resumes_after_midnight() {
     assert!(!model.status.is_running());
     assert_eq!(text::pill(&model.status), "Paused");
     assert!(text::status_line(&model).contains("download limit is reached (1 MB)"));
-    assert_eq!(text::action(&model.status), None);
+    // The way out is in This computer: the button goes there.
+    assert_eq!(text::action(&model.status), Some("Open This computer"));
+    // It needs the window: the icon's menu has nothing to resume.
+    assert_eq!(naturae_app::tray::lines(&model).toggle, None);
 
     // Later the same day: still paused.
     let end = events.last().unwrap().0;
