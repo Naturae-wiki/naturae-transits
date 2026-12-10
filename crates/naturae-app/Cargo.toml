@@ -1,17 +1,44 @@
 [package]
 name = "naturae-app"
-description = "Look-and-feel prototype of the Naturae desktop window, drawn with iced."
+description = "The Naturae desktop app: the volunteer work loop of naturae-client in a window, drawn with iced."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 publish = false
+
+[lib]
+name = "naturae_app"
+path = "src/lib.rs"
 
 [[bin]]
 name = "naturae-app"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0.105"
 iced = { version = "0.14.0", features = ["canvas", "svg", "smol"] }
+# The volunteer client (token, API, fetcher, work loop). Its features are
+# this crate's own, passed on below.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
 png = "0.18.1"
 serde_json = "1.0.157"
+# Local times on screen ("asking again at 14:32"), and the dates of the
+# protocol (already in the dependency tree).
+time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
 transit-core = { version = "0.1.0", path = "../transit-core" }
+transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
+uuid = "1.29.3"
+
+[dev-dependencies]
+# The runner's tests serve a light curve from a local bucket.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket"] }
+
+[features]
+default = ["keychain"]
+# Keep the token in the OS keychain (the command line's item, D9).
+keychain = ["naturae-client/keychain"]
+# The demo and end-to-end build: `--server`, `--bucket`, `--token-file` and
+# `--state-dir` exist and are all required (a loopback site and bucket
+# only), the keychain service is the e2e one, and the window says it works
+# against a test site. A build without it has none of these options.
+e2e = ["naturae-client/e2e"]

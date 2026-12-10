@@ -109,12 +109,16 @@ cleanup), then `e2e_app_world` builds one world and leaves it running: a
 campaign "Demo campaign on this computer" of pi Mensae, five quiet stars
 and, with `E2E_DATA_DIR`, up to `E2E_DEMO_REAL` (default 8) real light
 curves from that folder, and one linked volunteer computer whose token is
-in a file. The script then starts the program on it, built with the `e2e`
-feature, and you watch it take the stars and send the reports. When the
-stars are done the site has none left to give, and the program waits for
-one, as it would on naturae.wiki. Stop it with Ctrl-C (or close it); the
-script then stops the site, drops the database and removes its folder.
-Nothing reaches naturae.wiki, the real bucket or the OS keychain.
+in a file. The script then starts the desktop app on it, built with its
+`e2e` feature into `target/demo` (the plain build in `target/release` is
+left alone), and you watch it take the stars and send the reports. When
+the stars are done the site has none left to give, and the app waits for
+one, as it would on naturae.wiki. Quit the app (close its window) or press
+Ctrl-C; the script then stops the site, drops the database and removes its
+folder. Nothing reaches naturae.wiki, the real bucket or the OS keychain:
+that build of the app has no way to name the real site (its `--server`
+must be a loopback address and is required), and it says "test site" in
+its window.
 
 ## What it does not exercise
 

@@ -9,8 +9,12 @@
 #
 # (or E2E_SITE=<site-checkout>). See tools/e2e/README.md.
 #
-# The program is the command line `naturae-transits work`, built with the
-# `e2e` feature. Stop it with Ctrl-C. Then the script stops the site,
+# The program is the desktop app, built with its `e2e` feature into a
+# target folder of its own (target/demo), so the app in target/release
+# stays the plain build. That build works only against a test site on
+# this computer: it needs --server, --bucket, --token-file and --state-dir
+# (loopback addresses only) and says "test site" in its window. Quit it
+# (close the window) or press Ctrl-C here. Then the script stops the site,
 # drops the database and removes its temporary folder, as run.sh does.
 #
 # Environment (as for run.sh):
@@ -93,9 +97,9 @@ echo "== building the site ($site)"
 (cd "$site" && cargo build --locked)
 site_bin=${CARGO_TARGET_DIR:-$site/target}/debug/naturae
 
-echo "== building the program with the e2e feature"
-(cd "$root" && cargo build --release -p naturae-transits --features e2e)
-program=${CARGO_TARGET_DIR:-$root/target}/release/naturae-transits
+echo "== building the app with the e2e feature (in target/demo)"
+(cd "$root" && CARGO_TARGET_DIR=$root/target/demo cargo build --release -p naturae-app --features e2e)
+program=$root/target/demo/release/naturae-app
 
 echo "== building the world (a test of crates/naturae-transits/tests/e2e.rs)"
 (cd "$root" && cargo test --release -p naturae-transits --features e2e --test e2e --no-run)
@@ -130,7 +134,7 @@ done
 . "$env_file"
 grep '^\[e2e\] demo world ready' "$tmp/world.log" || true
 
-echo "== the program works against the demo world; Ctrl-C stops it"
+echo "== the app works against the demo world; quit it to end the demo"
 "$program" --server "$DEMO_SERVER" --bucket "$DEMO_BUCKET" \
-    work --token-file "$DEMO_TOKEN_FILE" --state-dir "$DEMO_STATE_DIR" || true
-echo "== the program ended; cleaning up"
+    --token-file "$DEMO_TOKEN_FILE" --state-dir "$DEMO_STATE_DIR" || true
+echo "== the app ended; cleaning up"

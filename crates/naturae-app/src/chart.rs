@@ -1,13 +1,28 @@
 //! The two plots, drawn with iced's canvas. Sizes follow the SVG of the
 //! mockup (`plot()` in build.py): same paddings, same y ranges, same marks.
+//!
+//! Nothing draws them yet: the light curve of the star shown and the fold
+//! of its strongest signal come with the preview of a downloaded file
+//! (plan, Task 6). The scan line of the prototype is gone for good (D4):
+//! the search tries periods, it does not move through time.
 
 use iced::alignment::Vertical;
-use iced::widget::canvas::{self, Cache, Frame, Geometry, LineDash, Path, Stroke, Text, gradient};
+use iced::widget::canvas::{self, Cache, Frame, Geometry, LineDash, Path, Stroke, Text};
 use iced::widget::text::Alignment as TextAlign;
 use iced::{Color, Pixels, Point, Rectangle, Renderer, Size, Theme, mouse};
 
-use crate::data::Curve;
 use crate::style::{MONO, Tokens};
+
+/// A light curve ready to draw.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Curve {
+    /// (day since the first measurement, brightness change in ppm)
+    pub full: Vec<(f32, f32)>,
+    /// (hours from the dip centre, brightness change in ppm)
+    pub fold: Vec<(f32, f32)>,
+    /// Days of the expected dips of the strongest signal.
+    pub transits: Vec<f32>,
+}
 
 /// Caches for the parts of the charts that do not move. They are cleared
 /// when the palette changes.
@@ -92,13 +107,11 @@ fn label(frame: &mut Frame, content: &str, at: Point, color: Color, align: TextA
     });
 }
 
-/// The big chart: the whole sector, the dips, the scan line.
+/// The big chart: the whole sector and the dips.
 pub struct LightChart<'a> {
     pub curve: &'a Curve,
     pub tokens: &'a Tokens,
     pub caches: &'a Caches,
-    /// Position of the scan line, 0 to 1 across the plot.
-    pub scan: f32,
 }
 
 const FULL_Y: (f32, f32) = (-350.0, 210.0);
@@ -185,24 +198,6 @@ impl<Message> canvas::Program<Message> for LightChart<'_> {
             }
         });
 
-        // The scan line and its fading band; redrawn on every frame.
-        let mut frame = Frame::new(renderer, bounds.size());
-        let sx = crisp(s.pad.l + self.scan * (s.size.width - s.pad.l - s.pad.r));
-        let band = 150.0;
-        let fade = gradient::Linear::new(Point::new(sx - band, 0.0), Point::new(sx, 0.0))
-            .add_stop(0.0, Color { a: 0.0, ..t.blue })
-            .add_stop(1.0, Color { a: 0.16, ..t.blue });
-        frame.fill_rectangle(
-            Point::new(sx - band, s.top()),
-            Size::new(band, s.bottom() - s.top()),
-            fade,
-        );
-        frame.stroke(
-            &Path::line(Point::new(sx, s.top()), Point::new(sx, s.bottom())),
-            Stroke::default().with_color(t.blue).with_width(1.0),
-        );
-        let scan = frame.into_geometry();
-
         // In front: the measurements and the day labels.
         let front = self.caches.front.draw(renderer, bounds.size(), |frame| {
             let dot = Color { a: 0.8, ..t.dot };
@@ -221,11 +216,12 @@ impl<Message> canvas::Program<Message> for LightChart<'_> {
             }
         });
 
-        vec![back, scan, front]
+        vec![back, front]
     }
 }
 
-/// The small chart in the "best match" card: all dips folded on one period.
+/// The small chart in the "strongest signal" card: all dips folded on one
+/// period.
 pub struct FoldChart<'a> {
     pub curve: &'a Curve,
     pub tokens: &'a Tokens,
