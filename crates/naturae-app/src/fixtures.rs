@@ -4,17 +4,26 @@
 //! [`Model`], up to the moment a state needs, plus the few events a run of
 //! three stars does not have (a pause, computing switched off, an error).
 //! No clock, no network: the same state gives the same screen.
+//!
+//! A recording keeps each light-curve file as its SHA-256, not its bytes.
+//! [`known_curve`] finds the bytes again for the files of the recorded run
+//! that can be had without storing them: pi Mensae is the engine's own test
+//! file, and the quiet stars are made by the same code as the harness's
+//! (`quiet_star` in the end-to-end harness), seed for seed. A file it does
+//! not know comes back empty, and the screen says it could not be read.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use naturae_client::events::{Event, LoopError, WaitReason};
 use naturae_client::record::{Record, Recorded};
 use naturae_client::work::Summary;
 use time::{Duration, OffsetDateTime, UtcOffset};
-use transit_protocol::MeResponse;
+use transit_protocol::{MeResponse, sha256_hex};
 
 use crate::model::Model;
+use crate::preview::{self, StarCurves};
 
 /// The recorded run, as the repository holds it.
 pub const EVENTS: &str = concat!(
@@ -23,7 +32,7 @@ pub const EVENTS: &str = concat!(
 );
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 13] = [
+pub const STATES: [(&str, &str); 15] = [
     ("not-connected", "no token on this computer"),
     (
         "first-star",
@@ -39,6 +48,14 @@ pub const STATES: [(&str, &str); 13] = [
     ),
     ("signals", "the last finished star has signals"),
     ("no-signal", "the last finished star has none"),
+    (
+        "sectors",
+        "a star of two sectors (two recorded stars put together)",
+    ),
+    (
+        "resumed",
+        "the last star was picked up from an earlier run: no curve",
+    ),
     (
         "waiting",
         "the site has no star to give; the last one stays",
@@ -77,13 +94,9 @@ impl Recording {
         Self::load(Path::new(EVENTS))
     }
 
-    /// The events, with the light-curve bytes left out (nothing here draws
-    /// a curve yet).
+    /// The events, with the light-curve bytes that [`known_curve`] finds.
     pub fn events(&self) -> Vec<(OffsetDateTime, Event)> {
-        self.records
-            .iter()
-            .map(|r| (r.at, r.event(&|_| None)))
-            .collect()
+        events_of(&self.records)
     }
 }
 
@@ -128,11 +141,225 @@ fn after(records: &[Record], kind: &str, star: Option<usize>, n: usize) -> usize
         .map_or(records.len(), |(i, _)| i + 1)
 }
 
-/// Replays `events` into `model`.
+fn events_of(records: &[Record]) -> Vec<(OffsetDateTime, Event)> {
+    records
+        .iter()
+        .map(|r| (r.at, r.event(&known_curve)))
+        .collect()
+}
+
+/// The bytes of a light curve of the recorded run, by SHA-256: the files
+/// that can be made again or are in the repository already. Made once.
+pub fn known_curve(sha256: &str) -> Option<Arc<[u8]>> {
+    static KNOWN: OnceLock<HashMap<String, Arc<[u8]>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| {
+        let mut files: Vec<Vec<u8>> = Vec::new();
+        if let Ok(bytes) = std::fs::read(PI_MEN) {
+            files.push(bytes);
+        }
+        // `quiet(n)` of the end-to-end scenarios: TIC 990000000 + n, sector
+        // n % 20 + 3, seed 1000 + n; the recorded run used 31 and 32.
+        for n in [31u64, 32] {
+            files.push(quiet_star(990_000_000 + n, (n % 20) as u16 + 3, 1000 + n));
+        }
+        files
+            .into_iter()
+            .map(|bytes| (sha256_hex(&bytes), Arc::from(bytes)))
+            .collect()
+    });
+    known.get(sha256).cloned()
+}
+
+/// pi Mensae in sector 1, the engine's own test file.
+const PI_MEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../transit-core/tests/fixtures/pimen_s0001_lc.fits"
+);
+
+/// A star with nothing to find, byte for byte as the end-to-end harness
+/// writes it: 27 days of 2-minute points of flat flux with Gaussian noise
+/// (the engine's `synth::flat_curve`), as a minimal FITS light curve.
+pub fn quiet_star(tic: u64, sector: u16, seed: u64) -> Vec<u8> {
+    fn card(text: &str) -> Vec<u8> {
+        let mut card = text.as_bytes().to_vec();
+        card.resize(80, b' ');
+        card
+    }
+    fn pad(mut bytes: Vec<u8>, fill: u8) -> Vec<u8> {
+        while !bytes.len().is_multiple_of(2880) {
+            bytes.push(fill);
+        }
+        bytes
+    }
+    fn header(cards: &[String]) -> Vec<u8> {
+        let mut out: Vec<u8> = cards.iter().flat_map(|c| card(c)).collect();
+        out.extend(card("END"));
+        pad(out, b' ')
+    }
+    let curve = transit_core::synth::flat_curve(1500.0, 27.0, 2.0, 5e-4, seed);
+    let rows = curve.time.len();
+    let mut data = Vec::with_capacity(rows * 20);
+    for i in 0..rows {
+        data.extend_from_slice(&curve.time[i].to_be_bytes());
+        data.extend_from_slice(&((curve.flux[i] * 10_000.0) as f32).to_be_bytes());
+        data.extend_from_slice(&((curve.flux_err[i] * 10_000.0) as f32).to_be_bytes());
+        data.extend_from_slice(&0i32.to_be_bytes());
+    }
+    let mut bytes = header(&[
+        "SIMPLE  =                    T".into(),
+        "BITPIX  =                    8".into(),
+        "NAXIS   =                    0".into(),
+        "EXTEND  =                    T".into(),
+        format!("TICID   = {tic:>20}"),
+        format!("SECTOR  = {sector:>20}"),
+    ]);
+    let columns = [
+        ("TIME", "D"),
+        ("PDCSAP_FLUX", "E"),
+        ("PDCSAP_FLUX_ERR", "E"),
+        ("QUALITY", "J"),
+    ];
+    let mut cards = vec![
+        "XTENSION= 'BINTABLE'".to_string(),
+        "BITPIX  =                    8".into(),
+        "NAXIS   =                    2".into(),
+        format!("NAXIS1  = {:>20}", 20),
+        format!("NAXIS2  = {rows:>20}"),
+        "PCOUNT  =                    0".into(),
+        "GCOUNT  =                    1".into(),
+        format!("TFIELDS = {:>20}", columns.len()),
+    ];
+    for (i, (name, form)) in columns.iter().enumerate() {
+        cards.push(format!("{:<8}= '{name}'", format!("TTYPE{}", i + 1)));
+        cards.push(format!("{:<8}= '1{form}'", format!("TFORM{}", i + 1)));
+    }
+    bytes.extend(header(&cards));
+    bytes.extend(pad(data, 0));
+    bytes
+}
+
+/// The curves of `files`, read once per set of files (the same recorded
+/// files are replayed by many states).
+fn curves_of(files: &[(u16, Arc<[u8]>)]) -> Arc<StarCurves> {
+    type Read = HashMap<Vec<(u16, String)>, Arc<StarCurves>>;
+    static READ: OnceLock<Mutex<Read>> = OnceLock::new();
+    let key: Vec<(u16, String)> = files.iter().map(|(s, b)| (*s, sha256_hex(b))).collect();
+    let read = READ.get_or_init(Default::default);
+    if let Some(curves) = read.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Arc::clone(curves);
+    }
+    let curves = Arc::new(preview::star_curves(files));
+    read.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, Arc::clone(&curves));
+    curves
+}
+
+/// Replays `events` into `model`, as the window does: the curves of each
+/// download are read when it arrives (here at once, on this thread).
 pub fn replay(model: &mut Model, events: &[(OffsetDateTime, Event)]) {
     for (at, event) in events {
         model.apply(event, *at);
+        if let Event::Downloaded { id, files, .. } = event {
+            model.curves_ready(*id, curves_of(files));
+        }
     }
+}
+
+/// The records of one star (the `star`-th claim), without its claim and
+/// download: as the loop reports a star it picks up from an earlier run.
+fn resumed(records: &[Record], star: usize) -> Vec<Record> {
+    let id = records.iter().filter_map(|r| match &r.event {
+        Recorded::Claimed { id, .. } => Some(*id),
+        _ => None,
+    });
+    let Some(id) = id.into_iter().nth(star) else {
+        return Vec::new();
+    };
+    records
+        .iter()
+        .filter(|r| match &r.event {
+            Recorded::Searching { id: i, .. }
+            | Recorded::Analysed { id: i, .. }
+            | Recorded::Sent { id: i, .. } => *i == id,
+            Recorded::Recovered { .. } => true,
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// One star of two sectors, put together from the first two stars of the
+/// recording: the first star's TIC and claim, both stars' files, and one
+/// report holding both reports' sectors and signals. The engine searches
+/// each sector on its own, so each sector's part is the engine's own.
+fn two_sectors(records: &[Record]) -> Result<Vec<Record>, String> {
+    let as_value = |r: &Record| serde_json::to_value(r).map_err(|e| e.to_string());
+    let of_kind = |kind: &str, star: usize| -> Result<serde_json::Value, String> {
+        let i = after(records, kind, Some(star), 0);
+        let r = records.get(i.wrapping_sub(1)).ok_or(format!("no {kind}"))?;
+        as_value(r)
+    };
+    let mut claimed = of_kind("claimed", 0)?;
+    let mut downloading = of_kind("downloading", 0)?;
+    let mut downloaded = of_kind("downloaded", 0)?;
+    let searching = of_kind("searching", 0)?;
+    let mut analysed = of_kind("analysed", 0)?;
+    let sent = of_kind("sent", 0)?;
+    let other_download = of_kind("downloaded", 1)?;
+    let other_analysed = of_kind("analysed", 1)?;
+
+    let other_sectors = other_download["event"]["files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut sectors: Vec<u64> = Vec::new();
+    for file in downloaded["event"]["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(&other_sectors)
+    {
+        sectors.extend(file["sector"].as_u64());
+    }
+    claimed["event"]["sectors"] = sectors.clone().into();
+    downloading["event"]["sectors"] = sectors.into();
+    let files = downloaded["event"]["files"]
+        .as_array_mut()
+        .ok_or("no files")?;
+    files.extend(other_sectors);
+    let both = downloaded["event"]["bytes"].as_u64().unwrap_or(0)
+        + other_download["event"]["bytes"].as_u64().unwrap_or(0);
+    downloaded["event"]["bytes"] = both.into();
+
+    let parse = |v: &serde_json::Value| -> Result<serde_json::Value, String> {
+        serde_json::from_str(v["event"]["report"].as_str().ok_or("no report")?)
+            .map_err(|e| e.to_string())
+    };
+    let mut report = parse(&analysed)?;
+    let other = parse(&other_analysed)?;
+    for key in ["sectors", "periodic", "dips", "variables"] {
+        let more = other[key].as_array().cloned().unwrap_or_default();
+        report[key]
+            .as_array_mut()
+            .ok_or(format!("no {key}"))?
+            .extend(more);
+    }
+    let signals = report["periodic"].as_array().map_or(0, Vec::len)
+        + report["dips"].as_array().map_or(0, Vec::len);
+    analysed["event"]["report"] = report.to_string().into();
+    analysed["event"]["signals"] = signals.into();
+    let wall = analysed["event"]["wall_seconds"].as_f64().unwrap_or(0.0)
+        + other_analysed["event"]["wall_seconds"]
+            .as_f64()
+            .unwrap_or(0.0);
+    analysed["event"]["wall_seconds"] = wall.into();
+
+    let mut out = vec![records[0].clone()];
+    for v in [claimed, downloading, downloaded, searching, analysed, sent] {
+        out.push(serde_json::from_value(v).map_err(|e| e.to_string())?);
+    }
+    Ok(out)
 }
 
 /// The model of a named state (see [`STATES`]).
@@ -162,6 +389,17 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
     }
     match state {
         "not-connected" => model.not_connected(),
+        "sectors" | "resumed" => {
+            let records = if state == "sectors" {
+                two_sectors(records)?
+            } else {
+                resumed(records, 0)
+            };
+            let events = events_of(&records);
+            replay(&mut model, &events);
+            let last = events.last().map(|(at, _)| *at).unwrap_or(start);
+            later(&mut model, last);
+        }
         "first-star" => replay(
             &mut model,
             &events[..after(records, "downloading", Some(0), 0)],

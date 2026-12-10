@@ -13,6 +13,8 @@ pub mod chart;
 pub mod fixtures;
 pub mod mark;
 pub mod model;
+pub mod preview;
+pub mod report_view;
 pub mod runner;
 pub mod screens;
 pub mod style;

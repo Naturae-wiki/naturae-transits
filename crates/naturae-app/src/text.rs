@@ -5,6 +5,8 @@
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::brand::PRODUCT_NAME;
+use transit_core::Flag;
+
 use crate::model::{Count, Link, Model, Source, Status, Step};
 
 /// The sentence that goes with every star and signal (plan, global
@@ -218,6 +220,110 @@ pub fn link_line(model: &Model) -> String {
         Link::Disconnected => "disconnected",
     };
     format!("{device} · {state}")
+}
+
+/// A flag of a periodic signal in words: what the engine saw, and what it
+/// often means. Never a verdict.
+pub fn flag(f: Flag) -> &'static str {
+    match f {
+        Flag::OddEvenMismatch => {
+            "Odd and even dips differ in depth: often two stars eclipsing each other."
+        }
+        Flag::SecondaryEclipse => {
+            "A second, shallower dip halfway between: often two stars eclipsing each other."
+        }
+        Flag::VShaped => "The dips are V-shaped, not flat: often a grazing eclipse of two stars.",
+        Flag::TooDeep => "The dips are very deep: more often a star than anything smaller.",
+        Flag::NearGaps => "The dips fall near gaps in the measurements.",
+        Flag::FewTransits => "Only a few dips were seen.",
+        Flag::PhaseLocked => {
+            "The brightness also changes in step with the period: often two stars close together."
+        }
+    }
+}
+
+/// A relative depth as a percentage with three significant digits:
+/// 0.000248 -> "0.0248 %".
+pub fn percent(depth: f64) -> String {
+    let p = depth * 100.0;
+    let decimals = if p >= 1.0 {
+        2
+    } else if p >= 0.1 {
+        3
+    } else {
+        4
+    };
+    format!("{p:.decimals$} %")
+}
+
+/// The period range the search tries, while it runs (plan, D2): a range,
+/// never a count of trials.
+pub fn trying_periods(lo: f64, hi: f64) -> String {
+    format!("trying periods from {lo:.1} to {hi:.1} days")
+}
+
+/// Under "No repeating dip in this star.": the single dips and the
+/// star's own variation, from the report, when it has them.
+pub fn no_signal_detail(single_dips: usize, varies_every: Option<f64>) -> Option<String> {
+    let mut parts = Vec::new();
+    if single_dips > 0 {
+        parts.push(plural(single_dips as u64, "single dip", "single dips"));
+    }
+    if let Some(days) = varies_every {
+        parts.push(format!(
+            "its brightness varies by itself (every {days:.1} days)"
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// Under the marks of a periodic signal.
+pub fn pattern_legend(period_days: f64) -> String {
+    format!("where a {period_days:.2}-day pattern would dip")
+}
+
+/// Under the mark of a single dip.
+pub const SINGLE_DIP_LEGEND: &str = "a single dip";
+
+/// The dotted line at the depth of the pattern.
+pub fn depth_legend(depth: f64) -> String {
+    format!("its depth, {}", percent(depth))
+}
+
+/// Where the chart would be, when there is no curve to draw.
+pub mod chart {
+    pub const NOTHING_YET: &str = "Nothing to draw yet.";
+    pub const READING: &str = "Reading the light curve.";
+    pub const RESUMED: &str = "This star was picked up from the files an earlier run kept, \
+                               so its light curve never reached the app and cannot be drawn. \
+                               The numbers below come from its report.";
+    pub const NO_SIGNAL: &str = "No repeating dip found in this sector.";
+    pub const NO_REPORT: &str = "The report could not be read here, so nothing is marked.";
+
+    pub fn too_few(sector: u16) -> String {
+        format!("Sector {sector} has too few good measurements to draw or to search.")
+    }
+
+    pub fn unreadable(sector: u16, why: &str) -> String {
+        format!("The file of sector {sector} could not be read: {why}.")
+    }
+
+    pub fn not_downloaded(sector: u16) -> String {
+        format!("No file of sector {sector} reached the app.")
+    }
+
+    /// Under the folded curve.
+    /// The sector is named when the star has several.
+    pub fn folded(dips: u32, period_days: f64, sector: Option<u16>) -> String {
+        let mut line = format!(
+            "{} folded on {period_days:.2} days",
+            super::plural(u64::from(dips), "dip", "dips")
+        );
+        if let Some(sector) = sector {
+            line.push_str(&format!(", sector {sector}"));
+        }
+        line
+    }
 }
 
 #[cfg(test)]

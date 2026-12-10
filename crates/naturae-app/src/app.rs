@@ -6,6 +6,7 @@
 //! update the [`Model`], which the screens draw.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::window::{self, Screenshot};
@@ -16,7 +17,8 @@ use transit_protocol::MeResponse;
 
 use crate::brand::PRODUCT_NAME;
 use crate::mark;
-use crate::model::{Model, Status};
+use crate::model::{Curves, Model, Status};
+use crate::preview::{self, SectorCurve, StarCurves};
 use crate::runner::{self, Control, FromLoop, MeFailure, Setup};
 use crate::style::Mode;
 use crate::text;
@@ -74,6 +76,8 @@ pub struct Options {
     pub mode: Option<Mode>,
     /// The time of the brand mark in a screenshot.
     pub at: Option<f32>,
+    /// The window's size in a screenshot; the usual size otherwise.
+    pub size: Option<Size>,
     pub launched: Instant,
     /// The local time zone, read at start-up while the program had one
     /// thread (the `time` crate refuses later on some systems).
@@ -101,6 +105,9 @@ pub struct App {
     quitting: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
+    /// What the chart caches hold: the star shown, its sector, and whether
+    /// its curves were read. A change clears them.
+    drawn: Option<(uuid::Uuid, Option<u16>, bool)>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +116,10 @@ pub enum Message {
     Token(Result<Option<String>, String>),
     Loop(u64, FromLoop),
     Me(Result<MeResponse, MeFailure>),
+    /// The curves of a downloaded star were read.
+    Curves(uuid::Uuid, Arc<StarCurves>),
+    /// The person chose a sector of the star shown.
+    ShowSector(u16),
     Tick,
     TogglePause,
     Nav(Screen),
@@ -119,11 +130,15 @@ pub enum Message {
     Shot(Screenshot),
 }
 
+/// The main window's usual size, and the smallest it may be made.
+pub const SIZE: Size = Size::new(1180.0, 760.0);
+pub const MIN_SIZE: Size = Size::new(980.0, 640.0);
+
 /// The main window.
 pub fn window_settings() -> window::Settings {
     window::Settings {
-        size: Size::new(1180.0, 760.0),
-        min_size: Some(Size::new(980.0, 640.0)),
+        size: SIZE,
+        min_size: Some(MIN_SIZE),
         exit_on_close_request: false,
         #[cfg(target_os = "macos")]
         platform_specific: window::settings::PlatformSpecific {
@@ -164,7 +179,10 @@ impl App {
                 start: options.launched,
             },
         };
-        let (_, open) = window::open(window_settings());
+        let (_, open) = window::open(window::Settings {
+            size: options.size.unwrap_or(SIZE),
+            ..window_settings()
+        });
         let mut tasks = vec![open.map(Message::Opened)];
         if options.mode.is_none() && screenshot.is_none() {
             tasks.push(system::theme().map(Message::SystemMode));
@@ -193,6 +211,7 @@ impl App {
             quitting: false,
             screenshot,
             frames: 0,
+            drawn: None,
         };
         (app, Task::batch(tasks))
     }
@@ -262,6 +281,27 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.sync_caches();
+        task
+    }
+
+    /// Clears the chart caches when what they hold is no longer on screen.
+    fn sync_caches(&mut self) {
+        let drawn = self.model.shown().map(|star| {
+            (
+                star.id,
+                self.model.sector_shown(),
+                matches!(star.curves, Curves::Ready(_)),
+            )
+        });
+        if drawn != self.drawn {
+            self.drawn = drawn;
+            self.caches.clear();
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Opened(_) => {}
             Message::Token(Ok(Some(token))) => {
@@ -280,6 +320,13 @@ impl App {
                     FromLoop::Event(event) => {
                         let sent = matches!(event, Event::Sent { .. });
                         self.model.apply(&event, now());
+                        if let Event::Downloaded { id, files, .. } = event {
+                            // Read off the window's thread: tens of
+                            // milliseconds per sector.
+                            return Task::perform(read_curves(files), move |curves| {
+                                Message::Curves(id, curves)
+                            });
+                        }
                         if sent {
                             self.sent_since_me = true;
                             if self.me_due() {
@@ -299,6 +346,8 @@ impl App {
             Message::Me(Ok(me)) => self.model.me_arrived(me),
             Message::Me(Err(MeFailure::Offline)) => self.model.me_failed_offline(),
             Message::Me(Err(MeFailure::Refused)) => {}
+            Message::Curves(id, curves) => self.model.curves_ready(id, curves),
+            Message::ShowSector(sector) => self.model.show_sector(sector),
             Message::Tick => {
                 self.model.tick(now());
                 if self.me_due() {
@@ -388,6 +437,26 @@ impl App {
             Mode::Day => iced::Theme::Light,
         }
     }
+}
+
+/// Reads the downloaded files of a star on a thread of its own. A panic
+/// there (a file the reader trips on) becomes "could not be read".
+fn read_curves(
+    files: Vec<(u16, Arc<[u8]>)>,
+) -> impl Future<Output = Arc<StarCurves>> + Send + 'static {
+    runner::blocking(move || {
+        let sectors: Vec<u16> = files.iter().map(|(s, _)| *s).collect();
+        let curves =
+            std::panic::catch_unwind(|| preview::star_curves(&files)).unwrap_or_else(|_| {
+                StarCurves {
+                    sectors: sectors
+                        .into_iter()
+                        .map(|s| (s, SectorCurve::Unreadable("the reader failed".into())))
+                        .collect(),
+                }
+            });
+        Arc::new(curves)
+    })
 }
 
 fn save_png(path: &std::path::Path, shot: &Screenshot) -> Result<(), Box<dyn std::error::Error>> {

@@ -7,12 +7,17 @@
 //! what this app saw since it opened. Where a source is missing the model
 //! says so ([`Count`]), and the screens put words there, never a number.
 
+use std::sync::Arc;
+
 use naturae_client::events::{Event, LoopError, WaitReason};
 use naturae_client::work::Summary;
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 use transit_core::Report;
 use transit_protocol::{CampaignProgress, MeResponse};
 use uuid::Uuid;
+
+use crate::preview::StarCurves;
+use crate::report_view;
 
 /// The shortest time a finished star stays on screen before a newer one
 /// takes its place (D3): one star takes seconds, and a screen that changed
@@ -86,6 +91,18 @@ pub enum Step {
     Send,
 }
 
+/// The light curves of a star, as far as the app has them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Curves {
+    /// Downloaded; the app is reading the files (off the window's thread).
+    Reading,
+    /// Read: one curve (or the reason there is none) per file.
+    Ready(Arc<StarCurves>),
+    /// Picked up from the files an earlier run kept: the loop did not
+    /// download it in this run, so its bytes never reached the app.
+    Resumed,
+}
+
 /// A star this computer holds and has not finished.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InHand {
@@ -102,6 +119,8 @@ pub struct InHand {
     /// `Downloaded`: the size of the files, and the sectors with none.
     pub bytes: Option<u64>,
     pub missing: Vec<u16>,
+    /// The curves of the downloaded files.
+    pub curves: Curves,
 }
 
 /// A star whose report is finished (`Analysed`).
@@ -121,6 +140,10 @@ pub struct Finished {
     pub campaign: Option<String>,
     /// The site took it (`Sent`).
     pub sent: bool,
+    /// Its light curves, for the chart (never a source of the report).
+    pub curves: Curves,
+    /// Picked up from the files of an earlier run.
+    pub resumed: bool,
 }
 
 /// The finished star on screen, and since when.
@@ -190,6 +213,9 @@ pub struct Model {
     pub sent_since_me: u64,
     /// The campaign of the last star claimed, as the site named it.
     pub last_campaign: Option<String>,
+    /// The sector the person chose to see, for the star shown; `None`
+    /// opens on [`report_view::first_sector`].
+    pub sector: Option<u16>,
 }
 
 impl Model {
@@ -210,6 +236,7 @@ impl Model {
             analysed_here: 0,
             sent_since_me: 0,
             last_campaign: None,
+            sector: None,
         }
     }
 
@@ -226,6 +253,7 @@ impl Model {
         let ready = self.shown.as_ref().is_none_or(|s| now - s.since >= HOLD);
         if ready && let Some(star) = self.next.take() {
             self.shown = Some(Shown { star, since: now });
+            self.sector = None;
         }
     }
 
@@ -288,6 +316,7 @@ impl Model {
                 star.bytes = Some(*bytes);
                 star.missing = missing.clone();
                 star.resumed = false;
+                star.curves = Curves::Reading;
                 star.step = Step::Search;
                 working(self);
             }
@@ -298,6 +327,7 @@ impl Model {
                     // No download this run: the files were kept from an
                     // earlier one, and the app never saw them.
                     star.resumed = true;
+                    star.curves = Curves::Resumed;
                 }
                 star.step = Step::Search;
                 working(self);
@@ -310,7 +340,11 @@ impl Model {
                 report,
                 experimental,
             } => {
-                let campaign = self.star(*id).and_then(|s| s.campaign.clone());
+                let held = self.star(*id);
+                let campaign = held.and_then(|s| s.campaign.clone());
+                let (curves, resumed) = held
+                    .map(|s| (s.curves.clone(), s.resumed))
+                    .unwrap_or((Curves::Resumed, true));
                 if let Some(star) = self.in_hand.iter_mut().find(|s| s.id == *id) {
                     star.step = Step::Send;
                 }
@@ -325,6 +359,8 @@ impl Model {
                     report: serde_json::from_str(report).ok(),
                     campaign,
                     sent: false,
+                    curves,
+                    resumed,
                 };
                 self.next = Some(finished);
                 self.tick(now);
@@ -419,6 +455,28 @@ impl Model {
         }
     }
 
+    /// The curves of star `id` were read. They go wherever that star is:
+    /// in hand, waiting for its turn, or on screen.
+    pub fn curves_ready(&mut self, id: Uuid, curves: Arc<StarCurves>) {
+        for star in self.in_hand.iter_mut().filter(|s| s.id == id) {
+            star.curves = Curves::Ready(Arc::clone(&curves));
+        }
+        for star in self
+            .shown
+            .iter_mut()
+            .map(|s| &mut s.star)
+            .chain(self.next.iter_mut())
+            .filter(|s| s.id == id)
+        {
+            star.curves = Curves::Ready(Arc::clone(&curves));
+        }
+    }
+
+    /// The person chose a sector of the star shown.
+    pub fn show_sector(&mut self, sector: u16) {
+        self.sector = Some(sector);
+    }
+
     fn star(&self, id: Uuid) -> Option<&InHand> {
         self.in_hand.iter().find(|s| s.id == id)
     }
@@ -437,6 +495,7 @@ impl Model {
             resumed: false,
             bytes: None,
             missing: Vec::new(),
+            curves: Curves::Reading,
         });
         self.in_hand.last_mut().expect("just pushed")
     }
@@ -537,11 +596,25 @@ impl Model {
     }
 }
 
-/// The strongest periodic signal of a report: the one with the highest
-/// signal-to-noise ratio. `None` when the report has no periodic signal.
-pub fn strongest(report: &Report) -> Option<&transit_core::PeriodicSignal> {
-    report
-        .periodic
-        .iter()
-        .max_by(|a, b| a.snr.total_cmp(&b.snr))
+impl Model {
+    /// The sector of the star shown whose curve is on screen: the one the
+    /// person chose, else that of the strongest signal, else the first.
+    pub fn sector_shown(&self) -> Option<u16> {
+        let star = self.shown()?;
+        let sectors: Vec<u16> = match &star.curves {
+            Curves::Ready(c) => c.sector_list(),
+            _ => star
+                .report
+                .as_ref()
+                .map(|r| r.sectors.iter().map(|s| s.sector).collect())
+                .unwrap_or_default(),
+        };
+        if let Some(chosen) = self.sector.filter(|s| sectors.contains(s)) {
+            return Some(chosen);
+        }
+        match &star.curves {
+            Curves::Ready(c) => report_view::first_sector(star.report.as_ref(), c),
+            _ => sectors.first().copied(),
+        }
+    }
 }

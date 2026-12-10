@@ -107,7 +107,7 @@ fn three_stars_replayed_event_by_event() {
     assert_eq!(star.tic, 261136679);
     let report = star.report.as_ref().expect("the report reads");
     assert!(!report.periodic.is_empty());
-    let strongest = naturae_app::model::strongest(report).unwrap();
+    let strongest = naturae_app::report_view::Strongest::from_report(report).unwrap();
     assert!(report.periodic.iter().all(|s| s.snr <= strongest.snr));
 }
 

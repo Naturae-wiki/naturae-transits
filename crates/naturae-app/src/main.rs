@@ -3,14 +3,15 @@
 //! Usage:
 //!   naturae-app [--theme night|day]
 //!   naturae-app --screenshot OUT.png --fixture STATE [--events FILE.jsonl]
-//!               [--theme night|day] [--at SECONDS]
+//!               [--theme night|day] [--at SECONDS] [--size WIDTHxHEIGHT]
 //!   naturae-app --mark-sheet
 //!
 //! Without options the app works for naturae.wiki with this computer's
 //! token from the OS keychain (the command line's, D9) and its state
 //! folder. `--screenshot` draws one state of a recorded run (no network),
 //! saves a PNG made by iced itself, and quits; `--at` sets the time of the
-//! brand mark's animation in it. `--mark-sheet` shows only the brand mark.
+//! brand mark's animation in it, and `--size` the window's size in points
+//! (1180x760 by default; at least the smallest the window allows). `--mark-sheet` shows only the brand mark.
 //!
 //! The demo build (feature `e2e`) works only against a site and a bucket on
 //! this computer: it needs `--server`, `--bucket`, `--token-file` and
@@ -27,7 +28,7 @@ use naturae_app::{brand, view};
 use time::UtcOffset;
 
 const USAGE: &str = "usage: naturae-app [--theme night|day]
-       naturae-app --screenshot OUT.png --fixture STATE [--events FILE.jsonl] [--theme night|day] [--at SECONDS]
+       naturae-app --screenshot OUT.png --fixture STATE [--events FILE.jsonl] [--theme night|day] [--at SECONDS] [--size WxH]
        naturae-app --mark-sheet";
 
 #[cfg(feature = "e2e")]
@@ -41,6 +42,7 @@ struct Args {
     fixture: Option<String>,
     events: Option<PathBuf>,
     at: Option<f32>,
+    size: Option<iced::Size>,
     mark_sheet: bool,
     #[cfg(feature = "e2e")]
     server: Option<String>,
@@ -80,6 +82,18 @@ fn parse_args() -> Result<Args, String> {
                 let at = value("seconds")?.parse::<f32>().ok();
                 args.at = Some(at.filter(|v| *v >= 0.0).ok_or("--at takes seconds")?);
             }
+            "--size" => {
+                let v = value("a size")?;
+                let min = naturae_app::app::MIN_SIZE;
+                let size = v
+                    .split_once('x')
+                    .and_then(|(w, h)| Some(iced::Size::new(w.parse().ok()?, h.parse().ok()?)))
+                    .filter(|s: &iced::Size| s.width >= min.width && s.height >= min.height);
+                args.size = Some(size.ok_or(format!(
+                    "--size takes WIDTHxHEIGHT, at least {}x{}",
+                    min.width, min.height
+                ))?);
+            }
             "--mark-sheet" => args.mark_sheet = true,
             #[cfg(feature = "e2e")]
             "--server" => args.server = Some(value("an address")?),
@@ -96,8 +110,10 @@ fn parse_args() -> Result<Args, String> {
     if args.screenshot.is_some() != args.fixture.is_some() {
         return Err("--screenshot and --fixture go together".into());
     }
-    if (args.at.is_some() || args.events.is_some()) && args.screenshot.is_none() {
-        return Err("--at and --events only work with --screenshot".into());
+    if (args.at.is_some() || args.events.is_some() || args.size.is_some())
+        && args.screenshot.is_none()
+    {
+        return Err("--at, --events and --size only work with --screenshot".into());
     }
     Ok(args)
 }
@@ -201,6 +217,7 @@ fn main() -> iced::Result {
         start,
         mode: args.mode,
         at: args.at,
+        size: args.size,
         launched,
         offset,
         demo: cfg!(feature = "e2e"),

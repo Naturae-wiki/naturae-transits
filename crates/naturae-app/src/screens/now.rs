@@ -3,15 +3,22 @@
 //! the plan's "Honest content" table: it shows what its source gives, and
 //! says so in words when the source has nothing.
 //!
-//! The light curve and the fold of the strongest signal are drawn by a
-//! later version (plan, Task 6); until then their places say so.
+//! The chart is the light curve of the star shown, from the bytes the loop
+//! downloaded (the same the engine read), cleaned and binned by the app;
+//! its marks and the fold of the strongest signal come only from the
+//! finished report.
 
 use iced::border::{Border, Radius};
-use iced::widget::{button, column, container, rich_text, row, space, span, text};
-use iced::{Alignment, Background, Color, Fill, FillPortion, Padding};
+use iced::widget::{
+    button, canvas, column, container, responsive, rich_text, row, space, span, text,
+};
+use iced::{Alignment, Background, Color, Fill, FillPortion, Length, Padding};
 
 use crate::app::{App, Message};
-use crate::model::{Count, Finished, InHand, Model, Status, Step, strongest};
+use crate::chart::{FoldChart, Glyph, GlyphMark, Guide, LightChart, Plot};
+use crate::model::{Count, Curves, Finished, InHand, Model, Status, Step};
+use crate::preview::{self, Preview, SectorCurve};
+use crate::report_view::{self, Marks, Strongest};
 use crate::style::{LIVE, LIVE_RING, NOW_RING, SANS_MEDIUM, SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, card, eyebrow, eyebrow_wrapping, note, ring_dot};
@@ -21,8 +28,8 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     column![
         head(model, t),
         now_line(model, t),
-        star_card(model, t),
-        bottom_row(model, t)
+        star_card(app, t),
+        bottom_row(app, t)
     ]
     .spacing(18)
     .padding(Padding {
@@ -53,7 +60,7 @@ fn head<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
         .line_height(iced::Pixels(34.0))
         .color(t.strong);
     let subtitle = text(match shown {
-        Some(star) => subtitle(star),
+        Some(star) => subtitle(star, model.sector_shown()),
         None => "No star has been searched on this computer since the app opened.".into(),
     })
     .size(15)
@@ -78,18 +85,25 @@ fn head<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
     .into()
 }
 
-/// "TESS sector 1 · 18,259 measurements over 27.9 days", from the report.
-fn subtitle(star: &Finished) -> String {
+/// "TESS sector 1 · 18,259 measurements over 27.9 days", from the report;
+/// with several sectors, the numbers are those of the sector on screen.
+fn subtitle(star: &Finished, shown: Option<u16>) -> String {
     let Some(report) = &star.report else {
         return format!("Searched in {:.1} s on this computer", star.wall_seconds);
     };
-    let Some(first) = report.sectors.first() else {
+    let Some(first) = shown
+        .and_then(|n| report.sectors.iter().find(|s| s.sector == n))
+        .or(report.sectors.first())
+    else {
         return "The report holds no sector".into();
     };
     let sectors: Vec<u16> = report.sectors.iter().map(|s| s.sector).collect();
     let mut line = format!("TESS {}", words::sectors(&sectors).unwrap_or_default());
     if first.status == transit_core::SectorStatus::InsufficientData {
         line.push_str(" · too few good measurements to search");
+        if sectors.len() > 1 {
+            line.push_str(&format!(" in sector {}", first.sector));
+        }
     } else {
         line.push_str(&format!(
             " · {} measurements over {:.1} days",
@@ -190,6 +204,11 @@ fn strip<'a>(star: &'a InHand, t: &'static Tokens) -> El<'a> {
                 .size(12)
                 .color(t.faint),
         );
+    } else if star.step == Step::Search
+        && let Curves::Ready(curves) = &star.curves
+        && let Some((lo, hi)) = report_view::period_range(curves.previews())
+    {
+        about = about.push(text(words::trying_periods(lo, hi)).size(12).color(t.faint));
     }
     let step = |this: Step| -> El<'a> {
         let (dot, color, ring): (El<'a>, Color, bool) = match this.cmp(&star.step) {
@@ -229,116 +248,320 @@ fn strip<'a>(star: &'a InHand, t: &'static Tokens) -> El<'a> {
 
 // ---------------------------------------------------------------- the star
 
-/// Where the light curve of the star shown goes. Until it is drawn, the
-/// card gives what the report and the loop say of the search.
-fn star_card<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
-    let body: El<'a> = match model.shown() {
-        Some(star) => column![
-            facts(star, words::site(model.demo), t),
-            space().height(Fill),
-            text("The brightness curve of the star is drawn here in a later version of the app.")
-                .size(12.5)
-                .color(t.faint),
+/// The light curve of the star shown, with the marks of its report, and
+/// what is known of it under the chart (beside it, in a short window).
+fn star_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    let model = &app.model;
+    let title = || eyebrow("Brightness of the star", t.faint);
+    let content: El<'a> = match model.shown() {
+        Some(star) => {
+            let sector = model.sector_shown();
+            let site = words::site(model.demo);
+            responsive(move |size| {
+                // A narrow card puts the legend on a line of its own.
+                let narrow = size.width < 780.0;
+                let mut top = row![title(), space().width(Fill)]
+                    .spacing(16)
+                    .align_y(Alignment::Center);
+                let legend = chart_parts(star, sector)
+                    .ok()
+                    .map(|(_, marks)| legend(star.report.is_some(), &marks, t));
+                let mut under: Option<El<'a>> = None;
+                match legend {
+                    Some(l) if narrow => under = Some(l),
+                    Some(l) => top = top.push(l),
+                    None => {}
+                }
+                if let Some(switcher) = sector_switcher(star, sector, t) {
+                    top = top.push(switcher);
+                }
+                let mut head = column![top].spacing(8);
+                if let Some(l) = under {
+                    head = head.push(l);
+                }
+                let head_height = if narrow { 52.0 } else { 26.0 };
+                // Under the chart the facts take about 90 points; when the
+                // chart would be squeezed by them, they go beside it.
+                let body: El<'a> = if size.height - head_height >= 270.0 {
+                    column![
+                        chart_body(app, star, sector, t),
+                        space().height(12),
+                        facts(star, sector, site, 3, t),
+                    ]
+                    .into()
+                } else {
+                    row![
+                        chart_body(app, star, sector, t),
+                        container(facts(star, sector, site, 2, t)).width(320),
+                    ]
+                    .spacing(20)
+                    .into()
+                };
+                column![head, space().height(10), body].into()
+            })
+            .into()
+        }
+        None => column![
+            title(),
+            container(text(words::chart::NOTHING_YET).size(15).color(t.soft)).center(Fill)
         ]
-        .height(Fill)
         .into(),
-        None => container(text("Nothing to draw yet.").size(15).color(t.soft))
-            .center(Fill)
-            .into(),
     };
-    card(
-        t,
-        column![
-            eyebrow("Brightness of the star", t.faint),
-            space().height(18),
-            body
-        ],
-    )
-    .padding(Padding {
-        top: 20.0,
-        right: 22.0,
-        bottom: 16.0,
-        left: 22.0,
+    card(t, content)
+        .padding(Padding {
+            top: 18.0,
+            right: 22.0,
+            bottom: 14.0,
+            left: 22.0,
+        })
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+/// The curve of `sector` and the report's marks on it; or, when there is
+/// no curve to draw, why, in words.
+fn chart_parts(star: &Finished, sector: Option<u16>) -> Result<(&Preview, Marks), String> {
+    let curves = match &star.curves {
+        Curves::Resumed => return Err(words::chart::RESUMED.into()),
+        Curves::Reading => return Err(words::chart::READING.into()),
+        Curves::Ready(curves) => curves,
+    };
+    let Some(sector) = sector else {
+        return Err(words::chart::NOTHING_YET.into());
+    };
+    let preview = match curves.sectors.iter().find(|(s, _)| *s == sector) {
+        Some((_, SectorCurve::Ready(p))) => p,
+        Some((_, SectorCurve::TooFew)) => return Err(words::chart::too_few(sector)),
+        Some((_, SectorCurve::Unreadable(why))) => {
+            return Err(words::chart::unreadable(sector, why));
+        }
+        None => return Err(words::chart::not_downloaded(sector)),
+    };
+    let marks = star
+        .report
+        .as_ref()
+        .map(|r| report_view::marks(r, preview))
+        .unwrap_or_default();
+    Ok((preview, marks))
+}
+
+/// The chart of `sector`, or the sentence that takes its place.
+fn chart_body<'a>(
+    app: &'a App,
+    star: &Finished,
+    sector: Option<u16>,
+    t: &'static Tokens,
+) -> El<'a> {
+    let (preview, marks) = match chart_parts(star, sector) {
+        Ok(parts) => parts,
+        Err(line) => {
+            return container(text(line).size(14).line_height(1.45).color(t.soft))
+                .padding([0, 40])
+                .center(Fill)
+                .into();
+        }
+    };
+    let guide = match &marks.pattern {
+        Some(p) => Guide::depth(p.depth),
+        None => Guide::level(&preview.bins),
+    };
+    let plot = Plot {
+        bins: preview.bins.clone(),
+        span: preview.span_days as f32,
+        dips: marks
+            .pattern
+            .iter()
+            .flat_map(|p| p.days.iter().map(|d| *d as f32))
+            .collect(),
+        single: marks.single.iter().map(|d| *d as f32).collect(),
+        guide,
+    };
+    canvas(LightChart {
+        plot,
+        tokens: t,
+        caches: &app.caches,
     })
     .width(Fill)
     .height(Fill)
     .into()
 }
 
-/// What is known of the star shown, one line each: from its report and
-/// from the loop's events.
-fn facts<'a>(star: &'a Finished, site: &'static str, t: &'static Tokens) -> El<'a> {
-    let mut rows: Vec<(&'static str, String)> = Vec::new();
+/// What the marks mean; or, without any, why.
+fn legend<'a>(has_report: bool, marks: &Marks, t: &'static Tokens) -> El<'a> {
+    let item = |glyph: Glyph, words: String| -> El<'a> {
+        row![
+            canvas(GlyphMark { glyph, tokens: t })
+                .width(Length::Fixed(14.0))
+                .height(Length::Fixed(12.0)),
+            text(words).size(12.5).color(t.soft)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    };
+    let mut items: Vec<El<'a>> = Vec::new();
+    if let Some(p) = &marks.pattern {
+        items.push(item(Glyph::Dip, words::pattern_legend(p.period_days)));
+        items.push(item(Glyph::Guide, words::depth_legend(p.depth)));
+    }
+    if !marks.single.is_empty() {
+        items.push(item(Glyph::Single, words::SINGLE_DIP_LEGEND.into()));
+    }
+    if items.is_empty() {
+        let why = if has_report {
+            words::chart::NO_SIGNAL
+        } else {
+            words::chart::NO_REPORT
+        };
+        items.push(text(why).size(12.5).color(t.faint).into());
+    }
+    row(items).spacing(16).align_y(Alignment::Center).into()
+}
+
+/// One button per sector when the star has several.
+fn sector_switcher<'a>(star: &Finished, shown: Option<u16>, t: &'static Tokens) -> Option<El<'a>> {
+    let sectors: Vec<u16> = match &star.curves {
+        Curves::Ready(c) => c.sector_list(),
+        _ => star
+            .report
+            .as_ref()
+            .map(|r| r.sectors.iter().map(|s| s.sector).collect())
+            .unwrap_or_default(),
+    };
+    if sectors.len() < 2 {
+        return None;
+    }
+    let buttons = sectors.into_iter().map(|sector| {
+        let on = Some(sector) == shown;
+        button(
+            text(sector.to_string())
+                .size(12.5)
+                .color(if on { t.strong } else { t.soft }),
+        )
+        .padding([3, 10])
+        .on_press(Message::ShowSector(sector))
+        .style(move |_, status| button::Style {
+            background: (on || matches!(status, button::Status::Hovered))
+                .then(|| Background::from(t.pill)),
+            text_color: t.strong,
+            border: Border {
+                color: t.border,
+                width: 1.0,
+                radius: Radius::from(999.0),
+            },
+            ..button::Style::default()
+        })
+        .into()
+    });
+    Some(
+        row![text("Sector").size(12.5).color(t.faint)]
+            .extend(buttons)
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+    )
+}
+
+/// What is known of the star shown, in a row under the chart: from its
+/// report (the sector on screen) and from the loop's events.
+fn facts<'a>(
+    star: &Finished,
+    sector: Option<u16>,
+    site: &'static str,
+    per_row: usize,
+    t: &'static Tokens,
+) -> El<'a> {
+    let mut cells: Vec<(String, String)> = Vec::new();
     if let Some(report) = &star.report {
-        for sector in &report.sectors {
-            rows.push((
-                "Sector",
-                if sector.status == transit_core::SectorStatus::InsufficientData {
-                    format!("{}: too few good measurements to search", sector.sector)
+        let summary = sector
+            .and_then(|n| report.sectors.iter().find(|s| s.sector == n))
+            .or(report.sectors.first());
+        if let Some(s) = summary {
+            cells.push((
+                format!("Sector {}", s.sector),
+                if s.status == transit_core::SectorStatus::InsufficientData {
+                    "too few good measurements".into()
                 } else {
                     format!(
-                        "{}: {} measurements over {:.1} days",
-                        sector.sector,
-                        words::thousands(sector.n_points as u64),
-                        sector.baseline_days
+                        "{} measurements, {:.1} days",
+                        words::thousands(s.n_points as u64),
+                        s.baseline_days
                     )
                 },
             ));
         }
-        rows.push((
-            "Repeating dips",
+        cells.push((
+            "Repeating dips".into(),
             match report.periodic.len() {
                 0 => "none found".into(),
                 n => words::plural(n as u64, "signal", "signals"),
             },
         ));
-        rows.push((
-            "Single dips",
-            match report.dips.len() {
-                0 => "none found".into(),
-                n => words::thousands(n as u64),
+        let on_pattern = report.dips.iter().filter(|d| d.matches_periodic).count();
+        cells.push((
+            "Single dips".into(),
+            match (report.dips.len(), on_pattern) {
+                (0, _) => "none found".into(),
+                (n, 0) => words::thousands(n as u64),
+                (n, m) if m == n => format!("{}, all on the pattern", words::thousands(n as u64)),
+                (n, m) => format!("{n}, {m} on the pattern"),
             },
         ));
-        rows.push((
-            "Changes by itself",
+        cells.push((
+            "Changes by itself".into(),
             match report.variables.first() {
                 None => "no".into(),
                 Some(v) => format!("yes, every {:.1} days", v.period_days),
             },
         ));
     } else {
-        rows.push((
-            "Signals",
+        cells.push((
+            "Signals".into(),
             words::plural(star.signals as u64, "signal", "signals"),
         ));
     }
-    rows.push((
-        "Search",
+    cells.push((
+        "Search".into(),
         format!("{:.1} s on this computer", star.wall_seconds),
     ));
-    rows.push((
-        "Report",
+    cells.push((
+        "Report".into(),
         if star.sent {
-            format!("checked here and sent to {site}")
+            format!("checked here, sent to {site}")
         } else {
             format!("checked here, being sent to {site}")
         },
     ));
-    column(rows.into_iter().map(|(label, value)| {
-        row![
-            container(eyebrow(label, t.faint)).width(190),
-            text(value).size(14).color(t.soft),
+    // `per_row` to a row, the label over the value.
+    let cell = |(label, value): (String, String)| -> El<'a> {
+        column![
+            eyebrow(&label, t.faint),
+            space().height(4),
+            text(value).size(13).color(t.soft),
         ]
-        .align_y(Alignment::Center)
+        .width(FillPortion(1))
         .into()
-    }))
-    .spacing(12)
-    .into()
+    };
+    let mut rows = column![].spacing(10);
+    let mut cells = cells.into_iter().peekable();
+    while cells.peek().is_some() {
+        let mut line = row![].spacing(16);
+        for _ in 0..per_row {
+            line = match cells.next() {
+                Some(c) => line.push(cell(c)),
+                None => line.push(space().width(FillPortion(1))),
+            };
+        }
+        rows = rows.push(line);
+    }
+    rows.into()
 }
 
 // ---------------------------------------------------------------- counts
 
-fn bottom_row<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
+fn bottom_row<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    let model = &app.model;
     let today = model.today();
     let all = model.all_time();
     let agreement = model.agreement();
@@ -356,7 +579,7 @@ fn bottom_row<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
         _ => "copies matching another computer, your account".into(),
     };
     row![
-        signal_card(model, t),
+        signal_card(app, t),
         stat(
             t,
             "Today",
@@ -387,8 +610,9 @@ fn bottom_row<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
 }
 
 /// The strongest periodic signal of the star shown, from its finished
-/// report; before that, nothing but a sentence.
-fn signal_card<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
+/// report, and its dips folded on its period; before that, a sentence.
+fn signal_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    let model = &app.model;
     let big = |s: String| {
         text(s)
             .font(SERIF)
@@ -396,70 +620,9 @@ fn signal_card<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
             .line_height(1.0)
             .color(t.strong)
     };
+    let small = |s: String| text(s).size(12).line_height(1.35).color(t.faint);
     let mut left = column![eyebrow("Strongest signal", t.faint), space().height(8)];
-    match model.shown() {
-        None => {
-            left = left.push(
-                text("Shown once the report of a star is finished.")
-                    .size(14)
-                    .color(t.soft),
-            );
-        }
-        Some(Finished {
-            report: Some(report),
-            ..
-        }) => match strongest(report) {
-            Some(signal) => {
-                let n = report.periodic.len() + report.dips.len();
-                left = left
-                    .push(big(format!("{:.2} days", signal.period_days)))
-                    .push(space().height(6))
-                    .push(note(
-                        format!(
-                            "dips {} deep, {} seen",
-                            percent(signal.depth),
-                            words::plural(u64::from(signal.n_transits), "time", "times")
-                        ),
-                        t,
-                    ))
-                    .push(note(
-                        format!(
-                            "SNR {:.1}; {} in this report",
-                            signal.snr,
-                            words::plural(n as u64, "signal", "signals")
-                        ),
-                        t,
-                    ));
-            }
-            None => {
-                left = left
-                    .push(big("No repeating dip".into()))
-                    .push(space().height(6))
-                    .push(note("in this star.", t));
-                let mut extra = Vec::new();
-                if !report.dips.is_empty() {
-                    extra.push(words::plural(
-                        report.dips.len() as u64,
-                        "single dip",
-                        "single dips",
-                    ));
-                }
-                if let Some(v) = report.variables.first() {
-                    extra.push(format!(
-                        "its brightness varies by itself (every {:.1} days)",
-                        v.period_days
-                    ));
-                }
-                if !extra.is_empty() {
-                    left = left.push(note(extra.join("; "), t));
-                }
-            }
-        },
-        Some(star) => {
-            left = left.push(big(words::plural(star.signals as u64, "signal", "signals")));
-        }
-    }
-    let right = column![
+    let caveats = column![
         text(words::not_a_planet(model.experimental()))
             .size(13)
             .line_height(1.45)
@@ -471,11 +634,73 @@ fn signal_card<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
     ]
     .spacing(4)
     .width(Fill);
+    let mut right: El<'a> = caveats.into();
+    match model.shown() {
+        None => {
+            left = left.push(
+                text("Shown once the report of a star is finished.")
+                    .size(14)
+                    .color(t.soft),
+            );
+        }
+        Some(
+            star @ Finished {
+                report: Some(report),
+                ..
+            },
+        ) => match Strongest::from_report(report) {
+            Some(signal) => {
+                left = left
+                    .push(big(format!("{:.2} days", signal.period_days)))
+                    .push(space().height(6))
+                    .push(note(
+                        format!(
+                            "{} deep · {} · SNR {:.1}",
+                            words::percent(signal.depth),
+                            words::plural(u64::from(signal.n_transits), "dip", "dips"),
+                            signal.snr,
+                        ),
+                        t,
+                    ));
+                let flags = report_view::describe_flags(&signal.flags);
+                if !flags.is_empty() {
+                    left = left.push(small(flags.join(" ")));
+                }
+                // The fold takes the place of the caveats; then the
+                // experimental sentence goes under the numbers.
+                if let Some(fold) = fold_of(app, star, &signal, t) {
+                    right = fold;
+                    if flags.is_empty() {
+                        left = left.push(small(words::not_a_planet(model.experimental()).into()));
+                    }
+                }
+            }
+            None => {
+                left = left
+                    .push(big("No repeating dip".into()))
+                    .push(space().height(6))
+                    .push(note("in this star.", t));
+                let extra = words::no_signal_detail(
+                    report.dips.len(),
+                    report.variables.first().map(|v| v.period_days),
+                );
+                if let Some(extra) = extra {
+                    left = left.push(note(extra, t));
+                }
+            }
+        },
+        Some(star) => {
+            left = left.push(big(words::plural(star.signals as u64, "signal", "signals")));
+        }
+    }
     card(
         t,
-        row![left.width(FillPortion(11)), right.width(FillPortion(9))]
-            .spacing(18)
-            .align_y(Alignment::Center),
+        row![
+            left.width(FillPortion(11)),
+            container(right).width(FillPortion(10))
+        ]
+        .spacing(18)
+        .align_y(Alignment::Center),
     )
     .padding(Padding {
         top: 14.0,
@@ -488,17 +713,47 @@ fn signal_card<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
     .into()
 }
 
-/// A relative depth as a percentage with three significant digits.
-fn percent(depth: f64) -> String {
-    let p = depth * 100.0;
-    let decimals = if p >= 1.0 {
-        2
-    } else if p >= 0.1 {
-        3
-    } else {
-        4
+/// The dips of `signal` folded on its period, from the curve of its
+/// sector; `None` when that curve is not there.
+fn fold_of<'a>(
+    app: &'a App,
+    star: &Finished,
+    signal: &Strongest,
+    t: &'static Tokens,
+) -> Option<El<'a>> {
+    let Curves::Ready(curves) = &star.curves else {
+        return None;
     };
-    format!("{p:.decimals$} %")
+    let p: &Preview = curves.ready(signal.sector)?;
+    let half = preview::fold_half_hours(signal.duration_days);
+    let points = preview::fold(p, signal.period_days, signal.t0_btjd, half);
+    if points.len() < 3 {
+        return None;
+    }
+    let chart = canvas(FoldChart {
+        points,
+        half_hours: half as f32,
+        depth_ppm: (signal.depth * 1e6) as f32,
+        tokens: t,
+        caches: &app.caches,
+    })
+    .width(Fill)
+    .height(Fill);
+    Some(
+        column![
+            chart,
+            text(words::chart::folded(
+                signal.n_transits,
+                signal.period_days,
+                (curves.sectors.len() > 1).then_some(signal.sector),
+            ))
+            .size(11.5)
+            .color(t.faint)
+        ]
+        .spacing(4)
+        .height(Fill)
+        .into(),
+    )
 }
 
 fn stat<'a>(
