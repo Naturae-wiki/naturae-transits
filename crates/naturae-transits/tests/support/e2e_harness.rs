@@ -328,6 +328,11 @@ impl Running {
             .map(|status| status.code())
     }
 
+    /// Whether it has ended, without waiting.
+    pub fn ended(&mut self) -> bool {
+        self.exited().is_some()
+    }
+
     /// Waits until a line of either stream contains `needle`; that line.
     /// Panics if the program ends or the time runs out first.
     pub fn wait_line(&mut self, needle: &str) -> String {

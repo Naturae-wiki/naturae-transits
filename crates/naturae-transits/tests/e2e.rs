@@ -1689,13 +1689,25 @@ fn e2e_library_drives_the_loop() {
 }
 
 /// A world for the desktop app, kept until the app is done: a site, a
-/// bucket with pi Mensae, five quiet stars and (with `E2E_DATA_DIR`) up to
-/// `E2E_DEMO_REAL` real light curves (default 8), one campaign of them,
-/// and a linked volunteer computer with a token file. It writes the app's
-/// arguments to `world.env` in its folder and waits until a file `stop`
-/// appears there. `tools/e2e/app-demo.sh` starts it (with
-/// `E2E_APP_WORLD=1`) and the app; in a run of every scenario it does
-/// nothing, so `run.sh` never waits on it.
+/// bucket with pi Mensae, twenty quiet stars and (with `E2E_DATA_DIR`) up
+/// to `E2E_DEMO_REAL` real light curves (default 16), one campaign of them
+/// that needs two copies, and a linked volunteer computer with a token
+/// file. It writes the app's arguments to `world.env` in its folder.
+///
+/// Then, until a file `stop` appears there, it plays the other people of
+/// the campaign with the program, one run at a time: a second volunteer
+/// (another account, on a few computers in turn, so no computer comes near
+/// the site's limit of claims per hour) does one star with `work --once
+/// --no-wait`, then rests `E2E_DEMO_PACE` seconds (default 15); and when a
+/// star with a signal waits for its check, the verifier checks it. So the
+/// campaign's confirmed count and the app's agreement move while the app
+/// is open, and the demo lasts several minutes. The verifier runs only
+/// while a check waits: with none, it would take a plain copy, and a
+/// verifier's copy settles a star alone.
+///
+/// `tools/e2e/app-demo.sh` starts it (with `E2E_APP_WORLD=1`) and the app;
+/// in a run of every scenario it does nothing, so `run.sh` never waits on
+/// it.
 #[test]
 #[ignore = "needs the site and a database: run tools/e2e/app-demo.sh"]
 fn e2e_app_world() {
@@ -1707,9 +1719,15 @@ fn e2e_app_world() {
     let real = std::env::var("E2E_DEMO_REAL")
         .ok()
         .and_then(|n| n.parse().ok())
-        .unwrap_or(8);
+        .unwrap_or(16);
+    let pace = Duration::from_secs(
+        std::env::var("E2E_DEMO_PACE")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(15),
+    );
     let mut stars = vec![pi_men()];
-    stars.extend((41..46).map(quiet));
+    stars.extend((41..61).map(quiet));
     stars.extend(harness::real_stars(real));
     for star in &stars {
         w.bucket.put(star);
@@ -1745,9 +1763,54 @@ fn e2e_app_world() {
         stars.len(),
         args.join(" ")
     ));
+    // The second volunteer: one account, three computers taken in turn.
+    let other = w.account();
+    let others: Vec<Computer> = (0..3).map(|_| w.computer(other, false)).collect();
+    // A star with a signal that no verifier has taken yet.
+    let check_waits = || {
+        sql_count(
+            "select count(*) from compute_tasks t where t.state = 'verifying' \
+             and not exists (select 1 from compute_assignments a \
+                 where a.task_id = t.id and a.role = 'verify')",
+        ) > 0
+    };
     let stop = w.dir.join("stop");
+    // The app goes first: the second volunteer starts after one rest.
+    let mut next = Instant::now() + pace;
+    let mut turn = 0;
+    let mut busy: Option<(Running, &str)> = None;
     while !stop.exists() {
+        let ended = busy.as_mut().map(|(running, _)| running.ended());
+        match ended {
+            Some(false) => {}
+            Some(true) => {
+                let (running, who) = busy.take().expect("a run");
+                let done = running.finish();
+                let last = done.stderr.lines().last().unwrap_or("").to_string();
+                note(&format!(
+                    "demo world: {who} ended ({:?}): {last}",
+                    done.code
+                ));
+                // A check comes next without a rest; a copy rests first.
+                if who == "the second volunteer" {
+                    next = Instant::now() + pace;
+                }
+            }
+            None if check_waits() => {
+                let run = Running::spawn(w.work(&verifier, &["--once", "--no-wait"]));
+                busy = Some((run, "the verifier"));
+            }
+            None if Instant::now() >= next => {
+                let computer = &others[turn % others.len()];
+                turn += 1;
+                let run = Running::spawn(w.work(computer, &["--once", "--no-wait"]));
+                busy = Some((run, "the second volunteer"));
+            }
+            None => {}
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
+    // Dropping a run kills it.
+    drop(busy);
     note("demo world: stop asked; cleaning up");
 }

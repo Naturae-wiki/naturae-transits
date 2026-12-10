@@ -95,7 +95,7 @@ tests, made of the protocol crate and plain HTTP requests.
 | `e2e_lost_claim_answer_gets_the_same_star_back` | the relay loses the answer to a claim (the site handed out a star): the next claim, in the same run or at the next start after the program was killed, carries the same key from `claim.json` and gets the same assignment, never a second one; `status` lists the star the site counts as held; a claim record of an older program (no key) leads to the held star being given back as `stopped` at the next start |
 | `e2e_engine_mismatch_exits_3` | a campaign for another engine ends `work` with exit code 3; protocol versions (426) and tokens (401) |
 | `e2e_library_drives_the_loop` | the work loop run inside the test through the `naturae-client` library, as the desktop app runs it: every star goes through the same events in the same order (claimed, downloading, downloaded, searching, analysed, sent), each report is the engine's own and its digest is the one the site stored. With `E2E_WRITE_FIXTURES=1` it writes the events (light-curve bytes replaced by their SHA-256) and the computer's `me` to `crates/naturae-app/tests/fixtures/events/`, for the app's tests |
-| `e2e_app_world` | not a check: the world of `app-demo.sh` (below). It sets up a site, a bucket, a campaign and a linked computer, writes the app's arguments to `world.env` and waits for a file `stop`. It does this only with `E2E_APP_WORLD=1`, which `app-demo.sh` sets; in `run.sh` it ends at once |
+| `e2e_app_world` | not a check: the world of `app-demo.sh` (below). It sets up a site, a bucket, a campaign and a linked computer, writes the app's arguments to `world.env`, and plays a second volunteer and the verifier until a file `stop` appears. It does this only with `E2E_APP_WORLD=1`, which `app-demo.sh` sets; in `run.sh` it ends at once |
 
 ## The demo world
 
@@ -106,16 +106,32 @@ E2E_DATA_DIR=<folder of real light curves> tools/e2e/app-demo.sh <site-checkout>
 
 The same preamble as `run.sh` (site build, a database of its own,
 cleanup), then `e2e_app_world` builds one world and leaves it running: a
-campaign "Demo campaign on this computer" of pi Mensae, five quiet stars
-and, with `E2E_DATA_DIR`, up to `E2E_DEMO_REAL` (default 8) real light
-curves from that folder, and one linked volunteer computer whose token is
-in a file. The script then starts the desktop app on it, built with its
-`e2e` feature into `target/demo` (the plain build in `target/release` is
-left alone), and you watch it take the stars and send the reports. When
-the stars are done the site has none left to give, and the app waits for
-one, as it would on naturae.wiki. Quit the app (close its window) or press
-Ctrl-C; the script then stops the site, drops the database and removes its
-folder. Nothing reaches naturae.wiki, the real bucket or the OS keychain:
+campaign "Demo campaign on this computer" of pi Mensae, twenty quiet
+stars and, with `E2E_DATA_DIR`, up to `E2E_DEMO_REAL` (default 16) real
+light curves from that folder, two copies a star, and one linked volunteer
+computer whose token is in a file. The script then starts the desktop app
+on it, built with its `e2e` feature into `target/demo` (the plain build in
+`target/release` is left alone), and you watch it take the stars and send
+the reports.
+
+Meanwhile the world plays the rest of the campaign with the command-line
+program, one run at a time: a second volunteer, on another account, does
+one star and then rests `E2E_DEMO_PACE` seconds (default 15; it takes its
+three computers in turn, so none comes near the site's limit of 60 claims
+an hour), and whenever a star with a signal waits for its check, the
+verifier checks it (only then: with no check waiting, a verifier would take
+a plain copy, and a verifier's copy settles a star alone). The app is never
+slowed. So a star is confirmed once both copies match (and, with a signal,
+once it is checked), and the app's "confirmed" count and its agreement move
+while you watch: about six minutes without real curves, longer with them.
+When the app has done every star it can take, it waits and says why, as it
+would on naturae.wiki.
+
+Quit the app (close its window), press Ctrl-C, or send the script a
+SIGTERM; the script then stops the app, the site and the second volunteer,
+drops the database and removes its folder. `E2E_DEMO_APP=<program>` runs
+another program with the app's arguments instead of the app, to check the
+script without opening a window. Nothing reaches naturae.wiki, the real bucket or the OS keychain:
 that build of the app has no way to name the real site (its `--server`
 must be a loopback address and is required), and it says "test site" in
 its window.

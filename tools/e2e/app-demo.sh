@@ -1,7 +1,11 @@
 #!/bin/sh
 # The demo world: the real site, a throwaway Postgres database and a fake
 # bucket on this machine, with one campaign and a linked computer, and the
-# program working against it until you stop it. Nothing is asked of
+# program working against it until you stop it. Meanwhile a second
+# volunteer (another account) works the same campaign with the command-line
+# program, one star every E2E_DEMO_PACE seconds, and the verifier checks
+# the stars with a signal, so the campaign's confirmed count and the app's
+# agreement move while you watch. Nothing is asked of
 # naturae.wiki or of the real TESS bucket, and the OS keychain is never
 # touched (the computer's token is in a file of the run).
 #
@@ -10,20 +14,27 @@
 # (or E2E_SITE=<site-checkout>). See tools/e2e/README.md.
 #
 # The program is the desktop app, built with its `e2e` feature into a
-# target folder of its own (target/demo), so the app in target/release
+# target folder of its own (target/demo, or $CARGO_TARGET_DIR/demo), so the
+# app in target/release
 # stays the plain build. That build works only against a test site on
 # this computer: it needs --server, --bucket, --token-file and --state-dir
 # (loopback addresses only) and says "test site" in its window. Quit it
-# (close the window) or press Ctrl-C here. Then the script stops the site,
-# drops the database and removes its temporary folder, as run.sh does.
+# (close the window) or press Ctrl-C here; a SIGTERM to this script does
+# the same. Then the script stops the app, the site and the other
+# volunteers, drops the database and removes its temporary folder, as
+# run.sh does.
 #
 # Environment (as for run.sh):
 #   E2E_ADMIN_URL  where databases are created and dropped
 #                  (default postgres://localhost/postgres, as the OS user)
 #   E2E_DATA_DIR   optional folder of real light curves, <dir>/<tic>/*.fits:
-#                  up to E2E_DEMO_REAL (default 8) of its stars join the
+#                  up to E2E_DEMO_REAL (default 16) of its stars join the
 #                  campaign
+#   E2E_DEMO_PACE  seconds the second volunteer rests after each star
+#                  (default 15; the app itself never waits for it)
 #   E2E_KEEP=1     keep the temporary folder (logs, state) after the run
+#   E2E_DEMO_APP   run this program instead of the app, with the app's
+#                  arguments (for checking this script without a window)
 set -eu
 
 site=${1:-${E2E_SITE:-}}
@@ -52,11 +63,24 @@ db_url=${admin%/*}/$db
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/naturae-demo.XXXXXX")
 created=0
 world_pid=
+app_pid=
 
 cleanup() {
     status=$?
     trap - EXIT INT TERM
-    # The world waits for this file; then it stops its site by itself.
+    # The app runs in the background, so a signal reaches this script at
+    # once; it ignores Ctrl-C there, so it is stopped here.
+    if [ -n "$app_pid" ]; then
+        kill "$app_pid" 2>/dev/null || true
+        n=0
+        while kill -0 "$app_pid" 2>/dev/null && [ "$n" -lt 25 ]; do
+            sleep 0.2
+            n=$((n + 1))
+        done
+        kill -9 "$app_pid" 2>/dev/null || true
+    fi
+    # The world waits for this file; then it stops its site and the other
+    # volunteers by itself.
     : >"$tmp/run/app-world/stop" 2>/dev/null || true
     if [ -n "$world_pid" ]; then
         # Give it a few seconds, then make sure.
@@ -65,9 +89,12 @@ cleanup() {
             sleep 0.2
             n=$((n + 1))
         done
+        # The test program under cargo, then cargo.
+        pkill -P "$world_pid" 2>/dev/null || true
         kill "$world_pid" 2>/dev/null || true
     fi
-    # Children the world left behind (the site), as run.sh does.
+    # Children the world left behind (the site, a volunteer's run), as
+    # run.sh does.
     if [ -d "$tmp/run/pids" ]; then
         for file in "$tmp"/run/pids/*; do
             [ -e "$file" ] || continue
@@ -97,9 +124,14 @@ echo "== building the site ($site)"
 (cd "$site" && cargo build --locked)
 site_bin=${CARGO_TARGET_DIR:-$site/target}/debug/naturae
 
-echo "== building the app with the e2e feature (in target/demo)"
-(cd "$root" && CARGO_TARGET_DIR=$root/target/demo cargo build --release -p naturae-app --features e2e)
-program=$root/target/demo/release/naturae-app
+demo_target=${CARGO_TARGET_DIR:-$root/target}/demo
+if [ -n "${E2E_DEMO_APP:-}" ]; then
+    program=$E2E_DEMO_APP
+else
+    echo "== building the app with the e2e feature (in $demo_target)"
+    (cd "$root" && CARGO_TARGET_DIR=$demo_target cargo build --release -p naturae-app --features e2e)
+    program=$demo_target/release/naturae-app
+fi
 
 echo "== building the world (a test of crates/naturae-transits/tests/e2e.rs)"
 (cd "$root" && cargo test --release -p naturae-transits --features e2e --test e2e --no-run)
@@ -136,5 +168,8 @@ grep '^\[e2e\] demo world ready' "$tmp/world.log" || true
 
 echo "== the app works against the demo world; quit it to end the demo"
 "$program" --server "$DEMO_SERVER" --bucket "$DEMO_BUCKET" \
-    --token-file "$DEMO_TOKEN_FILE" --state-dir "$DEMO_STATE_DIR" || true
+    --token-file "$DEMO_TOKEN_FILE" --state-dir "$DEMO_STATE_DIR" &
+app_pid=$!
+wait "$app_pid" || true
+app_pid=
 echo "== the app ended; cleaning up"
