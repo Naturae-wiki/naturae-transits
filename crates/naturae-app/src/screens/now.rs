@@ -36,22 +36,23 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     responsive(move |size| {
         let narrow = size.width < NARROW;
         let short = size.height < SHORT;
-        column![
-            head(model, t),
-            now_line(model, t),
-            star_card(app, t),
-            bottom_row(app, narrow, t)
-        ]
-        .spacing(if short { 12 } else { 18 })
-        .padding(Padding {
-            top: 10.0,
-            right: 34.0,
-            bottom: if short { 18.0 } else { 28.0 },
-            left: 34.0,
-        })
-        .width(Fill)
-        .height(Fill)
-        .into()
+        let mut parts = column![head(model, t), now_line(model, t)];
+        if let Some(card) = how_this_works(app, short, t) {
+            parts = parts.push(card);
+        }
+        parts
+            .push(star_card(app, t))
+            .push(bottom_row(app, narrow, t))
+            .spacing(if short { 12 } else { 18 })
+            .padding(Padding {
+                top: 10.0,
+                right: 34.0,
+                bottom: if short { 18.0 } else { 28.0 },
+                left: 34.0,
+            })
+            .width(Fill)
+            .height(Fill)
+            .into()
     })
     .into()
 }
@@ -261,6 +262,89 @@ fn strip<'a>(star: &'a InHand, t: &'static Tokens) -> El<'a> {
     ]
     .align_y(Alignment::Center)
     .into()
+}
+
+// ---------------------------------------------------------------- how this works
+
+/// The few wiki pages that explain the search (plan, decision W13): the
+/// same whatever the star and its result, outside the result's cards.
+/// Nothing when the site's lists are not known.
+fn how_this_works<'a>(app: &'a App, short: bool, t: &'static Tokens) -> Option<El<'a>> {
+    let links = app.how_this_works();
+    if links.is_empty() {
+        return None;
+    }
+    let title = crate::wiki::explain::TITLE;
+    let mut line = row![if short {
+        container(eyebrow(title, t.faint)).padding(Padding {
+            right: 12.0,
+            ..Padding::ZERO
+        })
+    } else {
+        container(eyebrow_wrapping(title, t.faint)).width(92)
+    }]
+    .align_y(Alignment::Center);
+    for link in links {
+        let mut name = row![
+            text(link.title)
+                .size(13.5)
+                .font(SANS_MEDIUM)
+                .wrapping(text::Wrapping::None)
+                .color(t.strong),
+            text("\u{2197}").size(12).color(t.faint),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        if let Some(status) = link.status {
+            name = name.push(crate::wiki::view::tag(status, t));
+        }
+        // In a short window the titles alone, on one line: the chart
+        // keeps its room. The sentence of each is in a taller window.
+        let label: El<'a> = if short {
+            name.into()
+        } else {
+            column![
+                name,
+                text(link.sentence)
+                    .size(12)
+                    .line_height(1.35)
+                    .color(t.faint)
+            ]
+            .spacing(2)
+            .into()
+        };
+        let open = button(label)
+            .padding(if short { [2, 8] } else { [5, 10] })
+            .width(if short {
+                Length::Shrink
+            } else {
+                Length::FillPortion(1)
+            })
+            .on_press(Message::Read(crate::wiki::Msg::Open(link.id)))
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then(|| Background::from(t.pill)),
+                text_color: t.strong,
+                border: Border {
+                    radius: Radius::from(10.0),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            });
+        line = line.push(open);
+    }
+    Some(
+        container(line)
+            .padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 0.0,
+                left: 22.0,
+            })
+            .width(Fill)
+            .clip(true)
+            .into(),
+    )
 }
 
 // ---------------------------------------------------------------- the star

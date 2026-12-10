@@ -10,7 +10,11 @@
 //! the screen the person is on, when they come to it, and again only when
 //! they come back after [`FRESH_FOR`]; a search, 250 ms after the last
 //! letter. Never a page: in this version a page opens in the browser.
+//! [`explain`] is the one thing asked from the computing screens: the
+//! titles of the pages of "How this works" on Now, from the same lists,
+//! once a day.
 
+pub mod explain;
 pub mod fixtures;
 pub mod home;
 pub mod search;

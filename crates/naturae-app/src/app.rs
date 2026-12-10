@@ -139,6 +139,8 @@ pub struct App {
     /// The wiki's reading API on the site (none in a picture of recorded
     /// states).
     wiki: Option<Arc<naturae_wiki::api::Client>>,
+    /// "How this works" on Now: the titles of its pages.
+    explain: wiki::explain::Explain,
     /// True once the window is there. Nothing is asked of the wiki before:
     /// its lists are for a person who looks at them.
     window_open: bool,
@@ -221,6 +223,8 @@ pub enum Message {
     Nav(Screen),
     /// What happens on the Read screens.
     Read(wiki::Msg),
+    /// The site's lists said which pages of "How this works" it has.
+    Explained(Result<Vec<wiki::explain::Known>, Failure>),
     /// The settings were written (or could not be).
     SettingsSaved(Result<(), String>),
     SetMode(Mode),
@@ -327,6 +331,11 @@ impl App {
                 History::memory().failed(why.to_string())
             });
         }
+        let explain = match (&app_dir, &screenshot) {
+            (Some(dir), _) => wiki::explain::Explain::kept(dir, (options.outside.now)(), now()),
+            (None, Some(_)) => wiki::explain::Explain::fixed(wiki::explain::fixture()),
+            (None, None) => wiki::explain::Explain::default(),
+        };
         let group = group.or(settings.last_group);
         let mark_clock = match options.at {
             Some(t) => mark::Clock::Still(t),
@@ -371,6 +380,7 @@ impl App {
             settings,
             app_dir,
             wiki,
+            explain,
             window_open: false,
             screen,
             history,
@@ -423,6 +433,36 @@ impl App {
     /// Reading or computing: the group of screens the window is on.
     pub fn group(&self) -> Group {
         self.group
+    }
+
+    /// The links of "How this works" on Now: the same whatever the star
+    /// and its result, and none while the site's lists are not known.
+    pub fn how_this_works(&self) -> Vec<wiki::explain::Link> {
+        self.explain.links()
+    }
+
+    /// Asks the site for the titles of "How this works", when the card
+    /// would be seen (the window is on Now, on a connected computer) and
+    /// they were never had or are a day old. The site's lists only, never
+    /// a page (plan, decision W11).
+    fn load_explain(&mut self) -> Task<Message> {
+        if !self.window_open
+            || self.group != Group::Compute
+            || self.screen != Screen::Now
+            || self.model.connecting.is_some()
+        {
+            return Task::none();
+        }
+        let Some(client) = self.wiki.clone() else {
+            return Task::none();
+        };
+        if !self.explain.start((self.outside.now)()) {
+            return Task::none();
+        }
+        Task::perform(
+            runner::blocking(move || wiki::explain::fetch(&client)),
+            Message::Explained,
+        )
     }
 
     /// The star opened on My stars, if one is.
@@ -783,7 +823,7 @@ impl App {
                 // A person can see the window: the Read screen it is on,
                 // if it is on one, gets its lists.
                 self.window_open = true;
-                let mut tasks = vec![self.load_read()];
+                let mut tasks = vec![self.load_read(), self.load_explain()];
                 // A picture of a search starts it without the wait.
                 if self.screenshot.is_some()
                     && self.wiki.is_some()
@@ -983,9 +1023,11 @@ impl App {
             Message::ShowStarSector(sector) => self.star_sector = Some(sector),
             Message::Tick => {
                 self.model.tick(now());
+                let explain = self.load_explain();
                 if self.me_due() {
-                    return self.ask_me();
+                    return Task::batch([explain, self.ask_me()]);
                 }
+                return explain;
             }
             Message::TogglePause => {
                 if self.model.status.is_running() {
@@ -1001,9 +1043,23 @@ impl App {
                 self.screen = screen;
                 // The entry of the side bar is the list, not a star of it.
                 self.star_open = None;
-                return self.choose_group(Group::Compute);
+                let group = self.choose_group(Group::Compute);
+                return Task::batch([group, self.load_explain()]);
             }
             Message::Read(msg) => return self.read(msg),
+            Message::Explained(result) => {
+                let at = now();
+                let wrote = self.explain.arrived(result, (self.outside.now)());
+                if let (Some(pages), Some(dir)) = (wrote, self.app_dir.clone()) {
+                    let pages = pages.to_vec();
+                    return Task::perform(
+                        runner::blocking(move || {
+                            wiki::explain::save(&dir, &pages, at).map_err(|e| e.to_string())
+                        }),
+                        Message::SettingsSaved,
+                    );
+                }
+            }
             Message::SettingsSaved(Ok(())) => {}
             Message::SettingsSaved(Err(why)) => {
                 // Not worth a screen: the window opens where it would at

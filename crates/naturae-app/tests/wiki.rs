@@ -850,3 +850,227 @@ fn page_url_is_built_from_the_base() {
     );
     assert_eq!(format!("{:?}", run.app.model), before);
 }
+
+// ------------------------------------------------- "How this works" on Now
+
+use naturae_app::wiki::explain;
+
+/// The app showing the Now screen of a recorded state, as a screenshot
+/// does: no site, the card's titles are the fixture's.
+fn now_of(state: &str, recording: &Recording) -> App {
+    let model = fixtures::model(state, recording).unwrap();
+    let (app, _) = App::boot(Options {
+        start: Start::Screenshot {
+            model: Box::new(model),
+            path: PathBuf::from("unused.png"),
+            read: None,
+            site: None,
+            screen: Screen::Now,
+            records: Vec::new(),
+            open: None,
+        },
+        mode: None,
+        at: None,
+        size: None,
+        launched: Instant::now(),
+        offset: UtcOffset::UTC,
+        demo: false,
+        outside: Outside::real(),
+        computer_name: None,
+    });
+    app
+}
+
+#[test]
+fn the_card_never_changes_with_the_result() {
+    let recording = Recording::repository().unwrap();
+    let expected = explain::card(&explain::fixture());
+    assert_eq!(expected.len(), 3);
+    // A report with a signal, one without, no report yet, and every other
+    // state of the Now screen: the same links, in the same order.
+    let with_signal = now_of("signals", &recording);
+    let without = now_of("no-signal", &recording);
+    assert!(
+        with_signal
+            .model
+            .shown()
+            .and_then(|s| s.report.as_ref())
+            .is_some_and(|r| naturae_app::report_view::Strongest::from_report(r).is_some())
+    );
+    assert!(
+        without
+            .model
+            .shown()
+            .and_then(|s| s.report.as_ref())
+            .is_some_and(|r| naturae_app::report_view::Strongest::from_report(r).is_none())
+    );
+    assert_eq!(with_signal.how_this_works(), expected);
+    assert_eq!(without.how_this_works(), expected);
+    for (state, _) in fixtures::STATES {
+        assert_eq!(
+            now_of(state, &recording).how_this_works(),
+            expected,
+            "{state}"
+        );
+    }
+    // The list is the plan's, by hand: at most three, these ids.
+    let ids: Vec<&str> = explain::LIST.iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids,
+        [
+            "astrophysics/observational-foundations/celestial-coordinates",
+            KEPLER,
+            "mechanics/gravitation-and-central-forces/reduced-mass",
+        ]
+    );
+    assert!(explain::LIST.len() <= explain::SHOWN);
+    assert_eq!(explain::TITLE, "How this works");
+}
+
+#[test]
+fn sentences_name_no_star() {
+    for entry in explain::LIST {
+        let sentence = entry.sentence;
+        let lower = sentence.to_lowercase();
+        assert!(!sentence.chars().any(|c| c.is_ascii_digit()), "{sentence}");
+        for word in [
+            "tic",
+            "your",
+            "this star",
+            "the star",
+            "planet",
+            "signal",
+            "found",
+            "discover",
+            "candidate",
+            "result",
+        ] {
+            assert!(
+                !lower.split(|c: char| !c.is_alphabetic()).any(|w| w == word)
+                    && (!word.contains(' ') || !lower.contains(word)),
+                "{sentence:?} says {word:?}"
+            );
+        }
+        assert!(sentence.ends_with('.'), "{sentence}");
+        assert!(sentence.len() <= 60, "{sentence}");
+    }
+}
+
+#[test]
+fn missing_pages_are_left_out() {
+    // The lists of a site that has one of the three pages: its physics
+    // has Kepler's laws and not the reduced mass, and its astronomy has
+    // no outline to give.
+    let known = |ids: &[&str]| -> Vec<explain::Known> {
+        explain::fixture()
+            .into_iter()
+            .filter(|page| ids.contains(&page.id.as_str()))
+            .collect()
+    };
+    assert_eq!(explain::card(&[]), Vec::new());
+    let one = explain::card(&known(&[KEPLER]));
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].id, KEPLER);
+    // A page the list does not name is never shown, whatever the site says.
+    let mut odd = explain::fixture();
+    odd[0].id = "mechanics/oscillations/superposition-of-harmonic-motions".into();
+    assert_eq!(explain::card(&odd).len(), 2);
+
+    let mut physics: serde_json::Value =
+        serde_json::from_str(&fixture("subject-physics.json")).unwrap();
+    for area in physics["areas"].as_array_mut().unwrap() {
+        for group in area["groups"].as_array_mut().unwrap() {
+            group["pages"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|page| page["id"] != explain::LIST[2].id);
+        }
+    }
+    let mut routes = site();
+    routes.retain(|(path, _)| *path != "/api/v1/subjects/physics");
+    routes.push((
+        "/api/v1/subjects/physics",
+        vec![Reply::ok(physics.to_string())],
+    ));
+    let mut run = Run::boot(routes, Some(TOKEN), |_| {});
+    run.until("the work started", |r| r.app.is_working());
+    // Without a window nothing is asked, and nothing is shown.
+    run.send(Message::Tick);
+    run.settle(Duration::from_millis(150));
+    assert_eq!(run.wiki_requests(), Vec::<String>::new());
+    assert_eq!(run.app.how_this_works(), Vec::new());
+
+    run.window();
+    run.until("the card came", |r| !r.app.how_this_works().is_empty());
+    let card = run.app.how_this_works();
+    assert_eq!(card.len(), 1, "{card:?}");
+    assert_eq!(card[0].id, KEPLER);
+    assert_eq!(card[0].title, "Kepler's laws");
+    assert_eq!(card[0].sentence, "Why a transit repeats.");
+    // The site's lists said no status: none is shown.
+    assert_eq!(card[0].status, None);
+    // The lists were asked, never a page: no reading is counted.
+    assert_eq!(
+        run.wiki_requests(),
+        [
+            "GET /api/v1/subjects",
+            "GET /api/v1/subjects/astronomy",
+            "GET /api/v1/subjects/physics",
+        ]
+    );
+    // Not asked again on the next ticks, nor when the person comes back.
+    run.send(Message::Tick);
+    run.send(Message::Nav(Screen::Stars));
+    run.send(Message::Nav(Screen::Now));
+    run.settle(Duration::from_millis(150));
+    assert_eq!(run.wiki_requests().len(), 3);
+    // A day later it is.
+    run.advance(explain::REFRESH);
+    run.send(Message::Tick);
+    run.until("asked again", |r| r.wiki_requests().len() >= 6);
+
+    // A click opens the page in the browser, at the site's address.
+    let base = run.stub.base();
+    run.read(Msg::Open(card[0].id.clone()));
+    run.until("the browser was asked", |r| r.opened().len() == 1);
+    assert_eq!(run.opened(), [format!("{base}{KEPLER}")]);
+
+    // What came is kept in the app's folder, not in the work folder.
+    run.until("the card was kept", |r| {
+        r.app_dir().join("explain.json").is_file()
+    });
+    let kept = std::fs::read(run.app_dir().join("explain.json")).unwrap();
+    assert!(!run.dir.join("work").join("explain.json").exists());
+    drop(run);
+
+    // The next start, with a site that cannot be reached: the card is
+    // there from the file, before anything is asked.
+    let keep = kept.clone();
+    let mut run = Run::boot(vec![], Some(TOKEN), move |dir| {
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("app").join("explain.json"), keep).unwrap();
+    });
+    assert_eq!(run.app.how_this_works(), one);
+    run.until("the work started", |r| r.app.is_working());
+    run.window();
+    run.settle(Duration::from_millis(150));
+    assert_eq!(run.wiki_requests(), Vec::<String>::new(), "fresh enough");
+    drop(run);
+
+    // Nothing kept and a site that does not answer: no card at all.
+    let mut run = Run::boot(
+        vec![("/api/v1/subjects", vec![Reply::new(503, "{}")])],
+        Some(TOKEN),
+        |_| {},
+    );
+    run.until("the work started", |r| r.app.is_working());
+    run.window();
+    run.until("the site was asked", |r| !r.wiki_requests().is_empty());
+    run.settle(Duration::from_millis(150));
+    assert_eq!(run.app.how_this_works(), Vec::new());
+    // And it is not asked on every tick after a failure.
+    let asked = run.wiki_requests().len();
+    run.send(Message::Tick);
+    run.settle(Duration::from_millis(150));
+    assert_eq!(run.wiki_requests().len(), asked);
+}
