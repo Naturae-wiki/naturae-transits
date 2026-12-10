@@ -264,6 +264,35 @@ mod tests {
         # another\n\
         101000005,14,3.0\n";
 
+    /// The campaign file kept in the repository is the one `campaign build`
+    /// writes today from its list: an engine or parameter change that forgets
+    /// to rebuild it fails here, not at the first claim (a client refuses a
+    /// task whose engine or parameters are not its own).
+    #[test]
+    fn committed_campaign_is_this_engines() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../validation");
+        let kept =
+            std::fs::read_to_string(format!("{root}/campaigns/known-planets-test-1.json")).unwrap();
+        let list = std::fs::read_to_string(format!("{root}/targets/planets-c.csv")).unwrap();
+        let spec = BuildSpec {
+            name: "known-planets-test-1".into(),
+            title: "Test: known planets".into(),
+            copies: 2,
+            verify_permille: 100,
+            deadline_hours: 48,
+            priority: 0,
+        };
+        let (built, left_out) = build(&list, &spec, Sectors::AsListed).unwrap();
+        assert_eq!(left_out, 0);
+        assert_eq!(built.tasks.len(), 100);
+        assert_eq!(built.engine, ALGORITHM);
+        assert_eq!(
+            kept,
+            serde_json::to_string_pretty(&built).unwrap() + "\n",
+            "rebuild validation/campaigns/known-planets-test-1.json with `campaign build`"
+        );
+    }
+
     #[test]
     fn build_from_csv_one_sector_each() {
         let (campaign, left_out) = build(CSV, &spec(), Sectors::AsListed).unwrap();
