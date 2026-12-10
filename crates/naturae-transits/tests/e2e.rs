@@ -1293,6 +1293,125 @@ fn e2e_bucket_redirect_and_bad_file() {
 }
 
 // ---------------------------------------------------------------------------
+// 11b. A claim whose answer is lost
+
+/// The key of a claim, as `claim.json` holds it.
+fn intent_key(c: &Computer) -> Option<String> {
+    let text = std::fs::read_to_string(c.state_dir.join("claim.json")).ok()?;
+    let intent: serde_json::Value = serde_json::from_str(&text).ok()?;
+    intent["key"].as_str().map(str::to_string)
+}
+
+/// The site hands out a star and its answer never reaches the program (the
+/// relay cuts the connection when the answer comes back). Asked again with
+/// the same key, the site gives the same assignment back: in the same run
+/// after a failed claim, and at the next start after the program stopped
+/// while it waited. A star the site still counts as held by a computer that
+/// lost the record of it (an older program's claim record, with no key) is
+/// given back at the next start, and `status` lists it meanwhile.
+#[test]
+#[ignore = "needs the site and a database: run tools/e2e/run.sh"]
+fn e2e_lost_claim_answer_gets_the_same_star_back() {
+    let w = World::start("lost-claim");
+    let stars = [quiet(17), quiet(18), quiet(19)];
+    for star in &stars {
+        w.bucket.put(star);
+    }
+    let verifier = w.verifier();
+    w.upload_campaign(
+        &verifier,
+        "e2e-lost",
+        &stars.iter().collect::<Vec<_>>(),
+        1,
+        0,
+    );
+    let live_rows = |c: &Computer| {
+        sql(&format!(
+            "select id, claim_key from compute_assignments where device_id = '{}' \
+             and submitted_at is null and released_at is null",
+            c.id
+        ))
+    };
+
+    // Lost on the network, in the middle of a run: the next claim of the
+    // same run carries the same key and gets the same star.
+    note("answer lost, same run");
+    let first = w.volunteer();
+    w.relay.lose_claim_answers(1);
+    run(w.work(&first, &["--once"]))
+        .expect_code(0)
+        .expect_stderr("could not ask for a star")
+        .expect_stderr("sent result for TIC");
+    let rows = sql(&format!(
+        "select id, claim_key, submitted_at is not null from compute_assignments \
+         where device_id = '{}'",
+        first.id
+    ));
+    assert_eq!(rows.len(), 1, "one assignment, not two: {rows:?}");
+    assert_ne!(rows[0][1], "<null>", "the claim carried a key");
+    assert_eq!(rows[0][2], "t");
+    assert!(intent_key(&first).is_none());
+
+    // Lost, and the program stops before it asks again: the next start
+    // asks with the key from claim.json and does that very star.
+    note("answer lost, program stopped");
+    let second = w.volunteer();
+    w.relay.lose_claim_answers(1);
+    let mut running = Running::spawn(w.work(&second, &["--once"]));
+    running.wait_line("could not ask for a star");
+    running.kill();
+    let key = intent_key(&second).expect("the claim record keeps its key");
+    assert_eq!(
+        second.state().unwrap()["entries"].as_array().unwrap().len(),
+        0
+    );
+    let held = live_rows(&second);
+    assert_eq!(held.len(), 1, "the site holds a star for it: {held:?}");
+    assert_eq!(held[0][1], key);
+    let id = held[0][0].clone();
+    run(w.connection("status", &second))
+        .expect_code(0)
+        .expect_stdout("Held by this computer on the site: 1 star");
+    run(w.work(&second, &["--once"]))
+        .expect_code(0)
+        .expect_stderr("asking again with the same request")
+        .expect_stderr("sent result for TIC")
+        .refuse_stderr("giving back");
+    let rows = sql(&format!(
+        "select id, submitted_at is not null from compute_assignments where device_id = '{}'",
+        second.id
+    ));
+    assert_eq!(rows, vec![vec![id, "t".to_string()]]);
+    assert!(intent_key(&second).is_none());
+    assert!(!second.state_dir.join("claim.json").exists());
+
+    // An older program's claim record (no key) and a star the site counts
+    // as held: given back as stopped at the next start, at once instead of
+    // at its deadline.
+    note("record without a key");
+    let third = w.volunteer();
+    let lost = raw_task(&w, &third.token);
+    std::fs::create_dir_all(&third.state_dir).unwrap();
+    std::fs::set_permissions(&third.state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        third.state_dir.join("claim.json"),
+        r#"{"at":1796000000,"held":[]}"#,
+    )
+    .unwrap();
+    run(w.work(&third, &["--once", "--no-wait"]))
+        .expect_code(0)
+        .expect_stderr("The last run stopped while it was asking")
+        .expect_stderr(&format!("giving back TIC {}", lost.tic));
+    let rows = sql(&format!(
+        "select released_at is not null, release_reason from compute_assignments \
+         where id = '{}'",
+        lost.id
+    ));
+    assert_eq!(rows, vec![vec!["t".to_string(), "stopped".to_string()]]);
+    assert!(live_rows(&third).is_empty());
+}
+
+// ---------------------------------------------------------------------------
 // 12. Versions
 
 /// A site whose only campaign is for another engine: the program ends with

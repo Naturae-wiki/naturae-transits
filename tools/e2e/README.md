@@ -49,7 +49,8 @@ Each scenario gets a site of its own: the site's binary with its dev
 settings (`NATURAE_CONTENT_REPO=""`, `NATURAE_ARXIV_URL=""`), compute on, a
 random `NATURAE_TOKEN_KEY`, one account on the verifier list, and a free
 port. The program reaches it through a small relay on `127.0.0.1`, which a
-scenario can close and open again (a site that is out of reach, a deploy),
+scenario can close and open again (a site that is out of reach, a deploy)
+or tell to lose the answers to claims,
 and reads its light curves from a fake bucket on `127.0.0.1`.
 
 The stars: the π Mensae light curve of the engine's own test data (it has a
@@ -91,6 +92,7 @@ tests, made of the protocol crate and plain HTTP requests.
 | `e2e_sampled_task_goes_to_verifier` | a sampled task goes to the verifier even with nothing found |
 | `e2e_link_by_code` | `link` with the real device-code flow (approved by SQL), the token file, `status`; a verifier link approved by an account that is not listed is refused |
 | `e2e_bucket_redirect_and_bad_file` | a redirect from the bucket is not followed; a file that is not the star's light curve is fetched once more, then the star is given back as a bad file; the account that gave it back never gets it again, so another account takes it |
+| `e2e_lost_claim_answer_gets_the_same_star_back` | the relay loses the answer to a claim (the site handed out a star): the next claim, in the same run or at the next start after the program was killed, carries the same key from `claim.json` and gets the same assignment, never a second one; `status` lists the star the site counts as held; a claim record of an older program (no key) leads to the held star being given back as `stopped` at the next start |
 | `e2e_engine_mismatch_exits_3` | a campaign for another engine ends `work` with exit code 3; protocol versions (426) and tokens (401) |
 
 ## What it does not exercise
@@ -105,10 +107,10 @@ tests, made of the protocol crate and plain HTTP requests.
   build of the default features);
 - the real waits while computing is paused (minutes, up to an hour): the
   unit tests of `work.rs` check them in simulated time;
-- a claim whose answer is lost (the program killed between the site's
-  commit and its own state write, or the answer lost on the network): the
-  program can only say it happened; see `crates/naturae-transits/src/NOTES.md`
-  for the site change that would close it and the scenario to add with it.
+- a program killed in the very instant between the site's answer to a claim
+  and its own state write (the scenario loses the answer on the way
+  instead, which leaves the program in the same place; the unit tests of
+  `work.rs` simulate the crash itself).
 
 While a scenario runs, its site listens on every interface of this machine
 on a random port, with an empty database of its own and a key that exists

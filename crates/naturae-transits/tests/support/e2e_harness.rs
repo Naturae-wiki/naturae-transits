@@ -551,7 +551,13 @@ struct Gate {
     closed: bool,
     /// Raised to make the connections held back give up.
     dropped: u64,
+    /// The answers to this many claims are lost: the claim reaches the site,
+    /// and the connection is cut when the answer comes back.
+    lose_claim_answers: u32,
 }
+
+/// The start of a claim, as the program sends it.
+const CLAIM_REQUEST: &[u8] = b"POST /api/v1/compute/tasks/claim ";
 
 /// A TCP relay on `127.0.0.1` between the program and the site. The program
 /// is given the relay's address, so the site can be stopped and started on
@@ -622,14 +628,51 @@ impl Relay {
             live.push(a);
             live.push(b);
         }
-        let up = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut &client_twin, &mut &server_twin);
-            let _ = server_twin.shutdown(Shutdown::Write);
+        // A claim whose answer is to be lost marks the connection; the next
+        // bytes from the site (its answer: HTTP/1.1 has one request at a
+        // time on a connection) cut it instead of reaching the program.
+        let lose = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = Arc::clone(&lose);
+        let up = std::thread::scope(|scope| {
+            let up = scope.spawn(|| {
+                let mut buf = [0u8; 16 * 1024];
+                loop {
+                    let n = match (&client_twin).read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    if buf[..n].starts_with(CLAIM_REQUEST) {
+                        let (lock, _) = gate;
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.lose_claim_answers > 0 {
+                            state.lose_claim_answers -= 1;
+                            mark.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    if (&server_twin).write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = server_twin.shutdown(Shutdown::Write);
+            });
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                let n = match (&server).read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if lose.load(Ordering::SeqCst) {
+                    break;
+                }
+                if (&client).write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = client.shutdown(Shutdown::Both);
+            let _ = server.shutdown(Shutdown::Both);
+            up.join()
         });
-        let _ = std::io::copy(&mut &server, &mut &client);
-        let _ = client.shutdown(Shutdown::Both);
-        let _ = server.shutdown(Shutdown::Both);
-        let _ = up.join();
+        let _ = up;
     }
 
     /// `http://127.0.0.1:<port>/`, the address the program is given.
@@ -658,6 +701,16 @@ impl Relay {
         let (lock, wake) = &*self.gate;
         lock.lock().unwrap_or_else(|e| e.into_inner()).closed = false;
         wake.notify_all();
+    }
+
+    /// The answers to the next `n` claims are lost on the way back: each
+    /// claim reaches the site, which hands out a star, and the program sees
+    /// its connection cut instead of the answer.
+    pub fn lose_claim_answers(&self, n: u32) {
+        let (lock, _) = &*self.gate;
+        lock.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lose_claim_answers = n;
     }
 
     /// Drops the connections that were waiting: their requests never reach
