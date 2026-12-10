@@ -2387,6 +2387,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "naturae-wiki"
+version = "0.1.0"
+dependencies = [
+ "naturae-wiki",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
