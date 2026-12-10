@@ -34,7 +34,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SHOWN_CHARS: usize = 200;
 
 /// A request that did not give a success answer.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ApiError {
     /// The server answered with an error status. `body` is `Unknown` with no
     /// fields when the answer was not a protocol error body.
@@ -426,10 +426,66 @@ impl Coordinator for HttpCoordinator {
     }
 }
 
+/// The program that talks to the site, as it names itself in every request
+/// (`ClientInfo.client` and the `User-Agent`). The command line is
+/// `naturae-transits`; the desktop app names itself. Never the product's
+/// display name: the site and the runbook tell programs apart by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientName {
+    /// Lower-case letters, digits and dashes.
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+impl ClientName {
+    /// The command line, with this library's version.
+    pub const COMMAND_LINE: ClientName = ClientName {
+        name: "naturae-transits",
+        version: env!("CARGO_PKG_VERSION"),
+    };
+
+    fn is_valid(&self) -> bool {
+        let shape = |s: &str, extra: &[u8]| {
+            !s.is_empty()
+                && s.len() <= 40
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || extra.contains(&b))
+        };
+        shape(self.name, b"-") && shape(self.version, b".-+")
+    }
+}
+
+static CLIENT_NAME: std::sync::OnceLock<ClientName> = std::sync::OnceLock::new();
+
+/// Names the program for every request of this process. Call it once,
+/// before any request: the name is fixed by the first request (or the first
+/// call), so it cannot change in the middle of a run. Gives the name back
+/// if one was already fixed, or if it is not lower-case letters, digits and
+/// dashes (the version: digits, letters, dots, `-` and `+`).
+pub fn set_client_name(name: ClientName) -> Result<(), ClientName> {
+    set_name_in(&CLIENT_NAME, name)
+}
+
+fn set_name_in(cell: &std::sync::OnceLock<ClientName>, name: ClientName) -> Result<(), ClientName> {
+    if !name.is_valid() {
+        return Err(name);
+    }
+    cell.set(name)
+}
+
+/// The name of this process: the one set, or the command line's.
+fn client_name() -> ClientName {
+    *CLIENT_NAME.get_or_init(|| ClientName::COMMAND_LINE)
+}
+
 /// Who is talking: program, engine and platform.
 pub fn client_info() -> ClientInfo {
+    client_info_of(client_name())
+}
+
+fn client_info_of(name: ClientName) -> ClientInfo {
     ClientInfo {
-        client: format!("naturae-transits {}", env!("CARGO_PKG_VERSION")),
+        client: format!("{} {}", name.name, name.version),
         engine: transit_core::ALGORITHM.to_string(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
     }
@@ -437,12 +493,14 @@ pub fn client_info() -> ClientInfo {
 
 /// `naturae-transits/0.1.0 (transit-core 0.4.0; macos-aarch64)`.
 fn user_agent() -> String {
-    let info = client_info();
+    user_agent_of(client_name())
+}
+
+fn user_agent_of(name: ClientName) -> String {
+    let info = client_info_of(name);
     format!(
-        "naturae-transits/{} ({}; {})",
-        env!("CARGO_PKG_VERSION"),
-        info.engine,
-        info.platform
+        "{}/{} ({}; {})",
+        name.name, name.version, info.engine, info.platform
     )
 }
 
@@ -527,6 +585,28 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
                 .unwrap_or_default()
         ),
         _ => anyhow::Error::new(err),
+    }
+}
+
+/// The error that ends the work loop for a failed request that needs the
+/// volunteer (one the loop does not handle itself), typed. Its text is
+/// [`user_error`]'s.
+pub fn classify_stop(err: &ApiError) -> crate::events::LoopError {
+    use crate::events::LoopError;
+    if let ApiError::Http { status, body, .. } = err {
+        match (*status, body.error) {
+            (401, _) => return LoopError::Disconnected,
+            (403, ErrorCode::Blocked) => return LoopError::Blocked,
+            (403, ErrorCode::NotInTest) => return LoopError::NotInTest,
+            (409, ErrorCode::TooManyDevices) => {
+                return LoopError::TooManyDevices(user_error(err.clone()).to_string());
+            }
+            _ => {}
+        }
+    }
+    match user_error(err.clone()).downcast::<UpdateRequired>() {
+        Ok(update) => LoopError::UpdateRequired(update.0),
+        Err(error) => LoopError::Other(error),
     }
 }
 
@@ -805,6 +885,129 @@ mod tests {
             assert!(api.campaign_state(bad, "paused").is_err(), "{bad}");
         }
         assert!(stub.seen().is_empty());
+    }
+
+    #[test]
+    fn client_name_defaults_to_the_command_line() {
+        // No test sets the name of the process: it is the command line's.
+        let info = client_info();
+        assert_eq!(
+            info.client,
+            format!("naturae-transits {}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(user_agent().starts_with(&format!(
+            "naturae-transits/{} (transit-core",
+            env!("CARGO_PKG_VERSION")
+        )));
+        assert_eq!(client_name(), ClientName::COMMAND_LINE);
+    }
+
+    #[test]
+    fn client_name_can_be_set_once() {
+        let app = ClientName {
+            name: "naturae-desktop",
+            version: "0.1.0",
+        };
+        let cell = std::sync::OnceLock::new();
+        assert_eq!(set_name_in(&cell, app), Ok(()));
+        // A second name is refused: the first stays.
+        assert_eq!(
+            set_name_in(&cell, ClientName::COMMAND_LINE),
+            Err(ClientName::COMMAND_LINE)
+        );
+        assert_eq!(cell.get(), Some(&app));
+        assert_eq!(client_info_of(app).client, "naturae-desktop 0.1.0");
+        let agent = user_agent_of(app);
+        assert!(
+            agent.starts_with("naturae-desktop/0.1.0 (transit-core"),
+            "{agent}"
+        );
+        // A name that would break the header or the site's records is refused.
+        for bad in ["", "Naturae", "a b", "a/b", "naturae\n"] {
+            let cell = std::sync::OnceLock::new();
+            let name = ClientName {
+                name: bad,
+                version: "0.1.0",
+            };
+            assert_eq!(set_name_in(&cell, name), Err(name), "{bad:?}");
+            assert!(cell.get().is_none());
+        }
+        let cell = std::sync::OnceLock::new();
+        let name = ClientName {
+            name: "naturae-desktop",
+            version: "0.1 beta",
+        };
+        assert_eq!(set_name_in(&cell, name), Err(name));
+    }
+
+    #[test]
+    fn stop_errors_are_typed_with_the_same_text() {
+        use crate::events::LoopError;
+        let http = |status, body: &str| ApiError::Http {
+            status,
+            body: serde_json::from_str(body).unwrap(),
+            retry_after: None,
+        };
+        let cases = [
+            http(401, r#"{"error":"invalid_token"}"#),
+            http(403, r#"{"error":"blocked"}"#),
+            http(403, r#"{"error":"not_in_test"}"#),
+            http(
+                409,
+                r#"{"error":"too_many_devices","reason":"ten at most"}"#,
+            ),
+            http(
+                409,
+                r#"{"error":"engine_mismatch","engines":["transit-core 9.9.9"]}"#,
+            ),
+            http(
+                426,
+                r#"{"error":"upgrade_required","min_protocol":2,"max_protocol":3}"#,
+            ),
+            http(403, r#"{"error":"forbidden"}"#),
+            http(400, r#"{"error":"invalid_request"}"#),
+        ];
+        let kinds: Vec<&str> = cases
+            .iter()
+            .map(|err| {
+                let typed = classify_stop(err);
+                // The same text as before, and as the command line prints it.
+                assert_eq!(typed.to_string(), user_error(err.clone()).to_string());
+                assert_eq!(
+                    format!("{:?}", typed.into_anyhow()),
+                    format!("{:?}", user_error(err.clone()))
+                );
+                match classify_stop(err) {
+                    LoopError::Disconnected => "disconnected",
+                    LoopError::Blocked => "blocked",
+                    LoopError::NotInTest => "not in test",
+                    LoopError::TooManyDevices(_) => "too many devices",
+                    LoopError::UpdateRequired(_) => "update",
+                    LoopError::Busy => "busy",
+                    LoopError::Other(_) => "other",
+                }
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "disconnected",
+                "blocked",
+                "not in test",
+                "too many devices",
+                "update",
+                "update",
+                "other",
+                "other"
+            ]
+        );
+        // Exit code 3 still finds its type.
+        assert!(
+            classify_stop(&cases[5])
+                .into_anyhow()
+                .downcast_ref::<UpdateRequired>()
+                .is_some()
+        );
     }
 
     #[test]
