@@ -131,6 +131,31 @@ pub fn new_token() -> String {
 // ---------------------------------------------------------------------------
 // SQL, through psql
 
+/// Whether the site has applied every migration of its checkout. The site
+/// answers requests before it has finished migrating, so a scenario that
+/// touched the tables at once could find none, and by ending kill the site
+/// in the middle of the work.
+fn migrated() -> bool {
+    let wanted = std::fs::read_dir(env().site_dir.join("migrations"))
+        .map(|dir| {
+            dir.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
+                .count()
+        })
+        .unwrap_or(0);
+    let output = Command::new("psql")
+        .args(["-X", "-q", "-A", "-t", "-d"])
+        .arg(&env().database_url)
+        .args(["-c", "select count(*) from _sqlx_migrations where success"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("running psql");
+    // No table yet: the site has not started migrating.
+    output.status.success()
+        && wanted > 0
+        && String::from_utf8_lossy(&output.stdout).trim().parse() == Ok(wanted)
+}
+
 /// Runs `query` on the run's database; the rows, each a list of fields
 /// (`<null>` for NULL).
 pub fn sql(query: &str) -> Vec<Vec<String>> {
@@ -1148,7 +1173,7 @@ impl Site {
                     tail(&self.log, 60)
                 );
             }
-            if status("/healthz") == Some(200) && (!compute || mounted()) {
+            if status("/healthz") == Some(200) && (!compute || mounted()) && migrated() {
                 return;
             }
             assert!(

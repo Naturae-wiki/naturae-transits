@@ -671,9 +671,13 @@ fn e2e_compute_switched_off_mid_run() {
     w.upload_campaign(&verifier, "e2e-off", &[&star], 2, 0);
     let (once, endless) = (w.volunteer(), w.volunteer());
 
+    // One after the other: two claims at the same instant for the only
+    // star can leave one of them with "no star right now" (the site skips
+    // a star another claim is holding locked), and that one would then
+    // wait for the site's next time.
     let mut first = Running::spawn(w.work(&once, &["--once"]));
-    let mut second = Running::spawn(w.work(&endless, &[]));
     first.wait_line("claimed TIC");
+    let mut second = Running::spawn(w.work(&endless, &[]));
     second.wait_line("claimed TIC");
     w.relay.close();
     w.restart_site(false);
