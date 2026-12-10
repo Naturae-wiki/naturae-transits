@@ -9,6 +9,7 @@
 //!   sum                                             reports on stdin → totals, identity (7), b(r)
 //!   plan <lattice> <n_max> <split> <n_probe> <target> [deep]   plan JSON on stdout, probe facts on stderr
 //!   plan-tasks [max_nodes] < plan.json              one task JSON per line
+//!   plan-from-reports <n_max> <target> < reports   plan whose probe is a verified campaign
 //!   truth < reports                                  true work per unit: "split first N_p" per prefix
 //!   simulate <truth> <fixed:COUNT | plan.json>       true work per task of a plan: distribution
 //!   limits <lattice> <n_max> <split>                 report-size cap for these parameters
@@ -148,6 +149,47 @@ fn run(args: &[String]) -> R {
                 q(50),
                 q(95),
                 est[est.len() - 1],
+            );
+        }
+        "plan-from-reports" => {
+            let n_max: u32 = num(args.get(1), "n_max")?;
+            let target: u64 = num(args.get(2), "target")?;
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let mut reports = Vec::new();
+            for line in input.lines().filter(|l| !l.trim().is_empty()) {
+                reports.push(Report::from_json(line)?);
+            }
+            // Full verification of the probe campaign first (shape, sums, coverage).
+            let c = lattice_core::campaign::sum_reports(&reports)?;
+            if c.split != c.deep_split {
+                return Err("the probe campaign must have one split".into());
+            }
+            reports.sort_by_key(|r| r.input.first);
+            let mut weights = Vec::new();
+            for r in &reports {
+                for [n_p, _] in &r.prefix_totals {
+                    weights.push(lattice_core::task::parse_decimal(n_p)?);
+                }
+            }
+            let pp = lattice_core::plan::PlanParams {
+                lattice: c.lattice,
+                n_max,
+                split: c.split,
+                n_probe: c.n_max,
+                target,
+                deep: 0,
+            };
+            let (plan, info) = lattice_core::plan::Plan::build_from_probe(&pp, &weights)?;
+            println!("{}", plan.canonical_json());
+            eprintln!(
+                "plan sha256 {} tasks={} probe_total={} heaviest_prefix=#{} est={} ({}x target)",
+                plan.digest(),
+                plan.tasks.len(),
+                info.total,
+                info.heaviest_prefix.0,
+                info.heaviest_prefix.1,
+                ratio(u128::from(info.heaviest_prefix.1), u128::from(target)),
             );
         }
         "plan-tasks" => {

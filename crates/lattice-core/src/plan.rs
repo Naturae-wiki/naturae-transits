@@ -3,8 +3,10 @@
 //! The work below a prefix grows with the depth `n_max − split` at very different rates
 //! from prefix to prefix, so tasks of a fixed number of prefixes have very different
 //! lengths. The planner estimates each prefix's work from a cheaper **probe** run (same
-//! split `k`, smaller `n_probe`): the estimate is the prefix's subtree size there (animals
-//! of size `k..=n_probe` below it). It then cuts the ordered prefix list greedily: a range
+//! split `k`, smaller `n_probe`): the estimate is the prefix's `N_p` there, the number of
+//! animals of size `n_probe` below it (the same number a report's `prefix_totals` gives,
+//! so a finished campaign at `n_probe` can serve as the probe of a later one:
+//! [`Plan::build_from_probe`]). It then cuts the ordered prefix list greedily: a range
 //! is closed before the prefix that would take its estimate over `target`, or when it
 //! holds [`max_count`] prefixes (the report-size cap). A prefix heavier than `target`
 //! alone becomes its own task.
@@ -17,7 +19,8 @@
 //! [`crate::campaign`]).
 //!
 //! The plan is a pure function of `(lattice, n_max, split, n_probe, target, deep)`: the
-//! probe is a deterministic enumeration and the cut has no other input. It carries its
+//! probe is a deterministic enumeration (or the equal `N_p` of verified reports) and the
+//! cut has no other input. It carries its
 //! parameters and its SHA-256 digest is over its canonical JSON.
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +40,7 @@ pub struct PlanParams {
     pub split: u32,
     /// Largest size of the probe run (`split + deep ≤ n_probe ≤ n_max`).
     pub n_probe: u32,
-    /// Work per task, in probe animals.
+    /// Work per task, in probe animals (size `n_probe`).
     pub target: u64,
     /// `0`, or `1`/`2`: heavy prefixes are split again at size `split + deep`.
     pub deep: u32,
@@ -53,7 +56,7 @@ pub struct PlannedTask {
     pub first: u64,
     /// Number of prefixes.
     pub count: u64,
-    /// Estimated work: probe animals below the task's prefixes.
+    /// Estimated work: probe animals (size `n_probe`) below the task's prefixes.
     #[serde(with = "decimal")]
     pub estimate: u64,
 }
@@ -84,7 +87,7 @@ pub struct Plan {
 /// What the probe showed, for choosing `target` and `deep` (not part of the plan).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanInfo {
-    /// Probe animals below all prefixes.
+    /// Probe animals below all prefixes (`A(n_probe)`).
     pub total: u128,
     /// Number of prefixes of size `split`.
     pub prefixes: u64,
@@ -191,13 +194,39 @@ impl Plan {
     /// [`Plan::build`], also returning what the probe showed.
     pub fn build_with_info(p: &PlanParams) -> Result<(Plan, PlanInfo), Error> {
         p.validate()?;
-        let (lat, k, d) = (p.lattice, p.split, p.deep);
-        let all = prefix_count(lat, k)?;
-        let weights: Vec<u64> = run_range(lat, p.n_probe, k, 0, all, None)?
+        let all = prefix_count(p.lattice, p.split)?;
+        let weights: Vec<u64> = run_range(p.lattice, p.n_probe, p.split, 0, all, None)?
             .prefixes
             .iter()
-            .map(|x| x.nodes)
+            .map(|x| x.animals)
             .collect();
+        Plan::from_weights(p, &weights)
+    }
+
+    /// The plan from given probe weights: `weights[i]` must be `N_p` of prefix `i` at
+    /// `n_probe`, as in the verified reports of a complete campaign `(lattice, n_probe,
+    /// split)` taken in prefix order. Gives the same plan as [`Plan::build`]. Only for
+    /// `deep = 0` (the deep level needs estimates at `split + deep`, which such reports do
+    /// not hold).
+    pub fn build_from_probe(p: &PlanParams, weights: &[u64]) -> Result<(Plan, PlanInfo), Error> {
+        p.validate()?;
+        if p.deep != 0 {
+            return Err(invalid("a plan from probe weights needs deep = 0".into()));
+        }
+        let all = prefix_count(p.lattice, p.split)?;
+        if weights.len() as u64 != all {
+            return Err(invalid(format!(
+                "{} probe weights, {all} prefixes of size {}",
+                weights.len(),
+                p.split
+            )));
+        }
+        Plan::from_weights(p, weights)
+    }
+
+    fn from_weights(p: &PlanParams, weights: &[u64]) -> Result<(Plan, PlanInfo), Error> {
+        let (lat, k, d) = (p.lattice, p.split, p.deep);
+        let all = weights.len() as u64;
         let cap = max_count(&Params {
             lattice: lat,
             n_max: p.n_max,
@@ -221,7 +250,7 @@ impl Plan {
         }
         let mut tasks = Vec::new();
         if d == 0 {
-            cut(&weights, 0, k, p.target, cap, &mut tasks)?;
+            cut(weights, 0, k, p.target, cap, &mut tasks)?;
             info.heaviest_unit = info.heaviest_prefix.1;
         } else {
             // Number of descendants of size k + d of each prefix: their blocks are
@@ -243,7 +272,7 @@ impl Plan {
                     let sub: Vec<u64> = run_range(lat, p.n_probe, k + d, start, c, None)?
                         .prefixes
                         .iter()
-                        .map(|x| x.nodes)
+                        .map(|x| x.animals)
                         .collect();
                     if let Some(&m) = sub.iter().max() {
                         info.heaviest_unit = info.heaviest_unit.max(m);

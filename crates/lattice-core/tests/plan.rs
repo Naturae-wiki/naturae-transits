@@ -95,6 +95,30 @@ fn plan_is_deterministic_and_covers_every_prefix() {
     assert_ne!(c.digest(), a.digest());
 }
 
+/// A finished campaign at n_probe is a probe: its N_p give the same plan, bit for bit.
+#[test]
+fn reports_of_a_probe_campaign_give_the_same_plan() {
+    let pp = params(Lattice::Sc, 12, 6, 9, 0, 0);
+    let target = heavy_target(Lattice::Sc, 12, 6, 9) * 2;
+    let pp = PlanParams { target, ..pp };
+    let direct = Plan::build(&pp).unwrap();
+    // The probe campaign: any task split of (sc, 9, 6), here the plan's own ranges.
+    let probe_plan = Plan::build(&params(Lattice::Sc, 9, 6, 8, 1_500, 0)).unwrap();
+    let mut weights = Vec::new();
+    for t in probe_plan.tasks(u64::MAX).unwrap() {
+        let r = run_task(&t).unwrap();
+        r.check_internal(&t).unwrap();
+        for [n_p, _] in &r.prefix_totals {
+            weights.push(n_p.parse::<u64>().unwrap());
+        }
+    }
+    let (from_reports, _) = Plan::build_from_probe(&pp, &weights).unwrap();
+    assert_eq!(from_reports.canonical_json(), direct.canonical_json());
+    assert_eq!(from_reports.digest(), direct.digest());
+    weights.pop();
+    assert!(Plan::build_from_probe(&pp, &weights).is_err());
+}
+
 #[test]
 fn the_count_cap_closes_tasks() {
     // A target so large that only the report-size cap cuts the ranges.
