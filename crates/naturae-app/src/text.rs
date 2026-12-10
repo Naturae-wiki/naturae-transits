@@ -664,6 +664,18 @@ pub mod computer {
     /// A test build never installs itself.
     pub const LOGIN_DEMO: &str = "The demo build never starts at login.";
     pub const LOGIN_NO_WAY: &str = "This computer gives no way to start it at login.";
+    pub const LOGIN_ODD_PATH: &str = "The place this app is in has a name that cannot be \
+                                      written into a start at login. Move the app first.";
+    pub const LOGIN_UNREADABLE: &str = "something that could not be read";
+
+    /// The entry on this computer starts something else: said, never
+    /// changed unasked.
+    pub fn login_names_other(named: &str) -> String {
+        format!(
+            "The start at login on this computer names another place: {named}. Nothing was \
+             changed. Turn it on again to start this copy, or off to remove it."
+        )
+    }
 
     /// macOS runs a downloaded app from a copy of its own until it is moved.
     pub fn login_moved() -> String {

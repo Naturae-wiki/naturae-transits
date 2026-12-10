@@ -222,16 +222,26 @@ fn still<'a>(words: &'a str, on: bool, t: &'static Tokens) -> El<'a> {
 /// that must not install itself (the demo) shows them still, and says why.
 fn login<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let on = app.starts_at_login();
-    let refused = app.login().note();
-    let chips = if refused.is_some() {
-        vec![still(c::ON, on, t), still(c::OFF, !on, t)]
-    } else {
-        vec![
-            quiet_button(c::ON.into(), on, Message::LoginItem(true), t),
-            quiet_button(c::OFF.into(), !on, Message::LoginItem(false), t),
-        ]
-    };
+    let login = app.login();
+    let refused = login.note();
+    // An entry that is there can always be taken away; it is written only
+    // for a program that is where it will stay.
+    let chips = vec![
+        if login.may_turn_on() {
+            quiet_button(c::ON.into(), on, Message::LoginItem(true), t)
+        } else {
+            still(c::ON, on, t)
+        },
+        if login.can_change() {
+            quiet_button(c::OFF.into(), !on, Message::LoginItem(false), t)
+        } else {
+            still(c::OFF, !on, t)
+        },
+    ];
     let mut notes = column![note(c::LOGIN_ABOUT, t)].spacing(2);
+    if let Some(other) = app.login_names_other() {
+        notes = notes.push(note(c::login_names_other(other), t));
+    }
     let said = refused.or(app.login_failure().map(c::login_failed));
     if let Some(said) = said {
         notes = notes.push(note(said, t));

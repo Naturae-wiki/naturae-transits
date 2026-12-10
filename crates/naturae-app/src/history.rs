@@ -384,8 +384,10 @@ impl History {
         let mut history = Self::with_bounds(max_records, max_previews);
         let path = app_dir.join(FILE);
         let mut lines = 0usize;
-        match std::fs::metadata(&path) {
-            Ok(meta) if meta.len() > MAX_BYTES => {
+        // Looked at without following a link; read as a regular file only,
+        // so a link or a FIFO in its place fails at once.
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() && meta.len() > MAX_BYTES => {
                 // Not ours to guess at: left as it is, and said.
                 return Err(std::io::Error::other(format!(
                     "{} is larger than a history can be",
@@ -395,7 +397,8 @@ impl History {
             Ok(_) => {
                 // Bytes, so one bad line cannot make the whole file
                 // unreadable.
-                let bytes = std::fs::read(&path)?;
+                let bytes = naturae_client::fetch::read_regular_file(&path, MAX_BYTES)
+                    .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
                 for line in bytes.split(|b| *b == b'\n') {
                     if line.iter().all(u8::is_ascii_whitespace) {
                         continue;
@@ -652,7 +655,7 @@ impl History {
                 if let Some(dir) = path.parent() {
                     crate::settings::make_private_dir(dir)?;
                 }
-                self.file = Some(append_file(&path)?);
+                self.file = Some(crate::settings::open_private(&path, true)?);
             }
             let file = self.file.as_mut().expect("just opened");
             file.write_all(&bytes)
@@ -685,14 +688,12 @@ impl History {
         self.file = None;
         let dir = path.parent().unwrap_or(Path::new("."));
         crate::settings::make_private_dir(dir)?;
-        let part = dir.join(format!("{FILE}.part"));
-        let mut file = std::io::BufWriter::new(crate::settings::private_file(&part)?);
+        let mut bytes = Vec::new();
         for record in &self.records {
-            serde_json::to_writer(&mut file, record).map_err(std::io::Error::other)?;
-            file.write_all(b"\n")?;
+            serde_json::to_writer(&mut bytes, record).map_err(std::io::Error::other)?;
+            bytes.push(b'\n');
         }
-        file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&part, &path)?;
+        crate::settings::write_private(dir, FILE, &bytes)?;
         self.added = 0;
         Ok(())
     }
@@ -736,22 +737,4 @@ pub fn inside(dir: &Path, state: &Path) -> bool {
     }
     let (dir, state) = (plain(dir), plain(state));
     dir.starts_with(&state) || real(&dir).starts_with(real(&state))
-}
-
-#[cfg(unix)]
-fn append_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn append_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)
 }

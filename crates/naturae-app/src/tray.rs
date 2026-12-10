@@ -338,6 +338,8 @@ mod native {
         if !cfg!(target_os = "linux") {
             return true;
         }
+        // Linux only: `gdbus` has no fixed place, so it is looked up in
+        // `PATH`. Its answer only chooses between an icon and a question.
         std::process::Command::new("gdbus")
             .args([
                 "call",

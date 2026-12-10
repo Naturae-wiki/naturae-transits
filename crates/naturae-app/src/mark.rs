@@ -289,13 +289,14 @@ fn core_scale(t: f32) -> f32 {
 }
 
 /// Is "Reduce motion" on? Read once at start-up from the macOS setting,
-/// with the `defaults` tool, to avoid a heavier dependency. A missing key
+/// with the system's own `defaults` tool (by its full path, never
+/// whatever `PATH` finds first), to avoid a heavier dependency. A missing key
 /// means the setting was never turned on.
 pub fn reduce_motion() -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    std::process::Command::new("defaults")
+    std::process::Command::new("/usr/bin/defaults")
         .args(["read", "com.apple.universalaccess", "reduceMotion"])
         .output()
         .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1")

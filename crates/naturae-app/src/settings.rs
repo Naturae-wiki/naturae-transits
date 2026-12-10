@@ -7,7 +7,6 @@
 //! defaults, and a value that makes no sense is replaced by its default
 //! and said (see [`load_noted`]).
 
-use std::io::Write;
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -256,10 +255,10 @@ pub fn load(dir: &Path) -> Settings {
 /// used and was replaced by its default (for the log).
 pub fn load_noted(dir: &Path) -> (Settings, Vec<String>) {
     let path = dir.join(FILE);
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_BYTES);
-    let map = small
-        .then(|| std::fs::read(&path).ok())
-        .flatten()
+    // A regular file of ours, read without following a link and without
+    // waiting on a FIFO: anything else is the defaults, at once.
+    let map = naturae_client::fetch::read_regular_file(&path, MAX_BYTES)
+        .ok()
         .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
         .unwrap_or_default();
     let mut notes = Vec::new();
@@ -340,47 +339,37 @@ pub fn save(dir: &Path, settings: &Settings) -> std::io::Result<()> {
     );
     map.insert("rules".into(), rules.into());
     let text = serde_json::to_vec_pretty(&Value::Object(map)).map_err(std::io::Error::other)?;
+    let mut text = text;
+    text.push(b'\n');
     make_private_dir(dir)?;
-    let part = dir.join(format!("{FILE}.part"));
-    let mut file = private_file(&part)?;
-    file.write_all(&text)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&part, dir.join(FILE))
+    write_private(dir, FILE, &text)
 }
 
-#[cfg(unix)]
+/// Makes `dir` for this user only if it is not there, and refuses one that
+/// is there as a link, as another user's, or open to others to write to
+/// (the check the work folder gets).
 pub(crate) fn make_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    if !dir.is_dir() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        // The mode asked for is cut by the umask at most; make it exact.
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    if std::fs::symlink_metadata(dir).is_err() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)?;
     }
-    Ok(())
+    naturae_client::work::check_private_dir(dir)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn make_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
+/// Writes `dir/name` whole, for this user only: through a new file of a
+/// random name, never through a link, then renamed into place.
+pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    naturae_client::work::write_atomic(dir, name, bytes)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))
 }
 
-#[cfg(unix)]
-pub(crate) fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::create(path)
+/// Opens `path` to add to or to lock: for this user only, a regular file,
+/// never through a link, never waiting on a FIFO.
+pub(crate) fn open_private(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
+    naturae_client::work::open_private(path, append)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))
 }

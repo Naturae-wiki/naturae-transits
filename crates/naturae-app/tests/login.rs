@@ -76,15 +76,138 @@ fn the_launch_agent_names_the_program_found_at_run_time() {
     assert!(!plist.contains("KeepAlive"));
 }
 
+/// The Desktop Entry Specification: inside the quotes `"`, `` ` ``, `$`
+/// and `\` take a backslash, and each backslash of the value is written
+/// twice; `%` is `%%`.
 #[test]
 fn the_autostart_entry_quotes_the_program() {
-    let entry = login::autostart_entry(Path::new("/opt/My \"apps\"/50%/naturae-app"));
+    let entry = login::autostart_entry(Path::new("/opt/My \"apps\"/50%/a\\b$c`d/naturae-app"))
+        .expect("a path of plain text");
     assert!(entry.starts_with("[Desktop Entry]\n"));
     assert!(entry.contains("Type=Application\n"));
-    assert!(
-        entry.contains("Exec=\"/opt/My \\\"apps\\\"/50%%/naturae-app\" --background\n"),
-        "{entry}"
+    let exec = r#"Exec="/opt/My \\"apps\\"/50%%/a\\\\b\\$c\\`d/naturae-app" --background"#;
+    assert!(entry.contains(&format!("{exec}\n")), "{entry}");
+    assert_eq!(entry.lines().count(), 5, "{entry}");
+}
+
+/// A line break in the path would add lines of its own to the entry (a
+/// second `Exec`): no entry is made of such a path, on any system.
+#[test]
+fn a_path_with_control_characters_is_never_written() {
+    for odd in [
+        "/opt/a\nExec=/bin/sh/naturae-app",
+        "/opt/a\r/b",
+        "/opt/\u{1b}[0m/b",
+        "/opt/a\tb",
+    ] {
+        assert!(login::autostart_entry(Path::new(odd)).is_none(), "{odd:?}");
+        for kind in [Kind::Autostart, Kind::LaunchAgent] {
+            let home = home("control");
+            let login = Login::at(kind, &home, Path::new(odd));
+            assert!(!login.can_change() && !login.may_turn_on());
+            assert!(login.set(true).is_err());
+            assert!(login.note().is_some());
+            assert!(!home.join(".config").exists() && !home.join("Library").exists());
+        }
+    }
+}
+
+/// macOS: only a program inside an Applications folder is written into a
+/// LaunchAgent; anywhere else the switch says to move it first. An entry
+/// already there can still be taken away.
+#[test]
+fn only_a_program_in_applications_can_be_switched_on() {
+    let home = home("outside");
+    for outside in [
+        home.join("Downloads/Naturae.app/Contents/MacOS/naturae-app"),
+        "/Applications/../tmp/Naturae.app/Contents/MacOS/naturae-app".into(),
+        "/tmp/Applications/Naturae.app/Contents/MacOS/naturae-app".into(),
+    ] {
+        let login = Login::at(Kind::LaunchAgent, &home, &outside);
+        assert!(!login.may_turn_on(), "{outside:?}");
+        let why = login.set(true).unwrap_err();
+        assert!(why.contains("Applications folder"), "{why}");
+        assert!(login.note().unwrap().contains("Applications folder"));
+        assert!(!login.enabled() && !home.join("Library").exists());
+    }
+    // The person's own Applications folder counts.
+    let own = home.join("Applications/Naturae.app/Contents/MacOS/naturae-app");
+    let login = Login::at(Kind::LaunchAgent, &home, &own);
+    assert!(login.may_turn_on() && login.note().is_none());
+    login.set(true).unwrap();
+    // The same entry, seen by a copy that is somewhere else: shown, and
+    // it can be taken away but not rewritten.
+    let elsewhere = home.join("Downloads/Naturae.app/Contents/MacOS/naturae-app");
+    let other = Login::at(Kind::LaunchAgent, &home, &elsewhere);
+    assert!(other.enabled() && other.can_change() && !other.may_turn_on());
+    assert_eq!(other.names_other().as_deref(), own.to_str());
+    assert!(other.set(true).is_err());
+    other.set(false).unwrap();
+    assert!(!other.enabled());
+}
+
+/// An entry that names another place is told, and is left exactly as it
+/// is until the person turns the switch.
+#[test]
+fn an_entry_of_another_place_is_shown_and_not_rewritten() {
+    let home = home("stale");
+    let login = Login::at(Kind::LaunchAgent, &home, Path::new(PROGRAM));
+    let file = login.file().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let old = login::launch_agent(Path::new("/Applications/Old & gone.app/Contents/MacOS/x"));
+    std::fs::write(&file, &old).unwrap();
+    assert!(login.enabled() && login.stale());
+    assert_eq!(
+        login.names_other().as_deref(),
+        Some("/Applications/Old & gone.app/Contents/MacOS/x")
     );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "read only");
+    login.set(true).unwrap();
+    assert!(!login.stale() && login.names_other().is_none());
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("Naturae &amp; co.app")
+    );
+}
+
+/// A link or a FIFO where the entry goes is never read through, written
+/// through or waited on.
+#[cfg(unix)]
+#[test]
+fn a_link_or_a_fifo_in_place_of_the_entry_is_not_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("link");
+    let login = Login::at(Kind::LaunchAgent, &home, Path::new(PROGRAM));
+    let file = login.file().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let target = home.join("target");
+    std::fs::write(&target, "someone else's file").unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert!(!login.enabled(), "a link is not an entry");
+    login.set(true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "someone else's file"
+    );
+    let meta = std::fs::symlink_metadata(&file).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    // No part file is left beside it.
+    assert_eq!(
+        std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+        1
+    );
+
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&file)
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        let started = std::time::Instant::now();
+        assert!(!login.enabled() && !login.stale() && login.names_other().is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 }
 
 /// Windows: the user's own key, never the computer's (auto-launch tries

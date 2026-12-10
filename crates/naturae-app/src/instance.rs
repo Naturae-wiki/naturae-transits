@@ -93,11 +93,7 @@ pub fn claim(dir: &Path, on_show: impl Fn() + Send + 'static) -> io::Result<Clai
 
 /// The lock's file, for this user only; never emptied (it holds nothing).
 fn lock_file(path: &Path) -> io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+    crate::settings::open_private(path, false)
 }
 
 /// Reads what one caller says, a few bytes at most.

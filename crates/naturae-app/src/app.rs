@@ -240,6 +240,8 @@ pub struct App {
     /// and why the last change did not work.
     login: Login,
     login_on: bool,
+    /// What the entry names when it is not this program.
+    login_other: Option<String>,
     login_failed: Option<String>,
     panel_notice: bool,
     /// A picture of the panel is being made.
@@ -673,13 +675,9 @@ impl App {
         } else {
             options.login
         };
-        if login.stale() {
-            // The app was moved since the switch was turned: the entry
-            // names it where it is now.
-            if let Err(why) = login.set(true) {
-                eprintln!("the start at login still names the old place: {why}");
-            }
-        }
+        // An entry that names another place is shown on "This computer"
+        // and changed only by the switch: never rewritten here.
+        let login_other = login.names_other();
         let login_on = login.enabled();
         let writes = runner::Writes::default();
         let shutdown = runner::Shutdown::new(writes.clone());
@@ -735,6 +733,7 @@ impl App {
             main,
             login,
             login_on,
+            login_other,
             login_failed: None,
             panel: None,
             panel_focused: false,
@@ -1505,6 +1504,12 @@ impl App {
         self.login_on
     }
 
+    /// What the start at login on this computer names, when it is not
+    /// this program.
+    pub fn login_names_other(&self) -> Option<&str> {
+        self.login_other.as_deref()
+    }
+
     /// Why the last change of the start at login did not work.
     pub fn login_failure(&self) -> Option<&str> {
         self.login_failed.as_deref()
@@ -1514,6 +1519,7 @@ impl App {
     fn set_login_item(&mut self, on: bool) {
         self.login_failed = self.login.set(on).err();
         self.login_on = self.login.enabled();
+        self.login_other = self.login.names_other();
     }
 
     /// Shows the main window: opens it, or brings it to the front.
@@ -1898,7 +1904,8 @@ impl App {
             Message::StartAtLogin(on) => {
                 // The box of the first run: only a wish until "Start
                 // working", and never one in a build that cannot keep it.
-                self.model.set_start_at_login(on && self.login.can_change());
+                self.model
+                    .set_start_at_login(on && self.login.may_turn_on());
             }
             Message::LoginItem(on) => self.set_login_item(on),
             Message::StartWorking => {

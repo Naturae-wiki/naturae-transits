@@ -45,8 +45,17 @@ enum State {
     /// macOS runs the program from a moved, read-only copy: its path
     /// does not last.
     Moved,
-    /// One file, there when the app starts at login.
-    File { file: PathBuf, contents: String },
+    /// One file, there when the app starts at login. `may_turn_on` is
+    /// false for a program that is not where it will stay (macOS: outside
+    /// the Applications folders): an entry can then be taken away, not
+    /// written.
+    File {
+        file: PathBuf,
+        contents: String,
+        may_turn_on: bool,
+    },
+    /// The program's path cannot be written into an entry safely.
+    Unwritable,
     /// One value of the registry.
     RunKey { value: String },
 }
@@ -86,24 +95,79 @@ pub fn launch_agent(program: &Path) -> String {
     )
 }
 
-/// The XDG autostart entry. `Exec` quotes the path as the Desktop Entry
-/// Specification asks.
-pub fn autostart_entry(program: &Path) -> String {
+/// Whether `program` can be named in an entry at all: text, with no
+/// control character (a line break would add lines of its own to the
+/// entry).
+pub fn writable(program: &Path) -> bool {
+    program
+        .to_str()
+        .is_some_and(|p| !p.chars().any(char::is_control))
+}
+
+/// The XDG autostart entry, or `None` for a path with a control character
+/// in it. `Exec` quotes the path as the Desktop Entry Specification asks:
+/// inside the double quotes `"`, `` ` ``, `$` and `\` take a backslash,
+/// and every backslash of the value is then written twice (the rule of
+/// string values, applied first by whoever reads the file). So a backslash
+/// of the path is four, and a quote is `\\"`.
+pub fn autostart_entry(program: &Path) -> Option<String> {
+    if !writable(program) {
+        return None;
+    }
     let mut quoted = String::new();
-    for c in program.to_string_lossy().chars() {
+    for c in program.to_str()?.chars() {
         match c {
-            '"' | '`' | '$' | '\\' => {
-                quoted.push('\\');
+            '\\' => quoted.push_str(r"\\\\"),
+            '"' | '`' | '$' => {
+                quoted.push_str(r"\\");
                 quoted.push(c);
             }
             '%' => quoted.push_str("%%"),
             c => quoted.push(c),
         }
     }
-    format!(
+    Some(format!(
         "[Desktop Entry]\nType=Application\nName={PRODUCT_NAME}\nExec=\"{quoted}\" \
          {BACKGROUND_FLAG}\nX-GNOME-Autostart-enabled=true\n"
-    )
+    ))
+}
+
+/// An entry larger than this is not ours and is not read.
+const MOST_ENTRY_BYTES: u64 = 64 * 1024;
+
+/// The program an entry of ours names, as far as it can be read out of
+/// it: the first argument of a LaunchAgent, the `Exec` line of an
+/// autostart entry. Shown to the person, never run.
+fn named_in(entry: &str) -> Option<String> {
+    let found = if let Some((_, rest)) = entry.split_once("<key>ProgramArguments</key>") {
+        let (_, rest) = rest.split_once("<string>")?;
+        let (path, _) = rest.split_once("</string>")?;
+        path.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    } else {
+        let line = entry.lines().find_map(|l| l.strip_prefix("Exec="))?;
+        line.strip_suffix(BACKGROUND_FLAG)
+            .unwrap_or(line)
+            .trim()
+            .to_string()
+    };
+    let shown: String = found
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect();
+    (!shown.is_empty()).then_some(shown)
+}
+
+/// macOS: whether `program` is inside `/Applications` or the person's own
+/// `Applications`, by its name alone (no `..` in it).
+fn in_applications(home: &Path, program: &Path) -> bool {
+    let plain = program
+        .components()
+        .all(|c| !matches!(c, std::path::Component::ParentDir));
+    plain
+        && (program.starts_with("/Applications") || program.starts_with(home.join("Applications")))
 }
 
 /// The value under [`RUN_KEY`].
@@ -136,18 +200,26 @@ impl Login {
         {
             return Self(State::Moved);
         }
+        if !writable(program) {
+            return Self(State::Unwritable);
+        }
         Self(match kind {
             Kind::LaunchAgent => State::File {
                 file: home
                     .join("Library/LaunchAgents")
                     .join(format!("{BUNDLE_ID}.plist")),
                 contents: launch_agent(program),
+                may_turn_on: in_applications(home, program),
             },
-            Kind::Autostart => State::File {
-                file: config
-                    .join("autostart")
-                    .join(format!("{BUNDLE_ID}.desktop")),
-                contents: autostart_entry(program),
+            Kind::Autostart => match autostart_entry(program) {
+                Some(contents) => State::File {
+                    file: config
+                        .join("autostart")
+                        .join(format!("{BUNDLE_ID}.desktop")),
+                    contents,
+                    may_turn_on: true,
+                },
+                None => State::Unwritable,
             },
             Kind::RunKey => State::RunKey {
                 value: run_value(program),
@@ -181,16 +253,32 @@ impl Login {
         Self::in_folders(kind, &home, &config, &program)
     }
 
-    /// Whether the switch does anything here.
+    /// Whether the switch does anything here (it may only take away).
     pub fn can_change(&self) -> bool {
         matches!(self.0, State::File { .. } | State::RunKey { .. })
     }
 
-    /// Why the switch does nothing, when that is worth a sentence.
+    /// Whether the app can be made to start at login from where it is.
+    pub fn may_turn_on(&self) -> bool {
+        matches!(
+            self.0,
+            State::File {
+                may_turn_on: true,
+                ..
+            } | State::RunKey { .. }
+        )
+    }
+
+    /// Why the switch does nothing, or cannot be turned on, when that is
+    /// worth a sentence.
     pub fn note(&self) -> Option<String> {
         match self.0 {
             State::Demo => Some(words::LOGIN_DEMO.into()),
-            State::Moved => Some(words::login_moved()),
+            State::Moved
+            | State::File {
+                may_turn_on: false, ..
+            } => Some(words::login_moved()),
+            State::Unwritable => Some(words::LOGIN_ODD_PATH.into()),
             _ => None,
         }
     }
@@ -203,35 +291,62 @@ impl Login {
         }
     }
 
+    /// The entry as it is on this computer: a regular file of a size an
+    /// entry has, read without following a link or waiting on a FIFO.
+    fn there(file: &Path) -> Option<String> {
+        let bytes = naturae_client::fetch::read_regular_file(file, MOST_ENTRY_BYTES).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Read back from the system: does this app start at login?
     pub fn enabled(&self) -> bool {
         match &self.0 {
-            State::File { file, .. } => file.is_file(),
+            State::File { file, .. } => {
+                std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_file())
+            }
             State::RunKey { .. } => run_key::read().is_some(),
             _ => false,
         }
     }
 
     /// Whether the entry is there and names another program (the app was
-    /// moved since the switch was turned).
+    /// moved since the switch was turned). It is never rewritten unasked:
+    /// see [`Login::names_other`].
     pub fn stale(&self) -> bool {
         match &self.0 {
-            State::File { file, contents } => {
-                std::fs::read_to_string(file).is_ok_and(|there| there != *contents)
+            State::File { file, contents, .. } => {
+                self.enabled() && Self::there(file).is_none_or(|there| there != *contents)
             }
             State::RunKey { value } => run_key::read().is_some_and(|there| there != *value),
             _ => false,
         }
     }
 
-    /// Starts the app at login, or no longer.
+    /// What the entry names when it is not this program, to show: the
+    /// path read out of it, or the whole value. `None` when there is no
+    /// entry or it names this program.
+    pub fn names_other(&self) -> Option<String> {
+        if !self.stale() {
+            return None;
+        }
+        let named = match &self.0 {
+            State::File { file, .. } => Self::there(file).and_then(|there| named_in(&there)),
+            State::RunKey { .. } => run_key::read(),
+            _ => None,
+        };
+        Some(named.unwrap_or_else(|| words::LOGIN_UNREADABLE.to_string()))
+    }
+
+    /// Starts the app at login, or no longer. Only ever on the person's
+    /// own word: the switch of "This computer", or the first run's choice.
     pub fn set(&self, on: bool) -> Result<(), String> {
         match &self.0 {
-            State::File { file, contents } => {
+            State::File {
+                may_turn_on: false, ..
+            } if on => Err(words::login_moved()),
+            State::File { file, contents, .. } => {
                 let done = if on {
-                    file.parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|()| std::fs::write(file, contents))
+                    write_entry(file, contents)
                 } else {
                     match std::fs::remove_file(file) {
                         Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
@@ -241,14 +356,33 @@ impl Login {
                 done.map_err(|why| why.to_string())
             }
             State::RunKey { value } => run_key::write(on.then_some(value.as_str())),
-            State::None | State::Demo | State::Moved => Err(self
+            State::None | State::Demo | State::Moved | State::Unwritable => Err(self
                 .note()
                 .unwrap_or_else(|| words::LOGIN_NO_WAY.to_string())),
         }
     }
 }
 
-/// The value of this app under [`RUN_KEY`], through the system's `reg`.
+/// Writes the entry whole: its folder must be a real one (not a link), and
+/// the file is made new under a random name, never through a link, for
+/// this user only, then renamed into place.
+fn write_entry(file: &Path, contents: &str) -> std::io::Result<()> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else {
+        return Err(std::io::Error::other("the entry has no folder"));
+    };
+    std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a folder (a link?)",
+            dir.display()
+        )));
+    }
+    crate::settings::write_private(dir, name, contents.as_bytes())
+}
+
+/// The value of this app under [`RUN_KEY`], through the system's `reg`,
+/// which is looked up in `PATH` (Windows has no build or test here; a
+/// full path under `%SystemRoot%` is for the Windows work to settle).
 #[cfg(windows)]
 mod run_key {
     use std::process::Command;

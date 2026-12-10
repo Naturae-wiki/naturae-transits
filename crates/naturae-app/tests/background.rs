@@ -262,15 +262,32 @@ fn the_switch_asks_the_system_and_shows_what_it_says() {
     assert!(run.app.login_failure().is_some());
 }
 
+/// An entry that names another place is never rewritten at start: it is
+/// shown on "This computer", and changed when the person turns the switch.
 #[test]
-fn an_app_that_was_moved_is_named_where_it_is_now() {
+fn an_app_that_was_moved_is_shown_and_renamed_only_when_asked() {
     let (file, login) = login_in("login-moved");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "the entry of the old place").unwrap();
-    let run = Run::boot_with("login-moved-app", Background::Assumed, login, false, false);
+    let old = naturae_app::login::launch_agent(std::path::Path::new(
+        "/Applications/Old place.app/Contents/MacOS/naturae-app",
+    ));
+    std::fs::write(&file, &old).unwrap();
+    let mut run = Run::boot_with("login-moved-app", Background::Assumed, login, false, false);
     assert!(run.app.starts_at_login());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        old,
+        "left as it was"
+    );
+    assert_eq!(
+        run.app.login_names_other(),
+        Some("/Applications/Old place.app/Contents/MacOS/naturae-app")
+    );
+
+    run.send(Message::LoginItem(true));
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(written.contains("/Applications/Naturae.app/"), "{written}");
+    assert!(run.app.login_names_other().is_none());
 }
 
 /// A test build must never install itself at login, whatever it is handed.

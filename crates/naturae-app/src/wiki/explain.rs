@@ -15,7 +15,6 @@
 //! folder, so the card is there at the next start, and offline.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -25,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::Failure;
-use crate::settings::{make_private_dir, private_file};
+use crate::settings::{make_private_dir, write_private};
 
 /// One page of the card: its id on the wiki, and why it is there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,20 +187,15 @@ pub fn save(dir: &Path, pages: &[Known], at: OffsetDateTime) -> std::io::Result<
         pages: pages.to_vec(),
     };
     let text = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
+    let mut text = text;
+    text.push(b'\n');
     make_private_dir(dir)?;
-    let part = dir.join(format!("{FILE}.part"));
-    let mut file = private_file(&part)?;
-    file.write_all(&text)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&part, dir.join(FILE))
+    write_private(dir, FILE, &text)
 }
 
 fn load(dir: &Path) -> Option<Kept> {
     let path = dir.join(FILE);
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_BYTES);
-    let bytes = small.then(|| std::fs::read(&path).ok()).flatten()?;
+    let bytes = naturae_client::fetch::read_regular_file(&path, MAX_BYTES).ok()?;
     let kept: Kept = serde_json::from_slice(&bytes).ok()?;
     (kept.version == VERSION).then_some(kept)
 }
