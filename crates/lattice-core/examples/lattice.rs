@@ -14,6 +14,7 @@
 //!
 //! No floating point here either: rates and ratios are printed from integer arithmetic.
 
+use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -247,10 +248,21 @@ fn sum_reports() -> R {
     for (n, row) in below.iter().enumerate() {
         sum[n] = row.clone();
     }
+    let mut text = String::new();
     for (n, row) in sum.iter().enumerate().skip(1) {
         let a: u128 = row.iter().sum();
         println!("A({n}) = {a}");
+        let lo = row.iter().position(|&x| x != 0).unwrap_or(0);
+        let hi = row.iter().rposition(|&x| x != 0).unwrap_or(0);
+        let cells: Vec<String> = row[lo..=hi].iter().map(u128::to_string).collect();
+        text.push_str(&format!("n={n} t_min={lo} g={}\n", cells.join(",")));
     }
+    print!("{text}");
+    let d: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    println!("table_sha256 {d}");
     let n = p.n_max as usize;
     let a_next = next_count(&sum, n)?;
     println!("A({}) by identity (7) = {a_next}", n + 1);
