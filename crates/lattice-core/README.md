@@ -407,13 +407,25 @@ second), so wall times of the second run are inflated; CPU seconds are the faire
 No mismatch. The perimeter counts `g(n, t)` of `sc` have no reference data in `tests/data`
 (see "Not done yet"), so they are checked only through identity (7) and `b3(r)`.
 
-**`n_max = 17`: started, not finished.** The first timings gave a projected finish of about
-06:10, so it was started at 03:40 with the `n = 16` reports as probe
-(`plan-from-reports 17 5000000000`, 291 tasks, plan SHA-256 `5aad4efb…1402`). By 04:39,
-after 59 minutes, 96 of 291 tasks were done (1.6 per minute, the machine busy with other
-jobs), which projects to about 06:45, past the 06:30 limit. The run was stopped then and
-its processes killed. The 90 finished tasks took 196 s CPU median (164 to 216), 17,612 core-seconds
-together; so the whole campaign needs about 57,000 core-seconds, which is 7.7 times the
-`n = 16` figure, as expected from `A(17)/A(16)`. No `n = 17` table was produced, so
-`A(17)` was not checked by a direct count (only through the `n = 16` campaign above).
-Six processes at the `n = 16` speed (no other load) would need about 2.5 hours.
+**`n_max = 17`.** Plan: probe at `n_probe = 16` (the reports above), target 5·10⁹, 291 tasks,
+plan SHA-256 `5aad4efb…1402`. It was started at 03:40 and stopped at 04:39 with 90 tasks
+done, because the machine was busy and the projection passed the time limit. It was resumed
+at 04:52: each kept report was checked (complete, same task as in the plan, one JSON line),
+and only the 201 missing tasks were run, 6 processes at a time. It finished at 06:44.
+
+| item | value |
+| --- | --- |
+| tasks | 291 |
+| wall per task, min / median / max | 41.7 s / 196 s / 411 s (machine shared, load average 6 to 65) |
+| CPU per task, min / median / max | 41.7 s / 184 s / 222 s |
+| total core-seconds (user + sys) | 53,689 (sum of wall times: 60,515) |
+| largest report | 29,590 bytes (cap 65,536) |
+| `A(1..17)` against OEIS A001931 | 17 of 17 equal (`A(17)` = 10,977,812,452,428) |
+| `A(18)` from identity (7) against A001931 | equal (84,384,157,287,999) |
+| `b3(0..17)` against A003211 and Luther-Mertens Table 5 | 35 of 35 equal |
+| table SHA-256 | `ba60878a…ccef` |
+
+No mismatch. `A(17)` is now counted directly, and agrees with the value the `n = 16`
+campaign gave through identity (7). As before, the perimeter counts have no direct
+reference data; they are checked through identity (7) and `b3(r)`. The `n = 17` run took
+about 7.8 times the CPU of `n = 16`, as `A(17)/A(16)` predicts.
