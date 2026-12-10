@@ -854,6 +854,24 @@ pub mod read {
     }
 }
 
+/// The words the reader puts inside a page's own text.
+pub mod reader {
+    /// In place of a part of a page this version cannot draw (the plan's
+    /// words, decision W1).
+    pub const ONLY_ON_WEBSITE: &str = "This part is only on the website";
+
+    /// In place of a picture set inside a line of text, which this version
+    /// does not draw there: what the page says the picture shows.
+    pub fn picture(alt: &str) -> String {
+        let alt = alt.trim();
+        if alt.is_empty() {
+            "[picture]".into()
+        } else {
+            format!("[picture: {alt}]")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

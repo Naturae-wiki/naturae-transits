@@ -1,0 +1,143 @@
+The paragraph of words and formulas (plan task W9), 2026-12-10.
+
+The widget is crates/naturae-app/src/wiki/flow.rs. The pictures are drawn
+by crates/naturae-app/examples/paragraphs.rs: the widget alone, without a
+window, by the renderer the app uses (wgpu, 4 samples a pixel). There is
+no reader screen yet; these are its paragraphs and nothing around them.
+The thin lines left and right of a column are its edges: nothing may cross
+them.
+
+The pictures
+------------
+
+paragraphs-pages-THEME-WIDTH-ZOOM-SCALE.png          16 pictures
+  Paragraphs of the four fixture pages of the wiki
+  (crates/naturae-wiki/tests/fixtures; their credits are beside them), two
+  pages a column. Of each page: its title, its first heading, its first
+  paragraph with a link, the paragraph with the most formulas, the first
+  quote, display formula and caption, and the first four cells of a table's
+  head and of its first row.
+  THEME night or day; WIDTH of the column, 756 (the reader's column) or
+  420 px; ZOOM the text size setting, 100 or 150 %; SCALE 1x or 2x, pixels
+  a point.
+
+paragraphs-edges-night-520-100-1x.png, -2x.png
+paragraphs-edges-day-520-100-1x.png, -2x.png
+  Made-up paragraphs, one for each thing that is easy to get wrong, each
+  with a note above it saying what to look for: the styles; links (one
+  that wraps, a bold one, one to a page not written, one with a formula
+  inside); the three faces and small and tall formulas on one baseline;
+  punctuation at the ends of lines; a formula wider than the column; an
+  address and a code word wider than the column; a formula that could not
+  be typeset and one not typeset yet; a forced break, a picture in a line
+  and a part the reader cannot draw; a heading; a quote; a caption; a
+  display formula, centred, and one wider than the column; cells of a
+  table's row.
+
+paragraphs-edges-day-520-100-2x-scrolled.png
+  The same, after a wheel was turned sideways over every line: the two
+  lines that scroll are at their ends, and nothing else has moved.
+
+paragraphs-edges-night-380-150-2x.png
+  The same in a 380 px column at 150 % text: everything wraps more, the
+  heading's formula is taller than its line, the row of cells is wider
+  than the column and scrolls as a whole (the example puts it in a
+  scrollable, as the reader will put a table).
+
+How they were made
+------------------
+
+  cargo build -p naturae-app --example paragraphs
+  for theme in night day; do for scale in 1 2; do
+    for width in 756 420; do for zoom in 1.0 1.5; do
+      paragraphs --sheet pages --theme $theme --scale $scale \
+        --width $width --zoom $zoom --out paragraphs-pages-….png
+    done; done
+    paragraphs --sheet edges --theme $theme --scale $scale --width 520 \
+      --out paragraphs-edges-$theme-520-100-${scale}x.png
+  done; done
+  paragraphs --sheet edges --theme day --scale 2 --width 520 --scrolled \
+    --out paragraphs-edges-day-520-100-2x-scrolled.png
+  paragraphs --sheet edges --theme night --scale 2 --width 380 --zoom 1.5 \
+    --out paragraphs-edges-night-380-150-2x.png
+
+A picture can be at most 8192 pixels a side (the renderer's limit); the
+program says so and stops.
+
+Each picture was then reduced to 256 colours without dithering, which
+halves the files (6 MB in all) and cannot be told from the original by eye
+(58 to 68 dB):
+
+  ffmpeg -i IN.png -filter_complex \
+    "[0:v]split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none" \
+    -compression_level 100 OUT.png
+
+What was looked at
+------------------
+
+Every picture, whole; the 2x ones in pieces at full size.
+
+  - No glyph is cut and nothing crosses a column's edge, at either width
+    and either text size. A line that scrolls is cut at the edge, on
+    purpose, and has a thumb under it.
+  - Words of the three faces, raised and lowered marks and formulas stand
+    on one baseline. A tall formula (a fraction of a sum and an integral
+    in a line of text) pushes its own line apart and not its neighbours'.
+  - No two runs overlap. The space before inline code is the text's, not
+    the wider one of the code face.
+  - A link is underlined through its spaces, on every line it wraps to:
+    amber at night, the accent by day. A link to a page not written is
+    dashed, with whole dashes from the first letter to the last. By day
+    the two have the same colour (DAY.accent and DAY.missing are the
+    same): only the dashes tell them apart.
+  - Formulas have the colour of the text around them in both palettes:
+    softer in a quote, muted in a caption.
+  - Emphasis is really slanted, in the text face and in a heading's serif.
+    Bold is the Medium cut in the strong colour: it is seen, and it is not
+    heavy.
+  - The address breaks after its hyphens and slashes; the code word is cut
+    at characters and keeps its ground on both lines.
+  - The formula that failed is its source in the code face and the error
+    colour; the one not typeset yet is a rounded blank of about its size.
+
+Things seen that are not the widget's to mend
+---------------------------------------------
+
+  - At 1x the thin strokes of a formula (the upright "mol", small
+    subscripts) are light and a little broken: an SVG drawn small. At 2x
+    they are whole.
+  - The bar of \tfrac in a heading is short (mathra).
+  - An underline goes through the descenders of its words (g, p, y).
+  - The comma after inline code stands a little off it, by the ground's
+    padding.
+
+Time
+----
+
+Optimised build, on the computer the pictures were made on. The
+repository's heaviest page has 74 formulas; the four fixture pages put
+together, with two of them twice, make a page of 181.
+
+  cargo test --release -p naturae-app --lib -- --ignored --nocapture layout_time
+
+  74 formulas, 27 paragraphs, 576 words and formulas
+    first layout    width 420: 0.51 ms   756: 0.43 ms   1100: 0.40 ms
+    after a resize  8 µs, 7 µs, 7 µs;    nothing changed: 0.2 µs
+  181 formulas, 131 paragraphs, 2070 words and formulas
+    first layout    1.5 ms at each width
+    after a resize  26 µs;               nothing changed: 1 µs
+
+The first layout of all, before any font has been looked up, took 1.2 ms
+for the 74-formula page. Typesetting a page's formulas and making its
+contents, done once when the page arrives, took 4 to 5 ms.
+
+With the list of the wiki's formulas (not in this repository), every one
+of them in running text:
+
+  NATURAE_FORMULA_CENSUS=<list> cargo test --release -p naturae-app --lib -- --ignored --nocapture every_formula_of_the_wiki
+
+  9,894 formulas, none fails. Wider than the 756 px column, and so on a
+  line of their own that scrolls: 2 at 90 % and at 100 % text, 102 at
+  150 %; wider than a 420 px column at 100 %: 229. As 825 paragraphs of
+  65,139 words and formulas: first layout 32 to 36 ms, after a resize
+  0.6 to 0.8 ms, and the rules of the lines hold for every one.

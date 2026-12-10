@@ -16,6 +16,7 @@
 
 pub mod explain;
 pub mod fixtures;
+pub mod flow;
 pub mod home;
 pub mod search;
 pub mod view;

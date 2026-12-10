@@ -29,6 +29,14 @@ pub struct Tokens {
     pub btnt: Color,
     pub dot: Color,
     pub pill: Color,
+    /// From the website's page styles (`pages.css`), for the reader: the
+    /// light panel under a figure (figures are dark ink in both palettes),
+    pub figure_bg: Color,
+    /// the ground of code,
+    pub code_bg: Color,
+    /// and a link to a page not written yet. A formula that could not be
+    /// typeset is shown as its source in this colour too.
+    pub missing: Color,
 }
 
 const fn hex(rgb: u32) -> Color {
@@ -60,6 +68,9 @@ pub const NIGHT: Tokens = Tokens {
     btnt: hex(0x2b2724),
     dot: hex(0xc8d6ec),
     pill: rgba(0xffffff, 0.07),
+    figure_bg: hex(0xf4f1ea),
+    code_bg: rgba(0xffffff, 0.06),
+    missing: hex(0xe9a9a0),
 };
 
 pub const DAY: Tokens = Tokens {
@@ -78,6 +89,9 @@ pub const DAY: Tokens = Tokens {
     btnt: hex(0xf8f4ec),
     dot: hex(0x5d564f),
     pill: rgba(0x2b2724, 0.06),
+    figure_bg: hex(0xfffdf8),
+    code_bg: rgba(0x2b2724, 0.06),
+    missing: hex(0x8C3B2E),
 };
 
 /// The green "working" dot and its soft ring (same in both palettes).
