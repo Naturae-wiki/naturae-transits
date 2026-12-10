@@ -617,7 +617,14 @@ pub fn default_label() -> String {
         .find_map(|name| std::env::var(name).ok())
         .filter(|v| !v.trim().is_empty());
     let raw = from_env.or_else(|| {
-        let out = std::process::Command::new("hostname").output().ok()?;
+        // macOS: the system's own, by its full path. Elsewhere it is
+        // looked up in `PATH`.
+        let hostname = if cfg!(target_os = "macos") {
+            "/bin/hostname"
+        } else {
+            "hostname"
+        };
+        let out = std::process::Command::new(hostname).output().ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())

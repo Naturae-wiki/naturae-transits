@@ -526,19 +526,31 @@ pub fn status(
     Ok(())
 }
 
+/// The program that opens a URL, and the arguments before the URL. macOS:
+/// the system's own `open`, by its full path, never whatever `PATH` finds
+/// first. Windows: the system's URL handler, not `cmd /c start`, which is
+/// a shell and reads `&`, `|`, `^` and `%` in the URL its own way (this
+/// branch is not compiled or run on the computers the tests run on). Linux
+/// has no fixed place for `xdg-open`: it is looked up in `PATH`, as
+/// `rundll32` is on Windows.
+fn browser_command() -> (&'static str, &'static [&'static str]) {
+    if cfg!(target_os = "macos") {
+        ("/usr/bin/open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    }
+}
+
 /// Opens `url` in the default browser. The URL is passed as one argument,
 /// never through a shell.
 pub fn open_in_browser(url: &str) -> Result<()> {
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).status()?
-    } else if cfg!(windows) {
-        std::process::Command::new("cmd")
-            .args(["/c", "start", ""])
-            .arg(url)
-            .status()?
-    } else {
-        std::process::Command::new("xdg-open").arg(url).status()?
-    };
+    let (program, before) = browser_command();
+    let status = std::process::Command::new(program)
+        .args(before)
+        .arg(url)
+        .status()?;
     if !status.success() {
         bail!("the browser command failed");
     }
@@ -645,6 +657,23 @@ mod tests {
             label: "Test laptop".into(),
             named: false,
             no_browser: false,
+        }
+    }
+
+    /// The URL is handed to a program that opens it, never to a shell
+    /// (`cmd`, `sh`), and on macOS that program is named by its full path.
+    #[test]
+    fn the_browser_is_never_asked_through_a_shell() {
+        let (program, before) = browser_command();
+        for shell in ["cmd", "cmd.exe", "sh", "bash", "powershell"] {
+            assert_ne!(program, shell);
+        }
+        assert!(!before.iter().any(|a| a.contains("/c") || *a == "start"));
+        if cfg!(target_os = "macos") {
+            assert_eq!((program, before.len()), ("/usr/bin/open", 0));
+        } else if cfg!(windows) {
+            assert_eq!(program, "rundll32");
+            assert_eq!(before, ["url.dll,FileProtocolHandler"]);
         }
     }
 

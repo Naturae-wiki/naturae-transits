@@ -434,7 +434,7 @@ pub fn accept_task(task: &Task) -> Result<(), String> {
 
 /// Writes `bytes` as `dir/name` through a fresh temporary file (never
 /// through a link, private on Unix), flushed and renamed over the target.
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let temp = dir.join(format!(".{name}.{}.tmp", fetch::part_token()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -465,6 +465,41 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Opens `path` to write to in place (a lock, a file added to line by
+/// line): made if missing, for this user only, never through a link at its
+/// last component, never waiting on a FIFO; what is open must be a regular
+/// file.
+pub fn open_private(path: &Path, append: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true);
+    if append {
+        options.append(true);
+    } else {
+        options.write(true).truncate(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!("{} is a symbolic link; refusing to use it", path.display());
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("opening {} (links are not followed)", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("reading {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    Ok(file)
+}
+
 /// Whether a directory with `mode`, owned by `uid`, may hold the state of
 /// a process running as `euid`: its own, and nobody else may write to it.
 #[cfg(unix)]
@@ -476,6 +511,20 @@ fn dir_is_private(mode: u32, uid: u32, euid: u32) -> bool {
 /// belongs to this user and that nobody else can write to; then makes it
 /// `0700`.
 fn check_ours(path: &Path) -> Result<()> {
+    check_ours_hinted(
+        path,
+        "Use a folder of your own (--state-dir), or run `chmod 700` on it",
+    )
+}
+
+/// As the state folder is checked, for a folder of another program of
+/// ours (the desktop app's own): a real directory, this user's, that nobody
+/// else can write to; then made `0700`.
+pub fn check_private_dir(path: &Path) -> Result<()> {
+    check_ours_hinted(path, "Run `chmod 700` on it")
+}
+
+fn check_ours_hinted(path: &Path, hint: &str) -> Result<()> {
     let meta =
         std::fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if !meta.file_type().is_dir() {
@@ -492,8 +541,7 @@ fn check_ours(path: &Path) -> Result<()> {
         if !dir_is_private(meta.mode(), meta.uid(), euid) {
             bail!(
                 "{} belongs to another user or can be changed by other users (mode {:o}); \
-                 refusing to use it. Use a folder of your own (--state-dir), or run \
-                 `chmod 700` on it",
+                 refusing to use it. {hint}",
                 path.display(),
                 meta.mode() & 0o777
             );
@@ -503,6 +551,8 @@ fn check_ours(path: &Path) -> Result<()> {
                 .with_context(|| format!("making {} private", path.display()))?;
         }
     }
+    #[cfg(not(unix))]
+    let _ = hint;
     Ok(())
 }
 
