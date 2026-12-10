@@ -259,6 +259,7 @@ pub fn failure_note<'a>(failure: Failure, stale: bool, demo: bool, t: &'static T
             border: rounded(999.0),
             ..button::Style::default()
         });
+    let again = crate::keys::focusable(Message::Read(Msg::Again), 999.0, t, again);
     inset(
         column![
             space().height(6),

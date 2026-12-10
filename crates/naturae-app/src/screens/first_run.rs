@@ -277,54 +277,66 @@ fn failed<'a>(failure: &LinkFailure, demo: bool, t: &'static Tokens) -> El<'a> {
 
 /// The one thing to do next: filled.
 fn primary<'a>(label: &'a str, message: Message, t: &'static Tokens) -> El<'a> {
-    button(text(label).size(14.5).font(SANS_MEDIUM).color(t.btnt))
-        .padding([10, 22])
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            background: Some(Background::from(
-                if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    Color { a: 0.86, ..t.btn }
-                } else {
-                    t.btn
-                },
-            )),
-            text_color: t.btnt,
-            border: rounded(999.0),
-            ..button::Style::default()
-        })
-        .into()
+    crate::keys::focusable(
+        message.clone(),
+        999.0,
+        t,
+        button(text(label).size(14.5).font(SANS_MEDIUM).color(t.btnt))
+            .padding([10, 22])
+            .on_press(message)
+            .style(move |_, status| button::Style {
+                background: Some(Background::from(
+                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        Color { a: 0.86, ..t.btn }
+                    } else {
+                        t.btn
+                    },
+                )),
+                text_color: t.btnt,
+                border: rounded(999.0),
+                ..button::Style::default()
+            }),
+    )
 }
 
 /// A second thing that can be done: an outline, as the Now screen's.
 fn outline<'a>(label: &'a str, message: Message, t: &'static Tokens) -> El<'a> {
-    button(text(label).size(14).font(SANS_MEDIUM).color(t.strong))
-        .padding([9, 18])
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then(|| Background::from(t.pill)),
-            text_color: t.strong,
-            border: Border {
-                color: t.border,
-                width: 1.0,
-                radius: Radius::from(999.0),
-            },
-            ..button::Style::default()
-        })
-        .into()
+    crate::keys::focusable(
+        message.clone(),
+        999.0,
+        t,
+        button(text(label).size(14).font(SANS_MEDIUM).color(t.strong))
+            .padding([9, 18])
+            .on_press(message)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then(|| Background::from(t.pill)),
+                text_color: t.strong,
+                border: Border {
+                    color: t.border,
+                    width: 1.0,
+                    radius: Radius::from(999.0),
+                },
+                ..button::Style::default()
+            }),
+    )
 }
 
 /// A way out: words only.
 fn quiet<'a>(label: &'a str, message: Message, t: &'static Tokens) -> El<'a> {
-    button(text(label).size(14).color(t.soft))
-        .padding([9, 14])
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then(|| Background::from(t.pill)),
-            text_color: t.soft,
-            border: rounded(999.0),
-            ..button::Style::default()
-        })
-        .into()
+    crate::keys::focusable(
+        message.clone(),
+        999.0,
+        t,
+        button(text(label).size(14).color(t.soft))
+            .padding([9, 14])
+            .on_press(message)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then(|| Background::from(t.pill)),
+                text_color: t.soft,
+                border: rounded(999.0),
+                ..button::Style::default()
+            }),
+    )
 }

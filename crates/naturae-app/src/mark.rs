@@ -288,18 +288,77 @@ fn core_scale(t: f32) -> f32 {
     lerp(a, b, k)
 }
 
-/// Is "Reduce motion" on? Read once at start-up from the macOS setting,
-/// with the system's own `defaults` tool (by its full path, never
-/// whatever `PATH` finds first), to avoid a heavier dependency. A missing key
-/// means the setting was never turned on.
+/// Is the system's "Reduce motion" on? Read once at start-up with the
+/// system's own tool (by its full path, never whatever `PATH` finds
+/// first), to avoid a heavier dependency: the macOS setting (a missing key
+/// means it was never turned on), or GNOME's "animations" switch. Windows
+/// is not read yet: there the switch of "This computer" is the way.
 pub fn reduce_motion() -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
+    let says = |tool: &str, args: &[&str], on: &str| {
+        std::process::Command::new(tool)
+            .args(args)
+            .output()
+            .is_ok_and(|out| {
+                out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == on
+            })
+    };
+    if cfg!(target_os = "macos") {
+        says(
+            "/usr/bin/defaults",
+            &["read", "com.apple.universalaccess", "reduceMotion"],
+            "1",
+        )
+    } else if cfg!(target_os = "linux") {
+        says(
+            "/usr/bin/gsettings",
+            &["get", "org.gnome.desktop.interface", "enable-animations"],
+            "false",
+        )
+    } else {
+        false
     }
-    std::process::Command::new("/usr/bin/defaults")
-        .args(["read", "com.apple.universalaccess", "reduceMotion"])
-        .output()
-        .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1")
+}
+
+/// With reduced motion the mark does not move: it grows a little dimmer
+/// and brighter again, once in this many seconds (D19),
+pub const CALM_PERIOD: f32 = 6.0;
+/// in this many steps a second,
+const CALM_RATE: f64 = 4.0;
+/// down to this share of its brightness.
+const CALM_LEAST: f32 = 0.55;
+
+/// The mark's brightness at `t` seconds with reduced motion: 1 at the
+/// start of each turn, [`CALM_LEAST`] in the middle of it.
+pub fn calm_brightness(t: f32) -> f32 {
+    let turn = (t / CALM_PERIOD).fract() * std::f32::consts::TAU;
+    CALM_LEAST + (1.0 - CALM_LEAST) * (0.5 + 0.5 * turn.cos())
+}
+
+/// The circles of the mark at `t` seconds, back to front: moving as on
+/// the website, or with reduced motion (`calm`) each in its place and only
+/// dimmer or brighter.
+pub fn frame_at(t: f32, calm: bool) -> Vec<Disc> {
+    let symbol = &*SYMBOL;
+    let mut discs = at_rest();
+    if calm {
+        let brightness = calm_brightness(t);
+        for disc in &mut discs {
+            disc.opacity *= brightness;
+        }
+        return discs;
+    }
+    let scale = core_scale(t);
+    let (dots, core) = discs.split_at_mut(symbol.dots.len());
+    for (disc, dot) in dots.iter_mut().zip(&symbol.dots) {
+        let (shift, scale) = dot_pose(dot, t);
+        disc.x += shift * dot.dx;
+        disc.y += shift * dot.dy;
+        disc.r *= scale;
+    }
+    for disc in core {
+        disc.r *= scale;
+    }
+    discs
 }
 
 /// What time the mark shows.
@@ -309,6 +368,9 @@ pub enum Clock {
     Running { start: Instant },
     /// Always this time, in seconds: the mark stands still.
     Still(f32),
+    /// Reduced motion: nothing moves, the mark is slowly dimmer and
+    /// brighter with the seconds since `start`.
+    Calm { start: Instant },
 }
 
 /// The mark as a canvas program. `size` is the side of the 64-unit box in
@@ -347,11 +409,20 @@ impl<Message> canvas::Program<Message> for Mark {
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
-        let Clock::Running { start } = self.clock else {
-            return None;
-        };
         let iced::Event::Window(window::Event::RedrawRequested(now)) = event else {
             return None;
+        };
+        let start = match self.clock {
+            Clock::Running { start } => start,
+            Clock::Calm { start } => {
+                // A few steps a second are enough for a slow change of
+                // brightness.
+                let step = (now.saturating_duration_since(start).as_secs_f64() * CALM_RATE).floor();
+                state.now = (step / CALM_RATE % f64::from(CALM_PERIOD)) as f32;
+                let next = Duration::from_secs_f64((step + 1.0) / CALM_RATE);
+                return Some(Action::request_redraw_at(start + next));
+            }
+            Clock::Still(_) => return None,
         };
         // Time moves in whole steps from `start`, so redraws asked for by
         // the rest of the window (the scan line) between two steps reuse
@@ -383,7 +454,9 @@ impl<Message> canvas::Program<Message> for Mark {
             Clock::Running { .. } if rest_left(state.now).is_some() => 0.0,
             Clock::Running { .. } => state.now,
             Clock::Still(t) => t,
+            Clock::Calm { .. } => state.now,
         };
+        let calm = matches!(self.clock, Clock::Calm { .. });
         let key = (t, self.dots.into_rgba8(), self.size.to_bits());
         if state.drawn.get() != Some(key) {
             state.cache.clear();
@@ -398,23 +471,14 @@ impl<Message> canvas::Program<Message> for Mark {
             height: bounds.height + 2.0 * bleed,
         };
         let geometry = state.cache.draw_with_bounds(renderer, area, |frame| {
-            let symbol = &*SYMBOL;
-            for dot in &symbol.dots {
-                let (shift, scale) = dot_pose(dot, t);
-                let centre = Point::new(
-                    (dot.x + shift * dot.dx) * unit,
-                    (dot.y + shift * dot.dy) * unit,
-                );
-                let color = Color {
-                    a: self.dots.a * dot.opacity,
-                    ..self.dots
+            for disc in frame_at(t, calm) {
+                let colour = disc.color.unwrap_or(self.dots);
+                let colour = Color {
+                    a: colour.a * disc.opacity,
+                    ..colour
                 };
-                frame.fill(&Path::circle(centre, dot.r * scale * unit), color);
-            }
-            let scale = core_scale(t);
-            let centre = Point::new(symbol.centre.x * unit, symbol.centre.y * unit);
-            for ring in &symbol.core {
-                frame.fill(&Path::circle(centre, ring.r * scale * unit), ring.color);
+                let centre = Point::new(disc.x * unit, disc.y * unit);
+                frame.fill(&Path::circle(centre, disc.r * unit), colour);
             }
         });
         vec![geometry]
@@ -443,6 +507,35 @@ fn fold(t: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduce_motion_stops_movement() {
+        // Two moments of the calm mark: every circle in its place and of
+        // its size, only dimmer or brighter.
+        let (a, b) = (frame_at(0.0, true), frame_at(CALM_PERIOD / 2.0, true));
+        assert_eq!(a.len(), b.len());
+        let rest = at_rest();
+        for ((a, b), rest) in a.iter().zip(&b).zip(&rest) {
+            assert_eq!((a.x, a.y, a.r, a.color), (b.x, b.y, b.r, b.color));
+            assert_eq!((a.x, a.y, a.r), (rest.x, rest.y, rest.r));
+            assert!(b.opacity < a.opacity, "{} < {}", b.opacity, a.opacity);
+            assert!((b.opacity - rest.opacity * CALM_LEAST).abs() < 1e-5);
+        }
+        // The same two moments of the moving mark: circles are elsewhere.
+        let (a, b) = (frame_at(0.0, false), frame_at(0.6, false));
+        assert!(
+            a.iter()
+                .zip(&b)
+                .any(|(a, b)| (a.x, a.y, a.r) != (b.x, b.y, b.r))
+        );
+        // At the start the moving mark is the mark at rest.
+        assert_eq!(a, rest);
+        // Never dark: the mark stays readable.
+        for step in 0..60 {
+            let brightness = calm_brightness(step as f32 * 0.1);
+            assert!((CALM_LEAST..=1.0).contains(&brightness), "{brightness}");
+        }
+    }
 
     #[test]
     fn reads_the_small_symbol() {

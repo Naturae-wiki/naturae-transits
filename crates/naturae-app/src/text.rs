@@ -796,6 +796,26 @@ pub mod computer {
     }
 
     pub const PALETTE: &str = "Colours";
+    pub const LARGER_TEXT: &str = "Larger text";
+    pub const LARGER_TEXT_NOTE: &str =
+        "Everything in the window a quarter larger. The window grows with it.";
+    pub const REDUCE_MOTION: &str = "Reduce motion";
+
+    /// What the mark does now, and why: `calm` is how it is drawn,
+    /// `chosen` this switch.
+    pub fn reduce_motion_note(calm: bool, chosen: bool) -> &'static str {
+        match (calm, chosen) {
+            (_, true) => "The mark does not move: it only grows dimmer and brighter, slowly.",
+            (true, false) => {
+                "The system asks for less motion, so the mark does not move. \
+                 The system's setting is read when Naturae starts."
+            }
+            (false, false) => {
+                "The mark moves as on the website. The system's own setting is followed too, \
+                 read when Naturae starts."
+            }
+        }
+    }
 
     pub fn appearance(a: Appearance) -> &'static str {
         match a {

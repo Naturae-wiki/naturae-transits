@@ -1033,3 +1033,113 @@ fn a_message_never_prints_the_token() {
         assert!(printed.contains("hidden"), "{printed}");
     }
 }
+
+/// A key pressed in the main window, as iced hands it over.
+fn press(run: &mut Run, key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) {
+    let window = run.app.main_window().expect("a main window");
+    run.send(Message::Key(window, key, modifiers));
+}
+
+#[test]
+fn shortcuts_switch_screens_and_pause() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    use naturae_app::app::Screen;
+    let mut run = Run::boot("shortcuts", Reply::new(204, ""));
+    run.waiting_after(1);
+    let cmd = Modifiers::COMMAND;
+    for (key, screen) in [
+        ("2", Screen::Stars),
+        ("3", Screen::Signals),
+        ("4", Screen::Computer),
+        ("1", Screen::Now),
+        (",", Screen::Computer),
+    ] {
+        press(&mut run, Key::Character(key.into()), cmd);
+        assert_eq!(run.app.screen, screen, "Cmd-{key}");
+        assert_eq!(run.app.group(), naturae_app::wiki::Group::Compute);
+    }
+    // The digit alone is nothing.
+    press(&mut run, Key::Character("1".into()), Modifiers::empty());
+    assert_eq!(run.app.screen, Screen::Computer);
+
+    // Space pauses, and resumes.
+    press(&mut run, Key::Named(Named::Space), Modifiers::empty());
+    run.until("paused by Space", |r| r.app.model.status == Status::Paused);
+    assert!(!run.app.is_working());
+    press(&mut run, Key::Named(Named::Space), Modifiers::empty());
+    run.waiting_after(2);
+
+    // Not over a page being read: there Space is not the work's.
+    run.send(Message::Read(naturae_app::wiki::Msg::Go(
+        naturae_app::wiki::Place::Home,
+    )));
+    press(&mut run, Key::Named(Named::Space), Modifiers::empty());
+    assert!(run.app.is_working());
+    assert!(matches!(
+        run.app.model.status,
+        Status::WaitingForStar { .. }
+    ));
+    // A shortcut of a screen comes back to computing.
+    press(&mut run, Key::Character("1".into()), cmd);
+    assert_eq!(run.app.screen, Screen::Now);
+    assert_eq!(run.app.group(), naturae_app::wiki::Group::Compute);
+}
+
+#[test]
+fn the_ring_walks_the_actions_and_enter_presses() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    use naturae_app::app::Screen;
+    use naturae_app::keys;
+    let mut run = Run::boot("ring", Reply::new(204, ""));
+    run.waiting_after(1);
+    let window = run.app.main_window().unwrap();
+    // The list is the one of the last drawing.
+    let draw = |run: &Run| drop(naturae_app::view::view(&run.app, window));
+    draw(&run);
+    let count = keys::count(false);
+    // The side bar's seven entries, Night and Day; and the state's
+    // button, in the states that have one.
+    assert!(count >= 9, "{count} actions on Now");
+    assert_eq!(run.app.ring, None);
+    let tab = |run: &mut Run, modifiers| {
+        press(run, Key::Named(Named::Tab), modifiers);
+        drop(naturae_app::view::view(&run.app, window));
+    };
+    // Shift-Tab from nowhere is the last action; Tab goes round.
+    tab(&mut run, Modifiers::SHIFT);
+    assert_eq!(run.app.ring, Some(count - 1));
+    tab(&mut run, Modifiers::empty());
+    assert_eq!(run.app.ring, Some(0));
+    // The entries of the side bar come first, in their order: three of
+    // reading, then the four screens.
+    for _ in 0..4 {
+        tab(&mut run, Modifiers::empty());
+    }
+    assert!(matches!(
+        keys::action(false, 4),
+        Some(Message::Nav(Screen::Stars))
+    ));
+    press(&mut run, Key::Named(Named::Enter), Modifiers::empty());
+    assert_eq!(run.app.screen, Screen::Stars);
+    // Esc takes the ring away; Enter then does nothing.
+    press(&mut run, Key::Named(Named::Escape), Modifiers::empty());
+    assert_eq!(run.app.ring, None);
+    run.send(Message::Nav(Screen::Now));
+    press(&mut run, Key::Named(Named::Enter), Modifiers::empty());
+    assert_eq!(run.app.screen, Screen::Now);
+}
+
+#[test]
+fn larger_text_and_reduced_motion_are_kept() {
+    let mut run = Run::boot("larger", Reply::new(204, ""));
+    run.waiting_after(1);
+    let window = run.app.main_window().unwrap();
+    assert_eq!(run.app.scale_factor(window), 1.0);
+    run.send(Message::SetLargerText(true));
+    assert_eq!(run.app.scale_factor(window), 1.25);
+    run.send(Message::SetReduceMotion(true));
+    assert!(run.app.calm());
+    run.until("the choices kept", |r| {
+        r.kept().larger_text && r.kept().reduce_motion
+    });
+}

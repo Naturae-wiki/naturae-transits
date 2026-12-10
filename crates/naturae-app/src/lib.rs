@@ -13,6 +13,7 @@ pub mod chart;
 pub mod fixtures;
 pub mod history;
 pub mod instance;
+pub mod keys;
 pub mod login;
 pub mod mark;
 pub mod model;

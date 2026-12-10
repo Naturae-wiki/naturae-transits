@@ -671,3 +671,50 @@ fn connect_again_asks_for_a_code_under_the_same_name() {
     assert!(model.me.is_none());
     assert_eq!(model.link, Link::NotConnected);
 }
+
+#[test]
+fn status_never_by_colour_alone() {
+    use naturae_app::rules::PauseReason;
+    let next = time::OffsetDateTime::UNIX_EPOCH;
+    let all = [
+        Status::Starting,
+        Status::Working,
+        Status::Pausing,
+        Status::Paused,
+        Status::DailyLimit { cap_mb: 500 },
+        Status::Rule(PauseReason::OnBattery),
+        Status::Rule(PauseReason::TooWarm),
+        Status::Rule(PauseReason::NotIdle),
+        Status::Rule(PauseReason::OutsideHours),
+        Status::WaitingForStar { next },
+        Status::Offline { next },
+        Status::Held { next },
+        Status::ComputeOff,
+        Status::UpdateNeeded("0.2.0".into()),
+        Status::Disconnected,
+        Status::NotInTest,
+        Status::Blocked,
+        Status::TooManyDevices,
+        Status::Busy,
+        Status::NotConnected,
+        Status::Error("a failure".into()),
+    ];
+    // The dot of the pill has three colours and the icon three looks;
+    // the word beside the dot says the state. Every state has a word, and
+    // two states of one colour that mean different things for the person
+    // (working or not, paused or waiting) never share it.
+    for status in &all {
+        let word = naturae_app::text::pill(status);
+        assert!(!word.trim().is_empty(), "{status:?} has no word");
+        // The icon's menu starts with the same word.
+        let mut model = Model::new(next, time::UtcOffset::UTC, false);
+        model.status = status.clone();
+        assert_eq!(naturae_app::tray::lines(&model).status, word);
+        assert!(!naturae_app::text::status_line(&model).is_empty());
+    }
+    let word = |s: &Status| naturae_app::text::pill(s);
+    assert_ne!(word(&Status::Working), word(&Status::Paused));
+    assert_ne!(word(&Status::Paused), word(&all[9]));
+    assert_ne!(word(&all[9]), word(&all[10]));
+    assert_ne!(word(&Status::Starting), word(&Status::Pausing));
+}

@@ -19,7 +19,7 @@ use crate::chart::{FoldChart, Glyph, GlyphMark, Guide, LightChart, Plot};
 use crate::model::{Count, Curves, Finished, InHand, Model, Status, Step};
 use crate::preview::{self, Preview, SectorCurve};
 use crate::report_view::{self, Marks, Strongest};
-use crate::style::{LIVE, LIVE_RING, NOW_RING, SANS_MEDIUM, SERIF, Tokens};
+use crate::style::{NOW_RING, SANS_MEDIUM, SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, card, eyebrow, eyebrow_wrapping, note, ring_dot};
 
@@ -134,7 +134,7 @@ fn subtitle(star: &Finished, shown: Option<u16>) -> String {
 /// The status pill: a dot and a word (never the colour alone).
 fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
     let (dot, ring) = match status {
-        Status::Working => (LIVE, LIVE_RING),
+        Status::Working => (t.live, t.live_ring),
         Status::Starting | Status::Pausing => (t.accent, NOW_RING),
         Status::Paused
         | Status::Rule(_)
@@ -156,18 +156,22 @@ fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
 
 fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
     let label = words::action(status)?;
-    Some(
+    let message = if *status == Status::Disconnected {
+        Message::ConnectAgain
+    } else if matches!(status, Status::DailyLimit { .. }) {
+        Message::Nav(crate::app::Screen::Computer)
+    } else if words::opens_account_page(status) {
+        Message::OpenAccountPage
+    } else {
+        Message::TogglePause
+    };
+    Some(crate::keys::focusable(
+        message.clone(),
+        999.0,
+        t,
         button(text(label).size(14).font(SANS_MEDIUM).color(t.strong))
             .padding([9, 18])
-            .on_press(if *status == Status::Disconnected {
-                Message::ConnectAgain
-            } else if matches!(status, Status::DailyLimit { .. }) {
-                Message::Nav(crate::app::Screen::Computer)
-            } else if words::opens_account_page(status) {
-                Message::OpenAccountPage
-            } else {
-                Message::TogglePause
-            })
+            .on_press(message)
             .style(move |_, status| button::Style {
                 background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                     .then(|| Background::from(t.pill)),
@@ -178,9 +182,8 @@ fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
                     radius: Radius::from(999.0),
                 },
                 ..button::Style::default()
-            })
-            .into(),
-    )
+            }),
+    ))
 }
 
 // ---------------------------------------------------------------- now line

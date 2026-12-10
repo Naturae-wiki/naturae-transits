@@ -266,6 +266,14 @@ pub struct App {
     star_open: Option<uuid::Uuid>,
     star_sector: Option<u16>,
     pub mark_clock: mark::Clock,
+    /// The system asks for less motion (read at start).
+    system_calm: bool,
+    /// A picture: the mark stands still whatever the settings say.
+    mark_fixed: bool,
+    /// Where the keyboard's ring is among the actions of the main window
+    /// and of the panel (see [`crate::keys`]); `None` until Tab is used.
+    pub ring: Option<usize>,
+    pub panel_ring: Option<usize>,
     pub mark_sheet: bool,
     pub caches: crate::chart::Caches,
     /// The panel's own chart (another size than the window's).
@@ -435,6 +443,12 @@ pub enum Message {
     SetRule(RuleChange),
     /// and the palette.
     SetAppearance(Appearance),
+    /// Everything a quarter larger, or not.
+    SetLargerText(bool),
+    /// The mark without movement, or as the system says.
+    SetReduceMotion(bool),
+    /// A key no field took, in a window.
+    Key(window::Id, keyboard::Key, keyboard::Modifiers),
     /// "Disconnect this computer": asks first.
     Disconnect,
     DisconnectCancel,
@@ -644,10 +658,15 @@ impl App {
             (None, None) => wiki::explain::Explain::default(),
         };
         let group = group.or(settings.last_group);
+        let mark_fixed = options.at.is_some() || screenshot.is_some();
+        // The system's setting is asked only where the mark would move.
+        let system_calm = !mark_fixed && mark::reduce_motion();
         let mark_clock = match options.at {
             Some(t) => mark::Clock::Still(t),
             None if screenshot.is_some() => mark::Clock::Still(0.0),
-            None if mark::reduce_motion() => mark::Clock::Still(0.0),
+            None if system_calm || settings.reduce_motion => mark::Clock::Calm {
+                start: options.launched,
+            },
             None => mark::Clock::Running {
                 start: options.launched,
             },
@@ -757,6 +776,10 @@ impl App {
             star_open,
             star_sector: None,
             mark_clock,
+            system_calm,
+            mark_fixed,
+            ring: None,
+            panel_ring: None,
             mark_sheet,
             caches: crate::chart::Caches::default(),
             panel_caches: crate::chart::Caches::default(),
@@ -2137,6 +2160,28 @@ impl App {
                     return self.save_settings();
                 }
             }
+            Message::SetLargerText(on) => {
+                self.settings.larger_text = on;
+                return self.save_settings();
+            }
+            Message::SetReduceMotion(on) => {
+                self.settings.reduce_motion = on;
+                if !self.mark_fixed {
+                    self.mark_clock = if on || self.system_calm {
+                        mark::Clock::Calm {
+                            start: self.launched,
+                        }
+                    } else {
+                        mark::Clock::Running {
+                            start: self.launched,
+                        }
+                    };
+                }
+                return self.save_settings();
+            }
+            Message::Key(window, key, modifiers) => {
+                return self.key(window, &key, modifiers);
+            }
             Message::SetAppearance(appearance) => {
                 self.settings.appearance = appearance;
                 let save = self.save_settings();
@@ -2442,6 +2487,9 @@ impl App {
         if !self.mode_chosen {
             subs.push(system::theme_changes().map(Message::SystemMode));
         }
+        if self.screenshot.is_none() && !self.mark_sheet {
+            subs.push(iced::event::listen_with(key_of));
+        }
         if self.group == Group::Read && self.screenshot.is_none() && !self.mark_sheet {
             // Back and forward among the Read screens: Cmd/Ctrl-[ and ].
             subs.push(keyboard::listen().filter_map(history_key));
@@ -2463,11 +2511,89 @@ impl App {
         }
     }
 
+    /// "Larger text": everything in the windows a quarter larger (iced
+    /// follows the display's scale, not the system's text size).
+    pub fn scale_factor(&self, _window: window::Id) -> f32 {
+        if self.settings.larger_text && self.screenshot.is_none() {
+            settings::LARGER_TEXT_SCALE
+        } else {
+            1.0
+        }
+    }
+
+    /// Whether the mark is drawn without movement.
+    pub fn calm(&self) -> bool {
+        matches!(self.mark_clock, mark::Clock::Calm { .. })
+    }
+
+    /// A key no field took: a shortcut, or the keyboard's ring.
+    fn key(
+        &mut self,
+        window: window::Id,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+    ) -> Task<Message> {
+        use crate::keys::{self, Shortcut};
+        let Some(shortcut) = keys::shortcut(key, modifiers) else {
+            return Task::none();
+        };
+        let panel = self.is_panel(window);
+        let ring = if panel { self.panel_ring } else { self.ring };
+        let mut moved = ring;
+        let task = match shortcut {
+            // The screens are the window's: from the panel it is shown.
+            Shortcut::Screen(screen) if panel => {
+                Task::batch([self.show_window(), self.handle(Message::Nav(screen))])
+            }
+            Shortcut::Screen(screen) => self.handle(Message::Nav(screen)),
+            // Where the state's button pauses or resumes, and nowhere
+            // else: not while connecting, not over a page being read.
+            Shortcut::Pause
+                if self.model.connecting.is_none()
+                    && tray::toggles(&self.model.status)
+                    && (panel || self.group == Group::Compute) =>
+            {
+                self.handle(Message::TogglePause)
+            }
+            Shortcut::Pause => Task::none(),
+            Shortcut::Escape if panel => self.close_panel(),
+            Shortcut::Escape => {
+                moved = None;
+                Task::none()
+            }
+            Shortcut::Next | Shortcut::Previous => {
+                moved = keys::step(ring, keys::count(panel), shortcut == Shortcut::Next);
+                Task::none()
+            }
+            Shortcut::Activate => match ring.and_then(|at| keys::action(panel, at)) {
+                Some(message) => self.handle(message),
+                None => Task::none(),
+            },
+        };
+        if panel {
+            self.panel_ring = moved;
+        } else {
+            self.ring = moved;
+        }
+        task
+    }
+
     pub fn theme(&self, _window: window::Id) -> iced::Theme {
         match self.mode {
             Mode::Night => iced::Theme::Dark,
             Mode::Day => iced::Theme::Light,
         }
+    }
+}
+
+/// A key pressed in a window that no field of it took.
+fn key_of(event: iced::Event, status: iced::event::Status, id: window::Id) -> Option<Message> {
+    match (event, status) {
+        (
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }),
+            iced::event::Status::Ignored,
+        ) => Some(Message::Key(id, key, modifiers)),
+        _ => None,
     }
 }
 

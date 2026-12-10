@@ -445,6 +445,7 @@ fn main() -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(App::theme)
+        .scale_factor(App::scale_factor)
         .style(App::style)
         .antialiasing(true)
         .default_font(style::SANS);

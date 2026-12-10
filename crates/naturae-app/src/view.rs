@@ -27,8 +27,10 @@ pub fn view(app: &App, window: window::Id) -> El<'_> {
         return mark_sheet(app);
     }
     if app.is_panel(window) {
+        crate::keys::begin(true, app.panel_ring);
         return crate::screens::panel::view(app, t);
     }
+    crate::keys::begin(false, app.ring);
 
     let title = container(
         text(if app.model.demo {
@@ -96,23 +98,26 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let entry = |name: &'static str, on: bool, message: Message| -> El<'a> {
         // Seven entries and the campaign must fit the side bar of the
         // usual window: each is lower than the four of before were.
-        button(
-            text(name)
-                .size(14.5)
-                .line_height(1.2)
-                .color(if on { t.strong } else { t.soft }),
+        crate::keys::focusable(
+            message.clone(),
+            10.0,
+            t,
+            button(text(name).size(14.5).line_height(1.2).color(if on {
+                t.strong
+            } else {
+                t.soft
+            }))
+            .width(Fill)
+            .padding([4, 12])
+            .on_press(message)
+            .style(move |_, status| button::Style {
+                background: (on || matches!(status, button::Status::Hovered))
+                    .then(|| Background::from(if on { t.pill } else { half(t.pill) })),
+                text_color: t.strong,
+                border: rounded(10.0),
+                ..button::Style::default()
+            }),
         )
-        .width(Fill)
-        .padding([4, 12])
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            background: (on || matches!(status, button::Status::Hovered))
-                .then(|| Background::from(if on { t.pill } else { half(t.pill) })),
-            text_color: t.strong,
-            border: rounded(10.0),
-            ..button::Style::default()
-        })
-        .into()
     };
     // The name of a group, above its entries.
     let group_name = |name: &'static str| -> El<'a> {
@@ -332,7 +337,7 @@ fn mark_sheet(app: &App) -> El<'_> {
 fn mode_switch<'a>(mode: Mode, t: &'static Tokens) -> El<'a> {
     let option = |label: &'static str, this: Mode| {
         let on = mode == this;
-        button(
+        let switch = button(
             text(label)
                 .size(12.5)
                 .color(if on { t.strong } else { t.faint }),
@@ -344,7 +349,8 @@ fn mode_switch<'a>(mode: Mode, t: &'static Tokens) -> El<'a> {
             text_color: t.strong,
             border: rounded(999.0),
             ..button::Style::default()
-        })
+        });
+        crate::keys::focusable(Message::SetMode(this), 999.0, t, switch)
     };
     container(row![option("Night", Mode::Night), option("Day", Mode::Day)].spacing(2))
         .padding(3)

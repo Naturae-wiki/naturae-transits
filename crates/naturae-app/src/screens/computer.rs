@@ -410,7 +410,36 @@ fn appearance<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             )
         })
         .collect();
-    group(c::APPEARANCE, vec![choice(c::PALETTE, chips, t)], t)
+    let settings = app.settings();
+    let switch = |on: bool, message: fn(bool) -> Message| {
+        vec![
+            quiet_button(c::ON.into(), on, message(true), t),
+            quiet_button(c::OFF.into(), !on, message(false), t),
+        ]
+    };
+    let larger = column![
+        choice(
+            c::LARGER_TEXT,
+            switch(settings.larger_text, Message::SetLargerText),
+            t
+        ),
+        note(c::LARGER_TEXT_NOTE, t)
+    ]
+    .spacing(8);
+    let motion = column![
+        choice(
+            c::REDUCE_MOTION,
+            switch(settings.reduce_motion, Message::SetReduceMotion),
+            t
+        ),
+        note(c::reduce_motion_note(app.calm(), settings.reduce_motion), t)
+    ]
+    .spacing(8);
+    group(
+        c::APPEARANCE,
+        vec![choice(c::PALETTE, chips, t), larger.into(), motion.into()],
+        t,
+    )
 }
 
 /// A name and what it is, on one line.

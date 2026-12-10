@@ -250,25 +250,29 @@ pub(crate) fn quiet_button<'a>(
     message: Message,
     t: &'static Tokens,
 ) -> El<'a> {
-    button(
-        text(label)
-            .size(12.5)
-            .color(if on { t.strong } else { t.soft }),
+    crate::keys::focusable(
+        message.clone(),
+        999.0,
+        t,
+        button(
+            text(label)
+                .size(12.5)
+                .color(if on { t.strong } else { t.soft }),
+        )
+        .padding([4, 12])
+        .on_press(message)
+        .style(move |_, status| button::Style {
+            background: (on || matches!(status, button::Status::Hovered | button::Status::Pressed))
+                .then(|| Background::from(t.pill)),
+            text_color: t.strong,
+            border: Border {
+                color: t.border,
+                width: 1.0,
+                radius: Radius::from(999.0),
+            },
+            ..button::Style::default()
+        }),
     )
-    .padding([4, 12])
-    .on_press(message)
-    .style(move |_, status| button::Style {
-        background: (on || matches!(status, button::Status::Hovered | button::Status::Pressed))
-            .then(|| Background::from(t.pill)),
-        text_color: t.strong,
-        border: Border {
-            color: t.border,
-            width: 1.0,
-            radius: Radius::from(999.0),
-        },
-        ..button::Style::default()
-    })
-    .into()
 }
 
 /// One star, opened: its curve with the marks of its report if the curve

@@ -18,6 +18,8 @@ const VERSION: u64 = 1;
 /// A settings file larger than this is not read.
 const MAX_BYTES: u64 = 1 << 20;
 
+/// How much larger "Larger text" draws everything.
+pub const LARGER_TEXT_SCALE: f32 = 1.25;
 /// Stars searched at once by default (D13): one.
 pub const DEFAULT_JOBS: usize = 1;
 /// The most stars at a time on any computer: what the site lets one
@@ -125,6 +127,11 @@ pub struct Settings {
     /// The most megabytes downloaded in a day; `None` for no limit.
     pub daily_cap_mb: Option<u64>,
     pub appearance: Appearance,
+    /// Everything in the windows a quarter larger.
+    pub larger_text: bool,
+    /// The mark does not move, whatever the system says (the system's own
+    /// "reduce motion" is followed too).
+    pub reduce_motion: bool,
     pub layout: Layout,
     pub rules: Rules,
     /// The person was told once that closing the window leaves the app
@@ -142,6 +149,8 @@ impl Default for Settings {
             max_mbps: Some(DEFAULT_MAX_MBPS),
             daily_cap_mb: Some(DEFAULT_DAILY_CAP_MB),
             appearance: Appearance::default(),
+            larger_text: false,
+            reduce_motion: false,
             layout: Layout::default(),
             rules: Rules::default(),
             background_told: false,
@@ -289,6 +298,12 @@ pub fn load_noted(dir: &Path) -> (Settings, Vec<String>) {
     if let Some(appearance) = field(&map, "appearance", &mut notes, appearance) {
         settings.appearance = appearance;
     }
+    if let Some(on) = field(&map, "larger_text", &mut notes, Value::as_bool) {
+        settings.larger_text = on;
+    }
+    if let Some(on) = field(&map, "reduce_motion", &mut notes, Value::as_bool) {
+        settings.reduce_motion = on;
+    }
     let layout = |v: &Value| v.as_str().and_then(Layout::from_key);
     if let Some(layout) = field(&map, "layout", &mut notes, layout) {
         settings.layout = layout;
@@ -316,6 +331,8 @@ pub fn save(dir: &Path, settings: &Settings) -> std::io::Result<()> {
     map.insert("max_mbps".into(), settings.max_mbps.into());
     map.insert("daily_cap_mb".into(), settings.daily_cap_mb.into());
     map.insert("appearance".into(), settings.appearance.key().into());
+    map.insert("larger_text".into(), settings.larger_text.into());
+    map.insert("reduce_motion".into(), settings.reduce_motion.into());
     map.insert("layout".into(), settings.layout.key().into());
     map.insert("background_told".into(), settings.background_told.into());
     // The rules this version knows, over whatever else the group held.

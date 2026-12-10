@@ -64,7 +64,7 @@ pub fn chart_caption(model: &Model) -> Option<String> {
 pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let model = &app.model;
     let dot = match model.status {
-        Status::Working => crate::style::LIVE,
+        Status::Working => t.live,
         Status::Paused
         | Status::Rule(_)
         | Status::DailyLimit { .. }
@@ -222,9 +222,9 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         .push(space().height(12));
 
     let link = |label: &'static str, message: Message| {
-        button(text(label).size(13.5).color(t.soft))
+        let link = button(text(label).size(13.5).color(t.soft))
             .padding([8, 4])
-            .on_press(message)
+            .on_press(message.clone())
             .style(move |_, status| button::Style {
                 text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
                     t.strong
@@ -232,12 +232,16 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                     t.soft
                 },
                 ..button::Style::default()
-            })
+            });
+        crate::keys::focusable(message, 8.0, t, link)
     };
     let mut foot = row![].spacing(10).align_y(Alignment::Center);
     // Pause or Resume, when that is what the window's button would do.
     if let Some(label) = tray::lines(model).toggle {
-        foot = foot.push(
+        foot = foot.push(crate::keys::focusable(
+            Message::TogglePause,
+            999.0,
+            t,
             button(text(label).size(13.5).font(SANS_MEDIUM).color(t.strong))
                 .padding([8, 16])
                 .on_press(Message::TogglePause)
@@ -252,7 +256,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                     },
                     ..button::Style::default()
                 }),
-        );
+        ));
     }
     foot = foot
         .push(space().width(Fill))
@@ -287,9 +291,9 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
 /// panel can come down from it (Wayland), once, where the app goes.
 pub fn leaving<'a>(has_tray: bool, t: &'static Tokens) -> El<'a> {
     let choice = |label: &'static str, message: Message, strong: bool| {
-        button(text(label).size(13.5).font(SANS_MEDIUM).color(t.strong))
+        let choice = button(text(label).size(13.5).font(SANS_MEDIUM).color(t.strong))
             .padding([7, 14])
-            .on_press(message)
+            .on_press(message.clone())
             .style(move |_, status| button::Style {
                 background: (strong
                     || matches!(status, button::Status::Hovered | button::Status::Pressed))
@@ -301,7 +305,8 @@ pub fn leaving<'a>(has_tray: bool, t: &'static Tokens) -> El<'a> {
                     radius: Radius::from(999.0),
                 },
                 ..button::Style::default()
-            })
+            });
+        crate::keys::focusable(message, 999.0, t, choice)
     };
     container(
         row![
