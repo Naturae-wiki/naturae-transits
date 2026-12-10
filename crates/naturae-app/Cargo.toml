@@ -23,13 +23,15 @@ naturae-client = { version = "0.1.0", path = "../naturae-client", default-featur
 # The wiki's reading API (types and client; no window code).
 naturae-wiki = { version = "0.1.0", path = "../naturae-wiki" }
 png = "0.18.1"
+# The app's own history file, one JSON object per line.
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Local times on screen ("asking again at 14:32"), and the dates of the
 # protocol (already in the dependency tree).
-time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
+time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "serde-well-known"] }
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
-uuid = "1.29.3"
+uuid = { version = "1.29.3", features = ["serde"] }
 
 [dev-dependencies]
 # The first-run tests run the tasks the app returns, as iced would

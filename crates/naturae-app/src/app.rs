@@ -19,6 +19,7 @@ use time::{OffsetDateTime, UtcOffset};
 use transit_protocol::MeResponse;
 
 use crate::brand::PRODUCT_NAME;
+use crate::history::{self, History};
 use crate::mark;
 use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
 use crate::preview::{self, SectorCurve, StarCurves};
@@ -79,15 +80,20 @@ impl Screen {
 pub enum Start {
     /// Working: against `setup`.
     Live(Setup),
-    /// A picture of `model`, saved to `path`, then exit: the Now screen,
-    /// or, with `read`, the Read screen it holds. With `site`, the lists
-    /// of that Read screen are first asked of that site (the demo build:
-    /// a test site on this computer), and the picture waits for them.
+    /// A picture of `model`, saved to `path`, then exit: the computing
+    /// screen `screen` over the history `records` (with the star `open`
+    /// opened, on My stars), or, with `read`, the Read screen it holds.
+    /// With `site`, the lists of that Read screen are first asked of that
+    /// site (the demo build: a test site on this computer), and the
+    /// picture waits for them.
     Screenshot {
         model: Box<Model>,
         path: PathBuf,
         read: Option<Box<Reading>>,
         site: Option<String>,
+        screen: Screen,
+        records: Vec<history::Record>,
+        open: Option<uuid::Uuid>,
     },
     /// The brand mark alone, to check how it is drawn.
     MarkSheet,
@@ -138,6 +144,11 @@ pub struct App {
     window_open: bool,
     /// The computing screen shown when the window is on computing.
     pub screen: Screen,
+    /// What this app saw of each star: My stars and Signals.
+    pub history: History,
+    /// The star opened on My stars, and the sector chosen for its chart.
+    star_open: Option<uuid::Uuid>,
+    star_sector: Option<u16>,
     pub mark_clock: mark::Clock,
     pub mark_sheet: bool,
     pub caches: crate::chart::Caches,
@@ -161,9 +172,10 @@ pub struct App {
     quitting: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
-    /// What the chart caches hold: the star shown, its sector, and whether
-    /// its curves were read. A change clears them.
-    drawn: Option<(uuid::Uuid, Option<u16>, bool)>,
+    /// What the chart caches hold: the star shown (on Now, or opened on My
+    /// stars), its sector, and whether its curves were read. A change
+    /// clears them.
+    drawn: Option<(Screen, uuid::Uuid, Option<u16>, bool)>,
 }
 
 #[derive(Debug, Clone)]
@@ -197,6 +209,12 @@ pub enum Message {
     Curves(uuid::Uuid, Arc<StarCurves>),
     /// The person chose a sector of the star shown.
     ShowSector(u16),
+    /// A click on a star of My stars: it is opened.
+    OpenStar(uuid::Uuid),
+    /// "All stars": back to the list.
+    CloseStar,
+    /// The person chose a sector of the star opened.
+    ShowStarSector(u16),
     Tick,
     TogglePause,
     /// A click on a computing screen of the sidebar.
@@ -244,6 +262,9 @@ impl App {
         // A screenshot shows the group its state belongs to.
         let mut group = Some(Group::Compute);
         let mut wiki_site = None;
+        let mut screen = Screen::Now;
+        let mut star_open = None;
+        let mut history = History::memory();
         let (model, setup, screenshot, mark_sheet) = match options.start {
             Start::Live(setup) => {
                 group = None;
@@ -260,7 +281,13 @@ impl App {
                 path,
                 read,
                 site,
+                screen: on,
+                records,
+                open,
             } => {
+                screen = on;
+                star_open = open;
+                history = History::of(records);
                 if let Some(read) = read {
                     reading = *read;
                     group = Some(Group::Read);
@@ -292,6 +319,14 @@ impl App {
             }
         });
         let settings = app_dir.as_deref().map(settings::load).unwrap_or_default();
+        // The history is kept beside the settings. A folder that cannot be
+        // used leaves it in memory, and My stars says so.
+        if let (Some(dir), Some(setup)) = (&app_dir, &setup) {
+            history = History::open(dir, &setup.state_dir).unwrap_or_else(|why| {
+                eprintln!("the history cannot be kept: {why}");
+                History::memory().failed(why.to_string())
+            });
+        }
         let group = group.or(settings.last_group);
         let mark_clock = match options.at {
             Some(t) => mark::Clock::Still(t),
@@ -303,6 +338,9 @@ impl App {
         };
         let (_, open) = window::open(window::Settings {
             size: options.size.unwrap_or(SIZE),
+            // A picture needs no window on the screen: it is drawn all the
+            // same, and saved.
+            visible: screenshot.is_none(),
             ..window_settings()
         });
         let mut tasks = vec![open.map(Message::Opened)];
@@ -334,7 +372,10 @@ impl App {
             app_dir,
             wiki,
             window_open: false,
-            screen: Screen::Now,
+            screen,
+            history,
+            star_open,
+            star_sector: None,
             mark_clock,
             mark_sheet,
             caches: crate::chart::Caches::default(),
@@ -382,6 +423,16 @@ impl App {
     /// Reading or computing: the group of screens the window is on.
     pub fn group(&self) -> Group {
         self.group
+    }
+
+    /// The star opened on My stars, if one is.
+    pub fn star_open(&self) -> Option<uuid::Uuid> {
+        self.star_open
+    }
+
+    /// The sector the person chose for the opened star's chart.
+    pub fn star_sector(&self) -> Option<u16> {
+        self.star_sector
     }
 
     /// At a first run, the group follows whether this computer is
@@ -707,13 +758,19 @@ impl App {
 
     /// Clears the chart caches when what they hold is no longer on screen.
     fn sync_caches(&mut self) {
-        let drawn = self.model.shown().map(|star| {
-            (
-                star.id,
-                self.model.sector_shown(),
-                matches!(star.curves, Curves::Ready(_)),
-            )
-        });
+        let drawn = match (self.group, self.screen) {
+            (Group::Compute, Screen::Stars) => self
+                .star_open
+                .map(|id| (Screen::Stars, id, self.star_sector, true)),
+            _ => self.model.shown().map(|star| {
+                (
+                    Screen::Now,
+                    star.id,
+                    self.model.sector_shown(),
+                    matches!(star.curves, Curves::Ready(_)),
+                )
+            }),
+        };
         if drawn != self.drawn {
             self.drawn = drawn;
             self.caches.clear();
@@ -876,7 +933,9 @@ impl App {
                     FromLoop::Event(event) => {
                         let sent = matches!(event, Event::Sent { .. });
                         let no_star = matches!(event, Event::NoStar { ending: false, .. });
-                        self.model.apply(&event, now());
+                        let at = now();
+                        self.history.note(&event, at);
+                        self.model.apply(&event, at);
                         if no_star {
                             self.no_star_since_me = true;
                             if self.me_due() {
@@ -909,8 +968,19 @@ impl App {
             Message::Me(Ok(me)) => self.model.me_arrived(me),
             Message::Me(Err(MeFailure::Offline)) => self.model.me_failed_offline(),
             Message::Me(Err(MeFailure::Refused)) => {}
-            Message::Curves(id, curves) => self.model.curves_ready(id, curves),
+            Message::Curves(id, curves) => {
+                self.history.curves(id, &curves);
+                self.model.curves_ready(id, curves);
+            }
             Message::ShowSector(sector) => self.model.show_sector(sector),
+            Message::OpenStar(id) => {
+                if self.history.get(id).is_some() {
+                    self.star_open = Some(id);
+                    self.star_sector = None;
+                }
+            }
+            Message::CloseStar => self.star_open = None,
+            Message::ShowStarSector(sector) => self.star_sector = Some(sector),
             Message::Tick => {
                 self.model.tick(now());
                 if self.me_due() {
@@ -929,6 +999,8 @@ impl App {
             }
             Message::Nav(screen) => {
                 self.screen = screen;
+                // The entry of the side bar is the list, not a star of it.
+                self.star_open = None;
                 return self.choose_group(Group::Compute);
             }
             Message::Read(msg) => return self.read(msg),

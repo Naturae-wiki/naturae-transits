@@ -48,6 +48,8 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
         (Group::Compute, Some(connecting)) => crate::screens::first_run::view(app, connecting, t),
         (Group::Compute, None) => match app.screen {
             Screen::Now => crate::screens::now::view(app, t),
+            Screen::Stars => crate::screens::stars::view(app, t),
+            Screen::Signals => crate::screens::signals::view(app, t),
             other => later(other, t),
         },
     };
@@ -76,10 +78,8 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
 /// A screen that a later version of the app fills.
 fn later<'a>(screen: Screen, t: &'static Tokens) -> El<'a> {
     let what = match screen {
-        Screen::Stars => "The stars this computer has searched, newest first.",
-        Screen::Signals => "Every signal in the reports this computer sent.",
         Screen::Computer => "How much of this computer the work may use, and when.",
-        Screen::Now => "",
+        Screen::Now | Screen::Stars | Screen::Signals => "",
     };
     container(
         column![

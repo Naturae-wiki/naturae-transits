@@ -11,6 +11,7 @@ pub mod app;
 pub mod brand;
 pub mod chart;
 pub mod fixtures;
+pub mod history;
 pub mod mark;
 pub mod model;
 pub mod preview;

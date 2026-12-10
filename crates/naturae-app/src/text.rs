@@ -544,6 +544,168 @@ pub mod first_run {
     }
 }
 
+// --------------------------------------------------- my stars and signals
+
+/// "10 Dec 2026, 10:49", local time.
+pub fn day_time(at: OffsetDateTime, offset: UtcOffset) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let local = at.to_offset(offset);
+    format!(
+        "{} {} {}, {}",
+        local.day(),
+        MONTHS[usize::from(u8::from(local.month())) - 1],
+        local.year(),
+        clock(at, offset)
+    )
+}
+
+/// The words of My stars and of Signals: what this computer's history
+/// holds.
+pub mod history {
+    use naturae_client::events::{DropCause, GiveBackCause};
+
+    use super::{plural, site, thousands};
+    use crate::history::{Kind, Outcome, Record, Signal};
+
+    /// Over the list of My stars. The account's count is the site's
+    /// (`me`): every computer of the account.
+    pub fn stars_header(account: Option<u64>, demo: bool) -> String {
+        const HERE: &str = "Stars this app has searched on this computer.";
+        match account {
+            Some(n) => format!("{HERE} Your account has searched {} in all.", thousands(n)),
+            None => format!(
+                "{HERE} Your account's count is shown once {} answers.",
+                site(demo)
+            ),
+        }
+    }
+
+    pub const STARS_EMPTY: &str =
+        "No star yet. When this computer has searched one, it appears here.";
+
+    pub const ALL_STARS: &str = "All stars";
+
+    /// Where the curve of an opened star would be, when it was not kept.
+    pub const NO_CURVE: &str = "The curve is not kept for this star. The numbers come from \
+                                its report.";
+    pub const NO_REPORT: &str = "No report of this star was finished on this computer.";
+    pub const REPORT_UNREAD: &str = "The report was sent as it was, but could not be read here.";
+    pub const NO_SIGNAL: &str = "No repeating dip in this star.";
+
+    /// What a search found, in a few words.
+    pub fn result(record: &Record) -> String {
+        if record.analysed_at.is_none() {
+            return "not searched here".into();
+        }
+        if record.signals.is_none() {
+            return "report not readable here".into();
+        }
+        let repeating = record.periodic().count() as u64;
+        let single = record.lone_dips().count() as u64;
+        let mut parts = Vec::new();
+        if repeating > 0 {
+            parts.push(plural(repeating, "repeating signal", "repeating signals"));
+        }
+        if single > 0 {
+            parts.push(plural(single, "single dip", "single dips"));
+        }
+        if parts.is_empty() {
+            return "no repeating dip".into();
+        }
+        let mut words = parts.join(", ");
+        if record.experimental != Some(false) {
+            words.push_str(" · experimental");
+        }
+        words
+    }
+
+    /// What happened to a star's report.
+    pub fn outcome(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Analysed => "waiting to be sent".into(),
+            Outcome::Sent => "sent".into(),
+            Outcome::AlreadySent => "already sent by this computer".into(),
+            Outcome::GivenBack(cause) => format!("given back: {}", given_back(cause)),
+            Outcome::Dropped(cause) => format!("dropped: {}", dropped(cause)),
+        }
+    }
+
+    /// Why a star was given back: the window's own words, never the
+    /// command line's.
+    fn given_back(cause: &GiveBackCause) -> &'static str {
+        match cause {
+            GiveBackCause::SavedTaskRefused(_) | GiveBackCause::RefusedTask(_) => {
+                "this version does not do this kind of task"
+            }
+            GiveBackCause::NotKept => "this computer had no record of it",
+            GiveBackCause::Unfinished { .. } => "its search did not finish",
+            GiveBackCause::EngineFailed(_) => "its files could not be read",
+            GiveBackCause::AnalysisFailed { .. } => "its search failed",
+            GiveBackCause::NoLightCurve => "no 2-minute light curve",
+            GiveBackCause::Deadline(_) => "not downloaded in time",
+            GiveBackCause::BadFile(_) => "no valid light curve to download",
+        }
+    }
+
+    fn dropped(cause: &DropCause) -> &'static str {
+        match cause {
+            DropCause::Unreadable(_) => "the saved result could not be read",
+            DropCause::FailsChecks(_) => "the saved result did not pass the checks",
+            DropCause::Gone => "the site no longer needed it",
+            DropCause::Conflict => "the site already had another result",
+            DropCause::TooLarge => "the site found the result too large",
+            DropCause::Refused(_) => "the site refused the result",
+            DropCause::NotKnown { .. } => "the site did not know the task",
+        }
+    }
+
+    /// "6.27 days", or "single dip".
+    pub fn signal_kind(signal: &Signal) -> String {
+        match (signal.kind, signal.period_days) {
+            (Kind::Periodic, Some(days)) => format!("every {days:.2} days"),
+            (Kind::Periodic, None) => "repeating".into(),
+            (Kind::SingleDip, _) if signal.on_pattern => "single dip, on the pattern".into(),
+            (Kind::SingleDip, _) => "single dip".into(),
+        }
+    }
+
+    /// The paragraph at the top of Signals, always.
+    pub const SIGNALS_ABOUT: &str = "A signal is a pattern the engine flagged. It is not a \
+                                     planet. Most signals are eclipsing binary stars, spots, \
+                                     or noise of the telescope. Every campaign is \
+                                     experimental: nobody reviews these signals yet.";
+
+    /// What the list of Signals holds.
+    pub const SIGNALS_LIST: &str = "Every repeating signal and single dip in the reports this \
+                                    computer sent, newest first.";
+
+    /// Under the paragraph: the account's confirmed signals, from the
+    /// site (`me.signals`).
+    pub fn confirmed(signals: Option<u64>, demo: bool) -> String {
+        match signals {
+            Some(n) => format!(
+                "Signals of your account that a trusted computer recomputed and confirmed: {}. \
+                 They are still not planets: they wait for people to review them, and reviews \
+                 are not open yet.",
+                thousands(n)
+            ),
+            None => format!(
+                "How many signals of your account a trusted computer has confirmed is shown \
+                 once {} answers.",
+                site(demo)
+            ),
+        }
+    }
+
+    pub const SIGNALS_EMPTY: &str = "No signal so far. Most stars have none.";
+
+    /// The history file could not be used.
+    pub const NOT_KEPT: &str = "The history could not be written on this computer, so this \
+                                list holds only what was searched since the app opened.";
+}
+
 // ------------------------------------------------------------------ wiki
 
 /// The two groups of the side bar.

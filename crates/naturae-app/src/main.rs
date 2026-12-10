@@ -63,7 +63,7 @@ fn states() -> String {
     fixtures::STATES
         .iter()
         .chain(naturae_app::wiki::fixtures::STATES.iter())
-        .map(|(name, what)| format!("  {name:<14} {what}"))
+        .map(|(name, what)| format!("  {name:<20} {what}"))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -211,6 +211,9 @@ fn live_read(args: &Args, offset: UtcOffset) -> Option<Result<Start, String>> {
         path,
         read: Some(Box::new(reading)),
         site: Some(server),
+        screen: naturae_app::app::Screen::Now,
+        records: Vec::new(),
+        open: None,
     }))
 }
 
@@ -252,16 +255,19 @@ fn main() -> iced::Result {
         // A Read screen is drawn over the computing state it would sit
         // beside most often: a star being searched.
         let read = naturae_app::wiki::fixtures::reading(&state);
-        let model = recording
+        let scene = recording
             .map_err(|e| format!("{e:#}"))
-            .and_then(|r| fixtures::model(if read.is_some() { "searching" } else { &state }, &r))
-            .and_then(|model| Ok((model, read.transpose()?)));
-        match model {
-            Ok((model, read)) => Start::Screenshot {
-                model: Box::new(model),
+            .and_then(|r| fixtures::scene(if read.is_some() { "searching" } else { &state }, &r))
+            .and_then(|scene| Ok((scene, read.transpose()?)));
+        match scene {
+            Ok((scene, read)) => Start::Screenshot {
+                model: Box::new(scene.model),
                 path,
                 read: read.map(Box::new),
                 site: None,
+                screen: scene.screen,
+                records: scene.records,
+                open: scene.open,
             },
             Err(e) => {
                 eprintln!("{e}\n\nstates:\n{}", states());

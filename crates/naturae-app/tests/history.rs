@@ -1,0 +1,371 @@
+//! What this computer remembers of the stars it searched: the file is
+//! bounded, survives a bad line, is never inside the work folder, and the
+//! My stars and Signals screens say only what it holds.
+
+#[path = "../../naturae-client/tests/support/http_stub.rs"]
+mod http_stub;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use http_stub::{Reply, Stub};
+use naturae_app::app::{App, Message, Options, Start};
+use naturae_app::fixtures::Recording;
+use naturae_app::history::{self, History, Kind, Outcome};
+use naturae_app::preview;
+use naturae_app::runner::{FromLoop, Outside, Setup};
+use naturae_app::screens::{signals, stars};
+use naturae_app::text::history as words;
+use naturae_client::events::Event;
+use naturae_client::token::{Slot, TokenStore};
+use time::{OffsetDateTime, UtcOffset};
+
+/// A fresh folder of this test; removed by [`Folder`]'s drop.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("naturae-app-history-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn app(&self) -> PathBuf {
+        self.0.join("app")
+    }
+    fn work(&self) -> PathBuf {
+        self.0.join("work")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The recorded run of the repository: three stars searched and sent,
+/// the first with a repeating signal.
+fn recorded() -> Vec<(OffsetDateTime, Event)> {
+    Recording::repository().unwrap().events()
+}
+
+/// Tells `history` the events, and the curves of each download.
+fn tell(history: &mut History, events: &[(OffsetDateTime, Event)]) {
+    for (at, event) in events {
+        history.note(event, *at);
+        if let Event::Downloaded { id, files, .. } = event {
+            history.curves(*id, &preview::star_curves(files));
+        }
+    }
+}
+
+/// Every file under `dir`.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn history_bounds_hold() {
+    let events = recorded();
+
+    // In memory: the oldest star goes, and only the newest keeps a curve.
+    let mut history = History::with_bounds(2, 1);
+    tell(&mut history, &events);
+    assert_eq!(history.len(), 2);
+    let kept: Vec<bool> = history.records().map(|r| r.preview.is_some()).collect();
+    assert_eq!(kept, [true, false], "newest first");
+    assert!(
+        history.records().all(|r| r.tic != 261136679),
+        "the first star of the run is the one that went"
+    );
+
+    // On disk: the same after a restart, and the file holds no more lines
+    // than records once it is tidied.
+    let folder = Folder::new("bounds");
+    let mut history =
+        History::open_with_bounds(&folder.app(), &folder.work(), 2, 1).expect("opens");
+    tell(&mut history, &events);
+    assert_eq!(history.len(), 2);
+    assert_eq!(history.failure(), None);
+    drop(history);
+    let again = History::open_with_bounds(&folder.app(), &folder.work(), 2, 1).expect("reopens");
+    assert_eq!(again.len(), 2);
+    assert_eq!(
+        again.records().filter(|r| r.preview.is_some()).count(),
+        1,
+        "one curve kept"
+    );
+    let text = std::fs::read_to_string(folder.app().join(history::FILE)).unwrap();
+    assert_eq!(text.lines().count(), 2, "tidied to one line a star");
+
+    // The bounds of the real file.
+    assert_eq!(history::MAX_RECORDS, 10_000);
+    assert_eq!(history::MAX_PREVIEWS, 200);
+}
+
+#[test]
+fn corrupt_line_is_skipped_not_fatal() {
+    let folder = Folder::new("corrupt");
+    let mut history = History::open(&folder.app(), &folder.work()).expect("opens");
+    tell(&mut history, &recorded());
+    assert_eq!(history.len(), 3);
+    drop(history);
+
+    // A torn line, bytes that are no text, and a line of another shape,
+    // in the middle and at the end.
+    let path = folder.app().join(history::FILE);
+    let text = std::fs::read(&path).unwrap();
+    let mut lines: Vec<&[u8]> = text.split(|b| *b == b'\n').collect();
+    lines.insert(1, b"{\"id\":\"not finished");
+    lines.insert(2, &[0xff, 0xfe, 0x00, b'{']);
+    lines.push(b"[1, 2, 3]");
+    std::fs::write(&path, lines.join(&b'\n')).unwrap();
+
+    let history = History::open(&folder.app(), &folder.work()).expect("still opens");
+    assert_eq!(history.len(), 3, "every good record is still there");
+    assert_eq!(history.failure(), None);
+    let signals: usize = history.sent_signals().count();
+    assert!(signals > 0, "and so are its signals");
+
+    // The bad lines are gone from the file after the start.
+    let text = std::fs::read_to_string(&path).expect("text again");
+    assert!(text.lines().all(|l| l.starts_with('{') && l.ends_with('}')));
+    assert!(!text.contains("not finished"));
+}
+
+// A token store in memory: no test touches the OS keychain.
+#[derive(Default)]
+struct MemoryStore(Mutex<HashMap<bool, String>>);
+
+impl TokenStore for MemoryStore {
+    fn load(&self, slot: Slot) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(&(slot == Slot::Verifier))
+            .cloned())
+    }
+    fn save(&self, slot: Slot, token: &str) -> anyhow::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(slot == Slot::Verifier, token.to_string());
+        Ok(())
+    }
+    fn delete(&self, slot: Slot) -> anyhow::Result<()> {
+        self.0.lock().unwrap().remove(&(slot == Slot::Verifier));
+        Ok(())
+    }
+}
+
+#[test]
+fn history_never_written_inside_the_state_folder() {
+    // A history asked to live in the work folder, or under it, is refused
+    // and writes nothing.
+    let folder = Folder::new("inside");
+    let work = folder.work();
+    std::fs::create_dir_all(&work).unwrap();
+    for bad in [work.clone(), work.join("app"), work.join("a").join("b")] {
+        assert!(history::inside(&bad, &work), "{}", bad.display());
+        assert!(History::open(&bad, &work).is_err(), "{}", bad.display());
+    }
+    assert!(!history::inside(&folder.app(), &work));
+    assert_eq!(files_under(&work), Vec::<PathBuf>::new());
+
+    // The app itself: after a whole recorded run, the history is beside
+    // the settings and the work folder holds nothing of it.
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/v1/compute/tasks/claim".to_string(),
+        vec![Reply::ok(r#"{"task":null,"retry_after":900}"#)],
+    );
+    let stub = Stub::start_sequences(routes);
+    let start = Instant::now();
+    let options = Options {
+        start: Start::Live(Setup {
+            server: stub.base(),
+            bucket: None,
+            store: Arc::new(MemoryStore::default()) as Arc<dyn TokenStore + Send + Sync>,
+            state_dir: work.clone(),
+        }),
+        mode: None,
+        at: None,
+        size: None,
+        launched: start,
+        offset: UtcOffset::UTC,
+        demo: false,
+        outside: Outside {
+            opener: Arc::new(|_: &str| Ok(())),
+            pace: Arc::new(|_: Duration, _: &AtomicBool| {}),
+            now: Arc::new(move || start),
+        },
+        computer_name: Some("Test laptop".into()),
+    };
+    let (mut app, _task) = App::boot(options);
+    for (_, event) in recorded() {
+        // The run the app starts with is run 0: no loop was started yet.
+        let _ = app.update(Message::Loop(0, FromLoop::Event(event)));
+    }
+    assert_eq!(app.history.len(), 3);
+    assert_eq!(app.history.failure(), None);
+    let _ = app.update(Message::Quit);
+
+    let kept = folder.app().join(history::FILE);
+    let text = std::fs::read_to_string(&kept).expect("the history is in the app folder");
+    assert!(text.lines().count() >= 3);
+    let in_work: Vec<PathBuf> = files_under(&work)
+        .into_iter()
+        .filter(|p| {
+            p.file_name().is_some_and(|n| n == history::FILE)
+                || std::fs::read(p).is_ok_and(|bytes| {
+                    bytes
+                        .windows(b"\"outcome\"".len())
+                        .any(|w| w == b"\"outcome\"")
+                })
+        })
+        .collect();
+    assert_eq!(in_work, Vec::<PathBuf>::new());
+}
+
+#[test]
+fn signals_list_only_sent_reports() {
+    let events = recorded();
+    let signal_star = 261136679;
+
+    // The star with a signal is analysed but its report is not sent.
+    let mut history = History::memory();
+    let unsent: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| !matches!(e, Event::Sent { tic, .. } if *tic == signal_star))
+        .cloned()
+        .collect();
+    tell(&mut history, &unsent);
+    let record = history
+        .records()
+        .find(|r| r.tic == signal_star)
+        .expect("recorded");
+    assert_eq!(record.outcome, Some(Outcome::Analysed));
+    assert!(record.periodic().count() > 0, "its report has a signal");
+    let content = signals::content(&history, None, UtcOffset::UTC, false);
+    assert_eq!(content.rows, Vec::new(), "not sent, not listed");
+    assert_eq!(content.empty, Some(words::SIGNALS_EMPTY));
+
+    // Sent: every signal and single dip of the report, and nothing else.
+    let mut history = History::memory();
+    tell(&mut history, &events);
+    let content = signals::content(&history, None, UtcOffset::UTC, false);
+    let record = history.records().find(|r| r.tic == signal_star).unwrap();
+    let in_report = record.signals.as_ref().unwrap();
+    assert_eq!(content.rows.len(), in_report.len());
+    assert!(content.rows.iter().all(|row| row.tic == signal_star));
+    assert_eq!(content.empty, None);
+    let periodic: Vec<_> = in_report
+        .iter()
+        .filter(|s| s.kind == Kind::Periodic)
+        .collect();
+    assert_eq!(periodic.len(), 1);
+    assert_eq!(content.rows[0].kind, "every 6.27 days");
+    assert_eq!(content.rows[0].numbers, signals::numbers(periodic[0]));
+
+    // A star given back or dropped lists nothing either.
+    let scene = naturae_app::fixtures::scene("my-stars", &Recording::repository().unwrap())
+        .expect("the fixture");
+    let history = History::of(scene.records);
+    let sent: Vec<u64> = history
+        .records()
+        .filter(|r| r.is_sent())
+        .map(|r| r.tic)
+        .collect();
+    let content = signals::content(&history, None, UtcOffset::UTC, false);
+    assert!(history.records().any(|r| !r.is_sent()));
+    assert!(content.rows.iter().all(|row| sent.contains(&row.tic)));
+}
+
+#[test]
+fn signals_screen_always_has_the_paragraph() {
+    const PARAGRAPH: &str = "A signal is a pattern the engine flagged. It is not a planet. Most \
+        signals are eclipsing binary stars, spots, or noise of the telescope. Every campaign is \
+        experimental: nobody reviews these signals yet.";
+    let recording = Recording::repository().unwrap();
+    let mut full = History::memory();
+    tell(&mut full, &recording.events());
+    for history in [History::memory(), full] {
+        for me in [None, Some(&recording.me)] {
+            for demo in [false, true] {
+                let content = signals::content(&history, me, UtcOffset::UTC, demo);
+                assert_eq!(content.about, PARAGRAPH);
+                assert!(!content.confirmed.to_lowercase().contains("planet found"));
+                // The count is the account's, or words when it is not known.
+                match me {
+                    Some(me) => {
+                        assert!(
+                            content
+                                .confirmed
+                                .contains(&format!("confirmed: {}.", me.signals)),
+                            "{}",
+                            content.confirmed
+                        );
+                    }
+                    None => assert!(
+                        !content.confirmed.chars().any(|c| c.is_ascii_digit()),
+                        "{}",
+                        content.confirmed
+                    ),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn my_stars_empty_text() {
+    let recording = Recording::repository().unwrap();
+    let content = stars::content(&History::memory(), None, UtcOffset::UTC, false);
+    assert_eq!(content.rows, Vec::new());
+    assert_eq!(
+        content.empty,
+        Some("No star yet. When this computer has searched one, it appears here.")
+    );
+    // Without the account's count the header gives no number.
+    assert!(!content.header.chars().any(|c| c.is_ascii_digit()));
+    // With it, the header says whose count it is.
+    let content = stars::content(
+        &History::memory(),
+        Some(&recording.me),
+        UtcOffset::UTC,
+        false,
+    );
+    assert_eq!(
+        content.header,
+        format!(
+            "Stars this app has searched on this computer. Your account has searched {} in all.",
+            recording.me.stars_analysed
+        )
+    );
+
+    // Not empty once a star is searched: newest first, no empty text.
+    let mut history = History::memory();
+    tell(&mut history, &recording.events());
+    let content = stars::content(&history, Some(&recording.me), UtcOffset::UTC, false);
+    assert_eq!(content.empty, None);
+    assert_eq!(content.rows.len(), 3);
+    assert_eq!(content.rows.last().unwrap().tic, 261136679);
+}

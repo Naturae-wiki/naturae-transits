@@ -16,12 +16,17 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use naturae_client::events::{Event, LoopError, WaitReason};
+use naturae_client::events::{
+    DropCause, Event, GiveBackCause, LoopError, ReceiptKind, TaskBrief, WaitReason,
+};
 use naturae_client::record::{Record, Recorded};
 use naturae_client::work::Summary;
 use time::{Duration, OffsetDateTime, UtcOffset};
-use transit_protocol::{MeResponse, sha256_hex};
+use transit_protocol::{MeResponse, ReleaseReason, Role, sha256_hex};
+use uuid::Uuid;
 
+use crate::app::Screen;
+use crate::history::{self, History};
 use crate::model::{LinkFailure, Model};
 use crate::preview::{self, StarCurves};
 
@@ -32,7 +37,7 @@ pub const EVENTS: &str = concat!(
 );
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 25] = [
+pub const STATES: [(&str, &str); 32] = [
     (
         "not-connected",
         "no token on this computer: the first run's welcome",
@@ -97,6 +102,28 @@ pub const STATES: [(&str, &str); 25] = [
     ("update-needed", "the site needs a newer version"),
     ("error", "something else stopped the work"),
     ("demo", "as searching, in the demo build"),
+    (
+        "my-stars",
+        "My stars: the recorded run, and stars given back, dropped and waiting",
+    ),
+    ("my-stars-empty", "My stars: before any star is finished"),
+    (
+        "my-star",
+        "My stars: a star opened, with its curve and signals",
+    ),
+    (
+        "my-star-sectors",
+        "My stars: a star of two sectors opened, its signal with flags",
+    ),
+    (
+        "my-star-numbers",
+        "My stars: a star opened whose curve is no longer kept",
+    ),
+    (
+        "signals-screen",
+        "Signals: every signal of the reports sent",
+    ),
+    ("signals-screen-empty", "Signals: before any signal"),
 ];
 
 /// The computer's name in the first-run states.
@@ -396,8 +423,201 @@ fn two_sectors(records: &[Record]) -> Result<Vec<Record>, String> {
     Ok(out)
 }
 
+/// Everything a picture of a computing screen is drawn from.
+pub struct Scene {
+    pub model: Model,
+    pub screen: Screen,
+    /// The history behind My stars and Signals, oldest first.
+    pub records: Vec<history::Record>,
+    /// The star opened on My stars.
+    pub open: Option<Uuid>,
+}
+
+/// The TIC of the star of two sectors in the history of the pictures.
+const TWO_SECTORS_TIC: u64 = 990_000_041;
+
+/// A record with another assignment id and star, `seconds` later.
+fn retold(record: &Record, id: Uuid, tic: u64, seconds: i64) -> Result<Record, String> {
+    let mut value = serde_json::to_value(record).map_err(|e| e.to_string())?;
+    if value["event"].get("id").is_some() {
+        value["event"]["id"] = id.to_string().into();
+        value["event"]["tic"] = tic.into();
+    }
+    let mut record: Record = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    record.at += Duration::seconds(seconds);
+    Ok(record)
+}
+
+/// The records with `flags` put on every repeating signal of their
+/// reports: what the engine would say of a signal that looks like two
+/// stars eclipsing each other. The recorded run has no flagged signal.
+fn flagged(records: &[Record], flags: &[&str]) -> Result<Vec<Record>, String> {
+    records
+        .iter()
+        .map(|record| {
+            let mut value = serde_json::to_value(record).map_err(|e| e.to_string())?;
+            if let Some(text) = value["event"]["report"].as_str() {
+                let mut report: serde_json::Value =
+                    serde_json::from_str(text).map_err(|e| e.to_string())?;
+                for signal in report["periodic"].as_array_mut().into_iter().flatten() {
+                    signal["flags"] = flags.to_vec().into();
+                }
+                value["event"]["report"] = report.to_string().into();
+            }
+            serde_json::from_value(value).map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+/// The history of the pictures: the three stars of the recorded run, as
+/// the app would have written them, then stars the run does not have,
+/// one for each thing that can become of a star. `previews` is how many
+/// curves are kept.
+fn history_of(recording: &Recording, previews: usize) -> Result<(History, Vec<Uuid>), String> {
+    let records = &recording.records;
+    let mut history = History::with_bounds(history::MAX_RECORDS, previews);
+    let feed = |history: &mut History, events: &[(OffsetDateTime, Event)]| {
+        for (at, event) in events {
+            history.note(event, *at);
+            if let Event::Downloaded { id, files, .. } = event {
+                history.curves(*id, &curves_of(files));
+            }
+        }
+    };
+    let whole = recording.events();
+    feed(&mut history, &whole[..whole.len() - 1]);
+    let end = records.last().map(|r| r.at).ok_or("an empty recording")?;
+    let id = Uuid::from_u128;
+
+    // A star of two sectors, its signal flagged.
+    let two = flagged(&two_sectors(records)?, &["OddEvenMismatch", "VShaped"])?
+        .iter()
+        .map(|r| retold(r, id(41), TWO_SECTORS_TIC, 60))
+        .collect::<Result<Vec<_>, _>>()?;
+    feed(&mut history, &events_of(&two));
+
+    // A star with nothing to find, searched again and again below.
+    let quiet = after(records, "analysed", Some(1), 0);
+    let Some(Recorded::Analysed {
+        report,
+        wall_seconds,
+        ..
+    }) = records.get(quiet.wrapping_sub(1)).map(|r| &r.event)
+    else {
+        return Err("no report of the second star".into());
+    };
+    let claim = |n: u128, tic: u64, sector: u16| Event::Claimed {
+        id: id(n),
+        tic,
+        task: TaskBrief {
+            campaign: "e2e-library".into(),
+            sectors: vec![sector],
+            deadline: end + Duration::days(2),
+            experimental: true,
+            role: Role::Copy,
+        },
+    };
+    let analysed = |n: u128, tic: u64| Event::Analysed {
+        id: id(n),
+        tic,
+        wall_seconds: *wall_seconds,
+        signals: 0,
+        report: Arc::from(report.as_str()),
+        experimental: true,
+    };
+    let at = |seconds: i64| end + Duration::seconds(seconds);
+    let more = [
+        // No light curve: given back.
+        (at(120), claim(52, 990_000_052, 7)),
+        (
+            at(121),
+            Event::GaveBack {
+                id: id(52),
+                tic: 990_000_052,
+                reason: ReleaseReason::BadFile,
+                why: GiveBackCause::NoLightCurve,
+            },
+        ),
+        // Searched, and then the site no longer needed it.
+        (at(180), claim(53, 990_000_053, 8)),
+        (at(183), analysed(53, 990_000_053)),
+        (
+            at(184),
+            Event::Dropped {
+                id: id(53),
+                tic: Some(990_000_053),
+                why: DropCause::Gone,
+            },
+        ),
+        // The site had this very report already.
+        (at(240), claim(63, 990_000_063, 9)),
+        (at(243), analysed(63, 990_000_063)),
+        (
+            at(244),
+            Event::Sent {
+                id: id(63),
+                tic: 990_000_063,
+                status: ReceiptKind::Duplicate,
+            },
+        ),
+        // Searched, not sent yet.
+        (at(300), claim(64, 990_000_064, 10)),
+        (at(303), analysed(64, 990_000_064)),
+    ];
+    feed(&mut history, &more);
+
+    let first = records
+        .iter()
+        .find_map(|r| match &r.event {
+            Recorded::Claimed { id, .. } => Some(*id),
+            _ => None,
+        })
+        .ok_or("no claim")?;
+    Ok((history, vec![first, id(41)]))
+}
+
+/// The state of [`model`] a picture of My stars or Signals sits on.
+fn base_of(state: &str) -> &str {
+    match state {
+        "my-stars" | "my-star" | "my-star-sectors" | "my-star-numbers" | "signals-screen" => {
+            "no-signal"
+        }
+        "my-stars-empty" | "signals-screen-empty" => "first-star",
+        other => other,
+    }
+}
+
+/// The scene of a named state (see [`STATES`]): its model, and for the
+/// states of My stars and Signals the screen and the history.
+pub fn scene(state: &str, recording: &Recording) -> Result<Scene, String> {
+    let model = model(state, recording)?;
+    let (screen, previews, open) = match state {
+        "my-stars" => (Screen::Stars, history::MAX_PREVIEWS, None),
+        "my-star" => (Screen::Stars, history::MAX_PREVIEWS, Some(0)),
+        "my-star-sectors" => (Screen::Stars, history::MAX_PREVIEWS, Some(1)),
+        "my-star-numbers" => (Screen::Stars, 0, Some(0)),
+        "signals-screen" => (Screen::Signals, history::MAX_PREVIEWS, None),
+        "my-stars-empty" => (Screen::Stars, 0, None),
+        "signals-screen-empty" => (Screen::Signals, 0, None),
+        _ => (Screen::Now, 0, None),
+    };
+    let (records, open) = if base_of(state) == "no-signal" && state != "no-signal" {
+        let (history, stars) = history_of(recording, previews)?;
+        (history.into_records(), open.map(|n: usize| stars[n]))
+    } else {
+        (Vec::new(), None)
+    };
+    Ok(Scene {
+        model,
+        screen,
+        records,
+        open,
+    })
+}
+
 /// The model of a named state (see [`STATES`]).
 pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
+    let state = base_of(state);
     let records = &recording.records;
     let events = recording.events();
     let start = records.first().map(|r| r.at).ok_or("an empty recording")?;

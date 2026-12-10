@@ -2344,6 +2344,7 @@ dependencies = [
  "naturae-client",
  "naturae-wiki",
  "png 0.18.1",
+ "serde",
  "serde_json",
  "time",
  "transit-core",

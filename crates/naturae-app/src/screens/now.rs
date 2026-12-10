@@ -409,7 +409,7 @@ fn chart_body<'a>(
 }
 
 /// What the marks mean; or, without any, why.
-fn legend<'a>(has_report: bool, marks: &Marks, t: &'static Tokens) -> El<'a> {
+pub(crate) fn legend<'a>(has_report: bool, marks: &Marks, t: &'static Tokens) -> El<'a> {
     let item = |glyph: Glyph, words: String| -> El<'a> {
         row![
             canvas(GlyphMark { glyph, tokens: t })
