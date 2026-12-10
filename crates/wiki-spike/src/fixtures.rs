@@ -2,6 +2,11 @@
 //! them (content of the wiki's public repository, 2026-12-07); only `url`
 //! was changed from the local address to the public one. One page heavy with
 //! formulas, one with a figure and a table, one with a numbered list.
+//!
+//! The pages and the figure are from Naturae, https://naturae.wiki, by the
+//! Naturae contributors, under CC BY-SA 4.0
+//! (https://creativecommons.org/licenses/by-sa/4.0/). Changed: the `url`
+//! field only.
 
 pub const ALL: [(&str, &str); 3] = [
     (
