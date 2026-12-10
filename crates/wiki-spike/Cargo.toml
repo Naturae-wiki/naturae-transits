@@ -1,0 +1,17 @@
+[package]
+name = "wiki-spike"
+description = "A spike: wiki pages of naturae.wiki read and drawn natively with iced, formulas included. Not part of the app."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+# HTML of the page API, read as tokens (no DOM library, no scripts).
+html5gum = "0.9.2"
+iced = { version = "0.14.0", features = ["advanced", "svg", "smol"] }
+# LaTeX to SVG, in Rust: the formula renderer this spike recommends.
+mathra = { version = "1.12.0", default-features = false, features = ["latin-modern"] }
+png = "0.18.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
