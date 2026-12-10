@@ -1,0 +1,8 @@
+{
+  "\\dd": "\\mathrm{d}",
+  "\\vers": "\\hat{#1}",
+  "\\uI": "\\hat{\\imath}",
+  "\\uJ": "\\hat{\\jmath}",
+  "\\uK": "\\hat{k}",
+  "\\unit": "\\,\\mathrm{#1}"
+}

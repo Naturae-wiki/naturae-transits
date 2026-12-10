@@ -95,6 +95,7 @@ tests, made of the protocol crate and plain HTTP requests.
 | `e2e_lost_claim_answer_gets_the_same_star_back` | the relay loses the answer to a claim (the site handed out a star): the next claim, in the same run or at the next start after the program was killed, carries the same key from `claim.json` and gets the same assignment, never a second one; `status` lists the star the site counts as held; a claim record of an older program (no key) leads to the held star being given back as `stopped` at the next start |
 | `e2e_engine_mismatch_exits_3` | a campaign for another engine ends `work` with exit code 3; protocol versions (426) and tokens (401) |
 | `e2e_library_drives_the_loop` | the work loop run inside the test through the `naturae-client` library, as the desktop app runs it: every star goes through the same events in the same order (claimed, downloading, downloaded, searching, analysed, sent), each report is the engine's own and its digest is the one the site stored. With `E2E_WRITE_FIXTURES=1` it writes the events (light-curve bytes replaced by their SHA-256) and the computer's `me` to `crates/naturae-app/tests/fixtures/events/`, for the app's tests |
+| `e2e_demo_wiki_is_served` | the site started on the demo wiki (`tools/e2e/wiki-demo`, through the harness's content option) serves each of its fifteen pages by the reading API and as a web page, a page of each status with the site's words for it, the subjects with their counts, a subject's outline, the search, the most-read list and a figure; the folder carries its credit |
 | `e2e_app_world` | not a check: the world of `app-demo.sh` (below). It sets up a site, a bucket, a campaign and a linked computer, writes the app's arguments to `world.env`, and plays a second volunteer and the verifier until a file `stop` appears. It does this only with `E2E_APP_WORLD=1`, which `app-demo.sh` sets; in `run.sh` it ends at once |
 
 ## The demo world
@@ -114,6 +115,23 @@ computer whose token is in a file. The script then starts the desktop app
 on it, built with its `e2e` feature into `target/demo` (the plain build in
 `target/release` is left alone), and you watch it take the stars and send
 the reports.
+
+The site of the demo serves the demo wiki, `tools/e2e/wiki-demo`: fifteen
+real pages of the wiki with their figures (its `CREDITS.txt` gives the
+licence, the source commit and what was changed), three of them with
+another status so that every label can be seen: "In review" on *Ideal gas
+processes*, "Reviewed by A. Reviewer" (nobody: the name is made up) on
+*Fourier series* and *Clausius statement*. The app's Read screens list
+them; a page opens in your browser on the test site. As the world starts,
+a few readers open five of the pages, so "most read" has an order: the
+site adds readings to its counts once a minute, so the list is empty for
+about the first minute. A link in a page to a page that was not copied is
+shown by the site as a page not written yet, and such a link points to
+the wiki's repository on GitHub: do not follow it if the demo is to stay on
+this computer. `E2E_CONTENT_DIR=<folder>` serves another wiki, laid out as
+the content repository (`content/`, `figures/`, `katex-macros.json`). The
+scenarios of `run.sh` keep the site's own small fixture, except
+`e2e_demo_wiki_is_served`.
 
 Meanwhile the world plays the rest of the campaign with the command-line
 program, one run at a time: a second volunteer, on another account, does

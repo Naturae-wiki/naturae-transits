@@ -5,7 +5,10 @@
 # volunteer (another account) works the same campaign with the command-line
 # program, one star every E2E_DEMO_PACE seconds, and the verifier checks
 # the stars with a signal, so the campaign's confirmed count and the app's
-# agreement move while you watch. Nothing is asked of
+# agreement move while you watch. The site serves the demo wiki of
+# tools/e2e/wiki-demo (fifteen real pages, see its CREDITS.txt), and a few
+# readers open some of them, so "most read" has an order within about a
+# minute. Nothing is asked of
 # naturae.wiki or of the real TESS bucket, and the OS keychain is never
 # touched (the computer's token is in a file of the run).
 #
@@ -40,6 +43,8 @@
 #                  campaign
 #   E2E_DEMO_PACE  seconds the second volunteer rests after each star
 #                  (default 15; the app itself never waits for it)
+#   E2E_CONTENT_DIR  another wiki for the site to serve, laid out as the
+#                  content repository (default tools/e2e/wiki-demo)
 #   E2E_KEEP=1     keep the temporary folder (logs, state) after the run
 #   E2E_DEMO_APP   run this program instead of the app, with the app's
 #                  arguments (for checking this script without a window)
@@ -163,6 +168,7 @@ E2E_APP_WORLD=1 \
     E2E_DATABASE_URL=$db_url \
     E2E_PLAIN_BIN=/nonexistent \
     E2E_TMP=$tmp/run \
+    E2E_CONTENT_DIR=${E2E_CONTENT_DIR:-$root/tools/e2e/wiki-demo} \
     cargo test --release -p naturae-transits --features e2e --test e2e -- \
     --ignored --exact --nocapture e2e_app_world >"$tmp/world.log" 2>&1 &
 world_pid=$!

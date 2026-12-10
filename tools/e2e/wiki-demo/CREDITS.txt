@@ -1,0 +1,64 @@
+The demo wiki: fifteen pages of Naturae with their figures, for the demo
+world of tools/e2e/app-demo.sh. They are served by a copy of the site on
+this computer only.
+
+Credit
+
+  Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0
+  Licence: https://creativecommons.org/licenses/by-sa/4.0/
+
+  The pages (content/), the figures (figures/) and what the site makes of
+  them are under that licence, here as in the wiki. Each page names its own
+  sources in its `references`.
+
+Source
+
+  The public content repository of the wiki,
+  https://github.com/Naturae-wiki/wiki, branch main, commit
+  665c88ed00f7847239d75a3cb544cd81cb9bb2d0 (2026-12-07), taken with
+  `git archive` from a local clone (never from a working tree).
+
+  content/analysis/fourier-analysis-and-transforms/fourier-series.md
+  content/astrophysics/observational-foundations/celestial-coordinates.md
+  content/geometry/vector-algebra/cross-product.md
+  content/geometry/vector-algebra/triple-products.md
+  content/geometry/vector-and-tensor-calculus/levi-civita-symbol.md
+  content/mechanics/angular-momentum/conservation-of-angular-momentum.md
+  content/mechanics/classical-field-theory/noethers-theorem-for-fields.md
+  content/mechanics/gravitation-and-central-forces/keplers-laws.md
+  content/mechanics/gravitation-and-central-forces/reduced-mass.md
+  content/mechanics/gravitation-and-central-forces/universal-gravitation.md
+  content/mechanics/oscillations/superposition-of-harmonic-motions.md
+  content/thermodynamics/first-law/ideal-gas-processes.md
+  content/thermodynamics/second-law/clausius-statement.md
+  content/thermodynamics/second-law/kelvin-planck-statement.md
+  content/thermodynamics/temperature-and-heat/zeroth-law.md
+  figures/astrophysics/observational-foundations/equatorial-coordinates.svg
+  figures/astrophysics/observational-foundations/meridian-section.svg
+  figures/geometry/vector-algebra/cross-product.svg
+  figures/mechanics/oscillations/beats.svg
+  figures/mechanics/oscillations/lissajous.svg
+  figures/thermodynamics/first-law/four-processes.svg
+  katex-macros.json
+
+Changes
+
+  The text of the pages and the figures are unchanged. In the front matter:
+
+  - `generated_by` is `ai-model` in every page (the wiki names the model
+    that wrote the first version).
+  - Three pages have another status than in the wiki, where every page is
+    an AI draft today, so that the labels of each status can be seen. None
+    of these pages has been reviewed by anybody, and the reviewer is not a
+    person:
+      thermodynamics/first-law/ideal-gas-processes     status: in-review
+      analysis/fourier-analysis-and-transforms/fourier-series
+                                                       status: reviewed,
+                                                       by "A. Reviewer"
+      thermodynamics/second-law/clausius-statement     status: reviewed,
+                                                       by "A. Reviewer"
+
+  Only these fifteen pages were copied. A link to any other page of the
+  wiki is shown by the site as a link to a page not written yet, and the
+  pages a page builds on or leads to are listed only when they are among
+  the fifteen. The scripts that draw the figures were not copied.

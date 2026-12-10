@@ -45,6 +45,11 @@ pub struct Env {
     pub tmp: PathBuf,
     /// Optional real light curves, `<dir>/<tic>/<file>.fits`.
     pub data_dir: Option<PathBuf>,
+    /// Optional wiki for the site to serve instead of its own small test
+    /// fixture: a folder laid out as the content repository (`content/`,
+    /// `figures/`, `katex-macros.json`). The demo passes
+    /// `tools/e2e/wiki-demo`.
+    pub content_dir: Option<PathBuf>,
 }
 
 fn required(name: &str) -> String {
@@ -68,8 +73,18 @@ pub fn env() -> &'static Env {
                 .ok()
                 .filter(|d| !d.is_empty())
                 .map(PathBuf::from),
+            content_dir: std::env::var("E2E_CONTENT_DIR")
+                .ok()
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from),
         }
     })
+}
+
+/// The demo wiki of this repository (`tools/e2e/wiki-demo`): real pages of
+/// the wiki, copied with their credit.
+pub fn demo_wiki() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/e2e/wiki-demo")
 }
 
 /// One scenario at a time: they share the database.
@@ -570,6 +585,22 @@ pub fn http(method: &str, url: &str, call: Call<'_>) -> Answer {
         .body_mut()
         .read_to_string()
         .unwrap_or_else(|e| panic!("{method} {url}: reading the answer: {e}"));
+    Answer { status, body }
+}
+
+/// A plain GET as a reader named `user_agent` (the site tells readers of
+/// a page apart by address and `User-Agent`).
+pub fn get_as(url: &str, user_agent: &str) -> Answer {
+    let mut response = agent()
+        .get(url)
+        .header("User-Agent", user_agent)
+        .call()
+        .unwrap_or_else(|e| panic!("GET {url}: {e}"));
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .unwrap_or_else(|e| panic!("GET {url}: reading the answer: {e}"));
     Answer { status, body }
 }
 
@@ -1375,6 +1406,16 @@ impl World {
     /// The same; `allowed` may close the test to a list of accounts (it is
     /// given the verifier account).
     pub fn start_with(name: &str, allowed: impl Fn(Uuid) -> Option<Vec<Uuid>>) -> Self {
+        Self::start_on(name, env().content_dir.as_deref(), allowed)
+    }
+
+    /// The same, with the wiki the site serves: `content`, or the site's
+    /// own small test fixture.
+    pub fn start_on(
+        name: &str,
+        content: Option<&Path>,
+        allowed: impl Fn(Uuid) -> Option<Vec<Uuid>>,
+    ) -> Self {
         let serial = serial();
         note(&format!("scenario {name}"));
         let e = env();
@@ -1383,11 +1424,10 @@ impl World {
         for sub in ["home", "papers"] {
             std::fs::create_dir_all(dir.join(sub)).expect("creating the scenario's folder");
         }
-        // The site's own small content fixture, copied so the checkout is only read.
-        copy_tree(
-            &e.site_dir.join("tests/fixtures/good"),
-            &dir.join("content"),
-        );
+        // The wiki the site serves: the folder asked for, or the site's own
+        // small content fixture. Copied, so the source is only read.
+        let fixture = e.site_dir.join("tests/fixtures/good");
+        copy_tree(content.unwrap_or(&fixture), &dir.join("content"));
         let verifier_account = new_uuid();
         let settings = SiteSettings {
             compute: true,

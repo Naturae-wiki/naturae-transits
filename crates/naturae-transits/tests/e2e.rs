@@ -26,8 +26,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use harness::{
-    Call, Computer, Running, Star, World, candidates, copies, env, http, new_secret, new_uuid,
-    note, pi_men, quiet_star, real_star, run, sql, sql_count, sql_one, task_row, write_token_file,
+    Call, Computer, Running, Star, World, candidates, copies, demo_wiki, env, get_as, http,
+    new_secret, new_uuid, note, pi_men, quiet_star, real_star, run, sql, sql_count, sql_one,
+    task_row, write_token_file,
 };
 use naturae_client::api::{Coordinator, HttpCoordinator};
 use naturae_client::events::Event;
@@ -1688,6 +1689,124 @@ fn e2e_library_drives_the_loop() {
     }
 }
 
+/// The pages the demo world's readers open before the app starts, most
+/// read first, so that "most read" has an order to show. Each reader is a
+/// `User-Agent` of its own: the site counts a page once per reader a day.
+const DEMO_READS: [(&str, usize); 5] = [
+    ("mechanics/gravitation-and-central-forces/keplers-laws", 5),
+    (
+        "astrophysics/observational-foundations/celestial-coordinates",
+        4,
+    ),
+    ("thermodynamics/second-law/clausius-statement", 3),
+    ("analysis/fourier-analysis-and-transforms/fourier-series", 2),
+    ("thermodynamics/first-law/ideal-gas-processes", 1),
+];
+
+/// Opens the pages of [`DEMO_READS`] that the world's wiki has, as a few
+/// readers. The site adds them to its counts within about a minute.
+fn demo_readers(w: &World) {
+    for (page, readers) in DEMO_READS {
+        for reader in 0..readers {
+            let answer = get_as(
+                &w.url(&format!("/api/v1/pages/{page}")),
+                &format!("demo-reader/{reader}"),
+            );
+            if answer.status != 200 {
+                break;
+            }
+        }
+    }
+}
+
+/// The demo wiki (`tools/e2e/wiki-demo`) served by the real site: the
+/// pages the app's reading screens and its "How this works" links need,
+/// a page of each status worded for the site's labels, the lists, the
+/// search and a figure.
+#[test]
+#[ignore = "needs the site and a database: run tools/e2e/run.sh"]
+fn e2e_demo_wiki_is_served() {
+    let wiki = demo_wiki();
+    let credits =
+        std::fs::read_to_string(wiki.join("CREDITS.txt")).expect("the demo wiki's credit");
+    assert!(credits.contains("Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0"));
+    let w = World::start_on("demo-wiki", Some(&wiki), |_| None);
+    let get = |path: &str| http("GET", &w.url(path), Call::default());
+
+    let kepler = "mechanics/gravitation-and-central-forces/keplers-laws";
+    let page = get(&format!("/api/v1/pages/{kepler}")).expect(200).json();
+    assert_eq!(page["id"], kepler);
+    assert_eq!(page["title"], "Kepler's laws");
+    assert_eq!(page["status"], "ai_draft");
+    assert_eq!(page["subject"]["slug"], "physics");
+    assert!(page["html"].as_str().unwrap().contains("application/x-tex"));
+    assert_eq!(page["prerequisites"].as_array().unwrap().len(), 2);
+
+    // One page of each status, as the site words them.
+    let reviewed = get("/api/v1/pages/thermodynamics/second-law/clausius-statement")
+        .expect(200)
+        .json();
+    assert_eq!(reviewed["status"], "reviewed");
+    assert_eq!(reviewed["reviewed_by"], "A. Reviewer on 2026-12-01");
+    let in_review = get("/api/v1/pages/thermodynamics/first-law/ideal-gas-processes")
+        .expect(200)
+        .json();
+    assert_eq!(in_review["status"], "in_review");
+
+    // Every page of the folder is served, by the API and as a web page.
+    fn pages(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("the demo wiki") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pages(&path, root, out);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                let id = path.strip_prefix(root).unwrap().with_extension("");
+                out.push(id.to_str().expect("a UTF-8 path").to_string());
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    pages(&wiki.join("content"), &wiki.join("content"), &mut ids);
+    assert_eq!(ids.len(), 15, "{ids:?}");
+    for id in &ids {
+        get(&format!("/api/v1/pages/{id}")).expect(200);
+        get(&format!("/{id}")).expect(200);
+    }
+
+    // The lists the app's Home reads.
+    let subjects = get("/api/v1/subjects").expect(200).json();
+    let count = |slug: &str| {
+        subjects["subjects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["slug"] == slug)
+            .map(|s| s["page_count"].as_u64().unwrap())
+    };
+    assert_eq!(count("mathematics"), Some(4));
+    assert_eq!(count("physics"), Some(10));
+    assert_eq!(count("astronomy"), Some(1));
+    let physics = get("/api/v1/subjects/physics").expect(200).json();
+    assert_eq!(physics["areas"].as_array().unwrap().len(), 2);
+    let found = get("/api/search?q=kepler&limit=20").expect(200).json();
+    assert_eq!(found["results"][0]["slug"], kepler);
+    get("/api/v1/popular").expect(200);
+    get("/figures/thermodynamics/first-law/four-processes.svg").expect(200);
+
+    // The wiki's own macros reached the site: a formula that uses one is
+    // rendered, not shown as an error.
+    let gravitation =
+        get("/api/v1/pages/mechanics/gravitation-and-central-forces/universal-gravitation")
+            .expect(200)
+            .json();
+    assert!(
+        !gravitation["html"]
+            .as_str()
+            .unwrap()
+            .contains("katex-error")
+    );
+}
+
 /// A world for the desktop app, kept until the app is done: a site, a
 /// bucket with pi Mensae, twenty quiet stars and (with `E2E_DATA_DIR`) up
 /// to `E2E_DEMO_REAL` real light curves (default 16), one campaign of them
@@ -1718,6 +1837,8 @@ fn e2e_app_world() {
         return;
     }
     let w = World::start("app-world");
+    // With the demo wiki (`E2E_CONTENT_DIR`), a few readers before the app.
+    demo_readers(&w);
     let real = std::env::var("E2E_DEMO_REAL")
         .ok()
         .and_then(|n| n.parse().ok())
