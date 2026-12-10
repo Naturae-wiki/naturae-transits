@@ -26,7 +26,7 @@ pub const MAX_NODES: u32 = 60_000;
 /// The deepest an element may sit.
 pub const MAX_DEPTH: usize = 64;
 /// The most `use` elements.
-pub const MAX_USES: usize = 4_000;
+pub const MAX_USES: usize = 20_000;
 /// The most nodes drawn, each `use` counted as what it names.
 pub const MAX_DRAWN: u64 = 200_000;
 /// A figure is never shown taller than this many times the width it may
@@ -243,8 +243,15 @@ mod tests {
     /// they all pass, and are shown no wider than the column.
     #[test]
     fn the_wikis_own_figures_pass() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/e2e/wiki-demo/figures");
+        // NATURAE_FIGURES_DIR names another folder of figures, for a run
+        // over every figure of the wiki before a change to the limits.
+        let root = std::env::var_os("NATURAE_FIGURES_DIR").map_or_else(
+            || {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tools/e2e/wiki-demo/figures")
+            },
+            std::path::PathBuf::from,
+        );
         let mut seen = 0;
         let mut folders = vec![root];
         while let Some(folder) = folders.pop() {
@@ -262,6 +269,7 @@ mod tests {
             }
         }
         assert!(seen >= 6, "{seen} figures");
+        println!("{seen} figures pass");
     }
 
     #[test]
