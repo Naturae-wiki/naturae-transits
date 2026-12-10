@@ -914,6 +914,8 @@ fn clean_label_drops_invisible_characters() {
         ("zero width joiner", '\u{200D}'),
         ("word joiner", '\u{2060}'),
         ("invisible plus", '\u{2064}'),
+        ("unassigned invisible", '\u{2065}'),
+        ("mongolian vowel separator", '\u{180E}'),
         ("byte order mark", '\u{FEFF}'),
         ("line separator", '\u{2028}'),
         ("paragraph separator", '\u{2029}'),
@@ -952,6 +954,8 @@ fn campaign_title_refuses_invisible_characters() {
         "a\u{200B}b".to_string(),
         "a\u{E0041}".to_string(),
         "a\u{2028}b".to_string(),
+        "a\u{180E}b".to_string(),
+        "a\u{2065}b".to_string(),
         "\u{3164}".to_string(),
         format!("e{}", "\u{0301}".repeat(4)),
     ] {

@@ -10,10 +10,10 @@ pub const MAX_COMBINING_MARKS: usize = 3;
 
 /// Characters that are invisible or reorder text: control characters, the
 /// bidirectional controls (U+061C, U+200E, U+200F, U+202A-U+202E,
-/// U+2066-U+2069), zero-width characters (U+200B-U+200D, U+2060-U+2064,
-/// U+FEFF), the line and paragraph separators U+2028 and U+2029, tag
-/// characters U+E0000-U+E007F and the Hangul fillers U+115F, U+1160, U+3164
-/// and U+FFA0.
+/// U+2066-U+2069), zero-width characters (U+180E, U+200B-U+200D,
+/// U+2060-U+2065, U+FEFF), the line and paragraph separators U+2028 and
+/// U+2029, tag characters U+E0000-U+E007F and the Hangul fillers U+115F,
+/// U+1160, U+3164 and U+FFA0.
 pub(crate) fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -21,12 +21,12 @@ pub(crate) fn is_hidden(c: char) -> bool {
             '\u{061C}'
                 | '\u{115F}'
                 | '\u{1160}'
+                | '\u{180E}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'
                 | '\u{2029}'
                 | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2060}'..='\u{2069}'
                 | '\u{3164}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
