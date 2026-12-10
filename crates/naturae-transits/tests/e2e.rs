@@ -632,10 +632,11 @@ fn e2e_three_different_results_are_disputed() {
 // 5. Compute switched off mid-run
 
 /// The site is restarted without `NATURAE_COMPUTE` between a claim and its
-/// result: the program keeps the finished result, says plainly that
-/// computing is off, ends without an error, and sends the result once
-/// computing is back. Both ways of running: one star and stop (`--once`,
-/// which may not ask for another star to find out), and without a limit.
+/// result. One star and stop (`--once`, which may not ask for another star
+/// to find out): the program keeps the finished result, says plainly that
+/// computing is off and ends without an error. Without a limit: it says
+/// computing is paused, stays alive and waits, touching nothing, and goes
+/// on by itself (sending the result) once computing is back.
 #[test]
 #[ignore = "needs the site and a database: run tools/e2e/run.sh"]
 fn e2e_compute_switched_off_mid_run() {
@@ -660,17 +661,19 @@ fn e2e_compute_switched_off_mid_run() {
     );
     assert_eq!(off.status, 404, "{}", off.body);
     w.relay.open();
-    for running in [first, second] {
-        running
-            .finish()
-            .expect_code(0)
-            .expect_stderr("analysed TIC")
-            .expect_stderr("keeping it for later")
-            .expect_stderr("computing is switched off on naturae.wiki at the moment")
-            .expect_stderr("stopped (computing is off): 0 sent, 0 given back, 0 dropped")
-            .refuse_stderr("sent result")
-            .refuse_stderr("dropped the result");
-    }
+    first
+        .finish()
+        .expect_code(0)
+        .expect_stderr("analysed TIC")
+        .expect_stderr("keeping it for later")
+        .expect_stderr("computing is switched off on naturae.wiki at the moment")
+        .expect_stderr("stopped (computing is off): 0 sent, 0 given back, 0 dropped")
+        .expect_stderr("This run: 1 star analysed, 0 results sent; 1 result is waiting")
+        .refuse_stderr("sent result")
+        .refuse_stderr("dropped the result");
+    // Without a limit it waits instead, and keeps waiting.
+    second.wait_line("analysed TIC");
+    second.wait_line("Computing is paused on naturae.wiki; waiting");
     let ids: Vec<String> = [&once, &endless]
         .iter()
         .map(|c| {
@@ -690,26 +693,52 @@ fn e2e_compute_switched_off_mid_run() {
             .refuse_stderr("analysed TIC")
             .refuse_stderr("dropped the result");
     }
-    run(w.work(&endless, &[]))
+    run(w.work(&once, &["--no-wait"]))
         .expect_code(0)
         .expect_stderr("computing is switched off")
-        .refuse_stderr("dropped the result");
-    assert_eq!(once.results(), vec![format!("{}.json", ids[0])]);
+        .refuse_stderr("Computing is paused");
+    // The waiting program asked again several times meanwhile (every second
+    // or two here, minutes for volunteers), and is still there.
+    std::thread::sleep(std::time::Duration::from_secs(3));
     assert_eq!(endless.results(), vec![format!("{}.json", ids[1])]);
-    // The other commands say what is going on instead of failing oddly.
-    run(w.connection("status", &once))
+    assert_eq!(once.results(), vec![format!("{}.json", ids[0])]);
+    let paused = second.stderr();
+    assert_eq!(paused.matches("Computing is paused").count(), 1, "{paused}");
+    assert!(!paused.contains("dropped the result"), "{paused}");
+    // The other commands say what is going on instead of failing oddly,
+    // and what waits in a work folder named with --state-dir.
+    let state_dir = once.state_dir.to_str().unwrap();
+    let mut status = w.connection("status", &once);
+    status.args(["--state-dir", state_dir]);
+    run(status)
         .expect_code(1)
+        .expect_stdout("Waiting on this computer: 1 result not sent yet")
         .expect_stderr("volunteer computing may be switched off");
+    let mut unlink = w.connection("unlink", &once);
+    unlink.args(["--local", "--state-dir", state_dir]);
+    run(unlink)
+        .expect_code(0)
+        .expect_stdout("1 result not sent remain in");
+    // Only the copy on this computer went: put it back.
+    write_token_file(&once.token_file, false, &once.token);
 
     w.restart_site(true);
-    for c in [&once, &endless] {
-        run(w.work(c, &["--once"]))
-            .expect_code(0)
-            .expect_stderr("sent result for TIC")
-            .refuse_stderr("analysed TIC")
-            .refuse_stderr("claimed TIC");
-        assert!(c.results().is_empty());
-    }
+    // The waiting program goes on by itself.
+    second.wait_line("Computing is back on naturae.wiki; going on");
+    second.wait_line("sent result for TIC");
+    second
+        .interrupt()
+        .expect_code(0)
+        .expect_stderr("stopped: 1 sent, 0 given back, 0 dropped")
+        .expect_stderr("This run: 1 star analysed, 1 result sent; nothing is waiting")
+        .refuse_stderr("dropped the result");
+    assert!(endless.results().is_empty());
+    run(w.work(&once, &["--once"]))
+        .expect_code(0)
+        .expect_stderr("sent result for TIC")
+        .refuse_stderr("analysed TIC")
+        .refuse_stderr("claimed TIC");
+    assert!(once.results().is_empty());
     let rows = copies("e2e-off", star.tic);
     assert_eq!(rows.len(), 2);
     for row in &rows {
@@ -718,6 +747,12 @@ fn e2e_compute_switched_off_mid_run() {
         assert_eq!(row.outcome.as_deref(), Some("agreed"));
     }
     assert_eq!(task_row("e2e-off", star.tic).state, "done");
+    // Nothing left to do: `--once --no-wait` ends at once instead of
+    // waiting for the site's next time.
+    run(w.work(&once, &["--once", "--no-wait"]))
+        .expect_code(0)
+        .expect_stderr("no star to search right now; ending (--no-wait)")
+        .expect_stderr("done (no star to search right now): 0 sent");
 }
 
 // ---------------------------------------------------------------------------

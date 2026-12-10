@@ -83,7 +83,7 @@ tests, made of the protocol crate and plain HTTP requests.
 | `e2e_killed_volunteer_resumes` | SIGKILL after the claim, after the download and after the analysis: the next start goes on from what was saved, downloads nothing twice and sends the saved result without computing it again |
 | `e2e_forged_result_is_outvoted` | an invented signal in a report that passes every check: a third copy is asked for and the forger is outvoted; also the refusals on the way (wrong digest, stray signal, another computer's assignment, a second different result) |
 | `e2e_three_different_results_are_disputed` | three copies, no two alike: the task waits for a person, only a verifier sees the list |
-| `e2e_compute_switched_off_mid_run` | the site restarted without `NATURAE_COMPUTE` between a claim and its result, with `--once` and without a limit: the result is kept, the program says computing is off and ends without an error, and sends the result once computing is back |
+| `e2e_compute_switched_off_mid_run` | the site restarted without `NATURAE_COMPUTE` between a claim and its result. With `--once` (and `--no-wait`): the result is kept, the program says computing is off and ends without an error. Without a limit: it says computing is paused, stays alive touching nothing, and goes on by itself, sending the result, once computing is back (the harness passes the hidden `--pause-seconds 1`, so it asks every second or two instead of every few minutes). Also `status` and `unlink --local` with `--state-dir` naming the results still waiting, and `--once --no-wait` ending at once when there is no star |
 | `e2e_site_restart_between_claim_and_result` | a deploy between a claim and its result loses nothing |
 | `e2e_deadline_passed_star_goes_to_another` | a star whose deadline passed (set in the database) goes to another account; the late result is still taken while it is needed, and the copy handed out meanwhile is told it is gone and drops its work |
 | `e2e_unlink_frees_the_work_and_kills_the_token` | `unlink` frees the star at once and the token gets 401; a computer removed on the account page is told to link again; compute tokens and reader sessions never stand in for each other |
@@ -102,8 +102,18 @@ tests, made of the protocol crate and plain HTTP requests.
 - many volunteers at once, long campaigns, and a deadline that really
   passes (two days at the least: the scenario moves it in the database);
 - the release build volunteers download (the plain build here is a debug
-  build of the default features).
+  build of the default features);
+- the real waits while computing is paused (minutes, up to an hour): the
+  unit tests of `work.rs` check them in simulated time;
+- a claim whose answer is lost (the program killed between the site's
+  commit and its own state write, or the answer lost on the network): the
+  program can only say it happened; see `crates/naturae-transits/src/NOTES.md`
+  for the site change that would close it and the scenario to add with it.
 
 While a scenario runs, its site listens on every interface of this machine
-(the site binds `0.0.0.0`) on a random port, with an empty database of its
-own and a key that exists only for that run.
+on a random port, with an empty database of its own and a key that exists
+only for that run. The harness cannot make it bind `127.0.0.1`: the site's
+`serve` binds `("0.0.0.0", PORT)` with no setting for the address (only
+`PORT` is read). A setting such as `NATURAE_BIND=127.0.0.1` on the site's
+side would let the harness close that; until then, run it on a machine
+whose firewall does not expose random ports, or on a network you trust.

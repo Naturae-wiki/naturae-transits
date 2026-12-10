@@ -15,6 +15,19 @@
 //! * `cache/<assignment>/`: the downloaded light curves of a task that is
 //!   not yet analysed. Resuming re-reads them and checks their SHA-256 against
 //!   the digests the state recorded; a file that differs is downloaded again.
+//! * `claim.json`: written and flushed before a claim goes out, removed once
+//!   its answer is dealt with (a new assignment is in `state.json` first). One
+//!   left at start, with no entry added since, means the program stopped
+//!   around a claim: the volunteer is told that a star may stay reserved for
+//!   this computer until its deadline. The site cannot be asked which (see
+//!   `NOTES.md` next to this file for the change that would close the gap).
+//!
+//! When the site answers that computing is switched off (404 on a claim, or
+//! on the computer's own counts), a run with `--once`, `--max-tasks` or
+//! `--no-wait` ends (exit 0, work kept). Any other run waits: it says so once,
+//! then asks only for the computer's counts after a long, jittered wait that
+//! doubles up to an hour, never sending or claiming meanwhile, and goes on by
+//! itself when the site answers again.
 //!
 //! An entry leaves the state *before* its result file is deleted, so a crash
 //! between the two leaves a file without an entry, which is kept aside, never
@@ -104,6 +117,15 @@ const MAX_CLAIM_GAP: u64 = 900;
 const MAX_ATTEMPTS: u32 = 2;
 /// Downloads tried for one task before it is given back as a bad file.
 const DOWNLOAD_ATTEMPTS: u32 = 2;
+/// While computing is switched off on the site (a run without a limit), the
+/// site is asked again after a wait that starts here and doubles up to the
+/// cap, in seconds; the jitter takes off up to half of each wait.
+const PAUSE_FIRST: u64 = 300;
+const PAUSE_CAP: u64 = 3600;
+/// The record of a claim on its way (see [`ClaimIntent`]).
+const INTENT_FILE: &str = "claim.json";
+/// Largest claim record read.
+const MAX_INTENT_BYTES: u64 = 64 << 10;
 
 /// How far a held assignment got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,11 +184,42 @@ pub struct Settings {
     pub limits: Limits,
     pub once: bool,
     pub max_tasks: Option<u64>,
+    /// End instead of waiting when the site has no star to give (or has
+    /// computing switched off).
+    pub no_wait: bool,
+    /// The waits while computing is switched off on the site.
+    pub pause: Pause,
     /// The directory holding `state.json`, `cache/`, `results/` and `lock`.
     pub state_dir: PathBuf,
     /// [`token_fingerprint`](crate::api::token_fingerprint) of the token in
     /// use: results made under another token are not sent with this one.
     pub owner: Option<String>,
+}
+
+/// How long a run without a limit waits, while computing is switched off on
+/// the site, before asking again: `first` seconds, doubling up to `cap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pause {
+    pub first: u64,
+    pub cap: u64,
+}
+
+impl Default for Pause {
+    fn default() -> Self {
+        Self {
+            first: PAUSE_FIRST,
+            cap: PAUSE_CAP,
+        }
+    }
+}
+
+/// The wait before the `n`-th question while paused: the doubling wait,
+/// less up to half of it (`jitter(d)` is in `0..=d`), at least a second.
+fn pause_seconds(pause: Pause, n: u32, jitter: &dyn Fn(u64) -> u64) -> u64 {
+    let shift = n.saturating_sub(1).min(20);
+    let full = pause.first.saturating_mul(1 << shift).min(pause.cap);
+    let half = full / 2;
+    (full - half + jitter(half).min(half)).max(1)
 }
 
 /// Most `--jobs` a machine with `cores` cores may run: half of them, and
@@ -182,6 +235,9 @@ impl Settings {
         check_jobs(self.jobs, cores)?;
         if self.max_tasks == Some(0) {
             bail!("--max-tasks must be at least 1");
+        }
+        if self.pause.first == 0 || self.pause.cap < self.pause.first {
+            bail!("the pause must be at least a second, its cap no shorter");
         }
         self.limits.check()
     }
@@ -235,8 +291,12 @@ pub enum Stopped {
     /// Ctrl-C (or a termination signal).
     Interrupted,
     /// The site answered 404 to a claim (or, when no star may be asked for,
-    /// to the computer's own counts): computing is switched off there.
+    /// to the computer's own counts): computing is switched off there. Only
+    /// a run with a limit (`--once`, `--max-tasks`) or `--no-wait` ends so;
+    /// any other waits until computing is back.
     ComputeOff,
+    /// `--no-wait`, and the site had no star to give.
+    NoWork,
 }
 
 /// What a run did.
@@ -250,7 +310,53 @@ pub struct Summary {
     pub released: u64,
     /// Signals in the results sent.
     pub signals: u64,
+    /// Stars analysed by this run (their results written to disk).
+    pub analysed: u64,
+    /// Results on disk still waiting to be sent when the run ended.
+    pub waiting: usize,
+    /// The previous run stopped while a claim was on its way, and nothing
+    /// shows what it brought (see [`ClaimIntent`]).
+    pub lost_claim: bool,
     pub stopped: Stopped,
+}
+
+/// `claim.json`: written (and flushed to disk) before a claim is sent, and
+/// removed once its answer is dealt with. One found at start means the
+/// program stopped around a claim. If no entry was added since (none that
+/// is not in `held`), the site may have handed out a star this computer does
+/// not know of: it stays reserved for it until its deadline. The site
+/// cannot be asked which (`me` gives counts only); see `NOTES.md`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ClaimIntent {
+    /// When the claim went out (Unix seconds).
+    at: i64,
+    /// The assignments held when it went out.
+    held: Vec<Uuid>,
+}
+
+/// The line `work` ends with, for the volunteer: what this run did and
+/// what is still waiting on this computer.
+pub fn closing_line(summary: &Summary) -> String {
+    let waiting = match summary.waiting {
+        0 => "nothing is waiting to be sent".to_string(),
+        n => format!(
+            "{} waiting to be sent (at the next start of `naturae-transits work`)",
+            plural(n, "result is", "results are")
+        ),
+    };
+    format!(
+        "This run: {} analysed, {} sent; {waiting}.",
+        plural(
+            usize::try_from(summary.analysed).unwrap_or(usize::MAX),
+            "star",
+            "stars"
+        ),
+        plural(
+            usize::try_from(summary.sent).unwrap_or(usize::MAX),
+            "result",
+            "results"
+        ),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -409,12 +515,13 @@ fn private_dir(path: &Path) -> Result<()> {
 
 /// Names a state directory holds; any other name, with neither `state.json`
 /// nor `lock`, means the folder is something else.
-const OWN_NAMES: [&str; 5] = [
+const OWN_NAMES: [&str; 6] = [
     "state.json",
     "lock",
     "cache",
     "results",
     "state.json.corrupt",
+    INTENT_FILE,
 ];
 
 /// Refuses an existing folder that holds files but is not a state directory:
@@ -826,6 +933,7 @@ pub fn run_with(
     let outcome = worker.turns();
     // Whatever happened, the state on disk is the state in memory.
     let saved = worker.save();
+    worker.summary.waiting = worker.pending_results().len();
     match outcome {
         Err(e) => Err(e),
         Ok(()) => saved.map(|()| worker.summary.clone()),
@@ -951,6 +1059,7 @@ impl Worker<'_> {
         remove_temps(&self.dirs.root);
         remove_temps(&self.dirs.results);
         let mut loaded = self.load_state()?;
+        self.check_intent(&loaded);
         if let (Some(mine), Some(theirs)) = (&self.s.owner, &loaded.owner)
             && mine != theirs
         {
@@ -1011,6 +1120,56 @@ impl Worker<'_> {
         self.save()?;
         self.remove_orphan_caches();
         Ok(())
+    }
+
+    /// Says so if the previous run stopped while a claim was on its way and
+    /// nothing shows what it brought; then forgets the record.
+    fn check_intent(&mut self, loaded: &State) {
+        let path = self.dirs.root.join(INTENT_FILE);
+        if std::fs::symlink_metadata(&path).is_err() {
+            return;
+        }
+        let intent = fetch::read_regular_file(&path, MAX_INTENT_BYTES)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<ClaimIntent>(&b).ok());
+        let saved = intent.as_ref().is_some_and(|intent| {
+            loaded
+                .entries
+                .iter()
+                .any(|e| !intent.held.contains(&e.task.id))
+        });
+        if !saved {
+            let when = intent.map_or_else(String::new, |i| {
+                format!(
+                    " ({} ago)",
+                    minutes(u64::try_from(unix_now().saturating_sub(i.at)).unwrap_or(0))
+                )
+            });
+            say(&format!(
+                "The last run stopped while it was asking naturae.wiki for a star{when}. If \
+                 the site handed one out, this computer cannot tell which: that star stays \
+                 reserved for this computer until its deadline (usually two days) and then \
+                 goes to another volunteer. Nothing is lost and there is nothing to do."
+            ));
+            self.summary.lost_claim = true;
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Writes the record of a claim about to go out, flushed to disk.
+    fn write_intent(&self) -> Result<()> {
+        let intent = ClaimIntent {
+            at: unix_now(),
+            held: self.state.entries.iter().map(|e| e.task.id).collect(),
+        };
+        let json = serde_json::to_vec(&intent).context("encoding the claim record")?;
+        write_atomic(&self.dirs.root, INTENT_FILE, &json)
+            .context("the claim could not be recorded; nothing was asked of the site")
+    }
+
+    /// Removes the record of a claim whose answer is dealt with.
+    fn clear_intent(&self) {
+        let _ = std::fs::remove_file(self.dirs.root.join(INTENT_FILE));
     }
 
     fn load_state(&self) -> Result<State> {
@@ -1088,8 +1247,18 @@ impl Worker<'_> {
                 && (self.claim_more(&mut turn)? == Claimed::Off
                     || self.settle_unknown(&mut turn)? == Claimed::Off)
             {
-                self.summary.stopped = Stopped::ComputeOff;
-                return Ok(());
+                self.not_counted(turn.held)?;
+                if self.s.limit().is_some() || self.s.no_wait {
+                    say(
+                        "computing is switched off on naturae.wiki at the moment; nothing more \
+                         is taken and the finished work is kept here. Try again later.",
+                    );
+                    self.summary.stopped = Stopped::ComputeOff;
+                    return Ok(());
+                }
+                self.wait_while_paused()?;
+                failures = 0;
+                continue;
             }
             if !self.stopping() {
                 self.work(&mut turn)?;
@@ -1111,6 +1280,11 @@ impl Worker<'_> {
             } else {
                 failures = 0;
                 match turn.idle {
+                    Some(_) if !turn.worked && self.s.no_wait && self.state.entries.is_empty() => {
+                        say("no star to search right now; ending (--no-wait)");
+                        self.summary.stopped = Stopped::NoWork;
+                        return Ok(());
+                    }
                     Some(seconds) if !turn.worked => {
                         say(&format!(
                             "no star to search right now; asking again in {}",
@@ -1126,6 +1300,46 @@ impl Worker<'_> {
             };
             if let Some(seconds) = wait {
                 (self.hooks.sleeper)(Duration::from_secs(seconds));
+            }
+        }
+    }
+
+    /// The 404 a result got this turn came while computing is switched off,
+    /// which explains it: it does not count towards dropping the result.
+    fn not_counted(&mut self, held: Option<Uuid>) -> Result<()> {
+        if let Some(i) = held.and_then(|id| self.entry_index(id)) {
+            let e = &mut self.state.entries[i];
+            e.not_found = e.not_found.saturating_sub(1);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Computing is switched off on the site and the run has no limit: waits,
+    /// asking only for this computer's own counts now and then (nothing is
+    /// sent, nothing taken, finished results stay as they are), until the
+    /// site answers again or the volunteer stops the program.
+    fn wait_while_paused(&mut self) -> Result<()> {
+        say("Computing is paused on naturae.wiki; waiting");
+        let mut asked = 0u32;
+        loop {
+            asked = asked.saturating_add(1);
+            let seconds = pause_seconds(self.s.pause, asked, self.hooks.jitter);
+            (self.hooks.sleeper)(Duration::from_secs(seconds));
+            if self.stopping() {
+                return Ok(());
+            }
+            match self.api.me() {
+                Ok(_) => {
+                    say("Computing is back on naturae.wiki; going on");
+                    return Ok(());
+                }
+                Err(error) => {
+                    if let Class::Stop = classify(&error) {
+                        return Err(user_error(error));
+                    }
+                    // Still off, or out of reach: keep waiting.
+                }
             }
         }
     }
@@ -1342,11 +1556,7 @@ impl Worker<'_> {
             if let Err(error) = self.api.me() {
                 match classify(&error) {
                     Class::Stop => return Err(user_error(error)),
-                    Class::NotFound => {
-                        say("computing is switched off on naturae.wiki at the moment; \
-                             the finished work is kept here. Try again later.");
-                        return Ok(Claimed::Off);
-                    }
+                    Class::NotFound => return Ok(Claimed::Off),
                     Class::Retry(after) => {
                         say(&format!(
                             "could not ask the site: {}",
@@ -1406,98 +1616,108 @@ impl Worker<'_> {
             {
                 return Ok(Claimed::Some);
             }
-            let answer = self.api.claim(&ClaimRequest {
-                client: client_info(),
-            });
-            if answer.is_ok() {
-                turn.answered = true;
-            }
-            let task = match answer {
-                Ok(response) => match response.task {
-                    Some(task) => task,
-                    None => {
-                        let seconds = u64::from(response.retry_after.unwrap_or(0));
-                        turn.idle = Some(if seconds == 0 {
-                            IDLE_DEFAULT
-                        } else {
-                            seconds.clamp(RETRY_MIN, RETRY_MAX)
-                        });
-                        return Ok(Claimed::Some);
-                    }
-                },
-                Err(error) => match classify(&error) {
-                    Class::Stop => return Err(user_error(error)),
-                    // An unknown path and "assignment not found" are the same
-                    // answer: for a claim it means computing is switched off.
-                    Class::NotFound => {
-                        say("computing is switched off on naturae.wiki at the moment; \
-                             nothing was taken. Try again later.");
-                        return Ok(Claimed::Off);
-                    }
-                    Class::Retry(after) => {
-                        say(&format!(
-                            "could not ask for a star: {}",
-                            plain(&error.to_string())
-                        ));
-                        turn.fail(after);
-                        return Ok(Claimed::Some);
-                    }
-                    _ => {
-                        say(&format!(
-                            "unexpected answer when asking for a star: {}",
-                            plain(&error.to_string())
-                        ));
-                        turn.fail(None);
-                        return Ok(Claimed::Some);
-                    }
-                },
-            };
-            turn.progress = true;
-            let name = plain(&task.campaign);
-            if let Err(refused) = check_task(&task, true) {
-                let id = task.id;
-                let tic = task.tic;
-                self.give_back(id, ReleaseReason::RefusedTask)?;
-                match refused {
-                    Refused::Engine(engine) => {
-                        return Err(anyhow::Error::new(UpdateRequired(format!(
-                            "This server sent a star for engine {engine}; this program has {}. \
-                             Update naturae-transits.",
-                            transit_core::ALGORITHM
-                        ))));
-                    }
-                    Refused::Other(why) => {
-                        say(&format!("gave back TIC {tic}: {why}"));
-                        turn.fail(None);
-                        return Ok(Claimed::Some);
-                    }
-                }
-            }
-            say(&format!(
-                "claimed TIC {} (sectors {}) for {name}",
-                task.tic,
-                task.sectors
-                    .iter()
-                    .map(u16::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-            let id = task.id;
-            self.state.entries.push(Entry {
-                task,
-                stage: Stage::Claimed,
-                files: Vec::new(),
-                missing: Vec::new(),
-                not_found: 0,
-                attempts: 0,
-            });
-            if let Err(error) = self.save() {
-                // No room to keep it: give it back, and stop.
-                self.state.entries.pop();
-                let _ = self.give_back(id, ReleaseReason::NoSpace);
-                return Err(error.context("the state could not be saved"));
+            // On disk before the claim leaves, gone once its answer is dealt
+            // with: a crash in between is known at the next start.
+            self.write_intent()?;
+            let next = self.claim_one(turn);
+            self.clear_intent();
+            if let Some(claimed) = next? {
+                return Ok(claimed);
             }
         }
+    }
+
+    /// Asks for one star and deals with the answer. `None`: one was taken,
+    /// ask for another.
+    fn claim_one(&mut self, turn: &mut Turn) -> Result<Option<Claimed>> {
+        let answer = self.api.claim(&ClaimRequest {
+            client: client_info(),
+        });
+        if answer.is_ok() {
+            turn.answered = true;
+        }
+        let task = match answer {
+            Ok(response) => match response.task {
+                Some(task) => task,
+                None => {
+                    let seconds = u64::from(response.retry_after.unwrap_or(0));
+                    turn.idle = Some(if seconds == 0 {
+                        IDLE_DEFAULT
+                    } else {
+                        seconds.clamp(RETRY_MIN, RETRY_MAX)
+                    });
+                    return Ok(Some(Claimed::Some));
+                }
+            },
+            Err(error) => match classify(&error) {
+                Class::Stop => return Err(user_error(error)),
+                // An unknown path and "assignment not found" are the same
+                // answer: for a claim it means computing is switched off.
+                Class::NotFound => return Ok(Some(Claimed::Off)),
+                Class::Retry(after) => {
+                    say(&format!(
+                        "could not ask for a star: {}",
+                        plain(&error.to_string())
+                    ));
+                    turn.fail(after);
+                    return Ok(Some(Claimed::Some));
+                }
+                _ => {
+                    say(&format!(
+                        "unexpected answer when asking for a star: {}",
+                        plain(&error.to_string())
+                    ));
+                    turn.fail(None);
+                    return Ok(Some(Claimed::Some));
+                }
+            },
+        };
+        turn.progress = true;
+        if let Err(refused) = check_task(&task, true) {
+            let id = task.id;
+            let tic = task.tic;
+            self.give_back(id, ReleaseReason::RefusedTask)?;
+            return match refused {
+                Refused::Engine(engine) => Err(anyhow::Error::new(UpdateRequired(format!(
+                    "This server sent a star for engine {engine}; this program has {}. \
+                     Update naturae-transits.",
+                    transit_core::ALGORITHM
+                )))),
+                Refused::Other(why) => {
+                    say(&format!("gave back TIC {tic}: {why}"));
+                    turn.fail(None);
+                    Ok(Some(Claimed::Some))
+                }
+            };
+        }
+        // The assignment goes to disk before anything else is done or said.
+        let id = task.id;
+        self.state.entries.push(Entry {
+            task,
+            stage: Stage::Claimed,
+            files: Vec::new(),
+            missing: Vec::new(),
+            not_found: 0,
+            attempts: 0,
+        });
+        if let Err(error) = self.save() {
+            // No room to keep it: give it back, and stop.
+            self.state.entries.pop();
+            let _ = self.give_back(id, ReleaseReason::NoSpace);
+            return Err(error.context("the state could not be saved"));
+        }
+        let task = &self.state.entries[self.state.entries.len() - 1].task;
+        say(&format!(
+            "claimed TIC {} (sectors {}) for {}",
+            task.tic,
+            task.sectors
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            plain(&task.campaign)
+        ));
+        Ok(None)
     }
 
     // -- step 3: work -----------------------------------------------------
@@ -1596,6 +1816,7 @@ impl Worker<'_> {
                     write_atomic(&self.dirs.results, &format!("{id}.json"), &json)?;
                     self.state.entries[i].stage = Stage::Analysed;
                     self.save()?;
+                    self.summary.analysed += 1;
                     remove_dir(&self.dirs.cache_of(id));
                     say(&format!(
                         "analysed TIC {} in {:.1} s: {}{}",
@@ -2037,6 +2258,8 @@ mod tests {
             },
             once: true,
             max_tasks: None,
+            no_wait: false,
+            pause: Pause::default(),
             state_dir: dir.state(),
             owner: None,
         }
@@ -2169,6 +2392,9 @@ mod tests {
         /// Answers to "what do you know of me"; unscripted, the counts come.
         mes: RefCell<VecDeque<Result<(), ApiError>>>,
         calls: RefCell<Vec<Call>>,
+        /// A file whose presence each claim records in `seen_intent`.
+        watch: RefCell<Option<PathBuf>>,
+        seen_intent: RefCell<Vec<bool>>,
     }
 
     impl Fake {
@@ -2230,6 +2456,9 @@ mod tests {
         }
         fn claim(&self, _: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
             self.calls.borrow_mut().push(Call::Claim);
+            if let Some(path) = &*self.watch.borrow() {
+                self.seen_intent.borrow_mut().push(path.exists());
+            }
             self.claims
                 .borrow_mut()
                 .pop_front()
@@ -2798,6 +3027,8 @@ mod tests {
         // It ends instead of asking again for ever, and takes no star.
         assert!(waits.is_empty(), "{waits:?}");
         assert_eq!(fake.claim_count(), 0);
+        // The 404 is explained by the switch-off and is not counted.
+        assert_eq!(saved_state(&dir).entries[0].not_found, 0);
     }
 
     #[test]
@@ -3758,6 +3989,341 @@ mod tests {
     }
 
     #[test]
+    fn compute_switched_off_ends_a_run_with_max_tasks_too() {
+        let dir = TempDir::new("off-max");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+        let mut s = settings(&dir);
+        s.once = false;
+        s.max_tasks = Some(3);
+        let (result, waits) = run_loop(&fake, &stub, &s, 5, &|| {});
+        assert_eq!(result.unwrap().stopped, Stopped::ComputeOff);
+        assert!(waits.is_empty(), "{waits:?}");
+        assert_eq!(fake.me_count(), 0);
+    }
+
+    #[test]
+    fn no_wait_ends_with_the_limit_too_when_computing_is_off() {
+        let dir = TempDir::new("off-nowait");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+        let mut s = settings(&dir);
+        s.once = false;
+        s.no_wait = true;
+        let (result, waits) = run_loop(&fake, &stub, &s, 5, &|| {});
+        assert_eq!(result.unwrap().stopped, Stopped::ComputeOff);
+        assert!(waits.is_empty(), "{waits:?}");
+    }
+
+    #[test]
+    fn without_a_limit_a_switch_off_is_waited_out_and_the_work_goes_on() {
+        let dir = TempDir::new("pause");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+        // The probes while paused: off, off, out of reach, off, then on.
+        for answer in [
+            Err(http(404, "{}")),
+            Err(http(404, r#"{"error":"not_found"}"#)),
+            Err(ApiError::Network("down".into())),
+            Err(http(404, "{}")),
+        ] {
+            fake.mes.borrow_mut().push_back(answer);
+        }
+        fake.give(&t);
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, waits) = run_loop(&fake, &stub, &s, 7, &|| {});
+        let summary = result.unwrap();
+        // Long waits that double up to the cap, then the next turn at once.
+        assert_eq!(
+            waits[..5],
+            [secs(300), secs(600), secs(1200), secs(2400), secs(3600)]
+        );
+        assert_eq!((summary.sent, summary.analysed), (1, 1));
+        assert_eq!(summary.stopped, Stopped::Interrupted);
+        // While paused only the computer's own counts are asked for.
+        assert_eq!(fake.me_count(), 5);
+        assert_eq!(fake.claim_count(), 3, "{:?}", fake.calls());
+        assert_eq!(fake.submissions().len(), 1);
+    }
+
+    #[test]
+    fn a_finished_result_is_left_untouched_while_computing_is_paused() {
+        let (dir, stub, t, _) = saved_result("pause-result");
+        let fake = Fake::default();
+        fake.submits.borrow_mut().push_back(Err(http(404, "{}")));
+        fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+        fake.mes.borrow_mut().push_back(Err(http(404, "{}")));
+        let mut s = settings(&dir);
+        s.once = false;
+        let results = dir.state().join("results");
+        let state = dir.state();
+        let paused = std::cell::Cell::new(0);
+        let kept = || {
+            // The two waits of the pause; the third is the idle one after.
+            paused.set(paused.get() + 1);
+            if paused.get() > 2 {
+                return;
+            }
+            assert_eq!(std::fs::read_dir(&results).unwrap().count(), 1);
+            // The 404 is explained by the switch-off: it does not count
+            // towards dropping the result.
+            let saved: State =
+                serde_json::from_slice(&std::fs::read(state.join("state.json")).unwrap()).unwrap();
+            assert!(saved.entries.iter().all(|e| e.not_found == 0), "{saved:?}");
+        };
+        let (result, waits) = run_loop(&fake, &stub, &s, 3, &kept);
+        let summary = result.unwrap();
+        assert_eq!(waits[..2], [secs(300), secs(600)]);
+        assert_eq!((summary.sent, summary.dropped), (1, 0));
+        // Once before the switch-off was noticed, once after it ended.
+        let subs = fake.submissions();
+        assert_eq!(subs.len(), 2);
+        assert!(subs.iter().all(|(id, _)| *id == t.id));
+        assert!(dir.names("results").is_empty());
+    }
+
+    #[test]
+    fn a_pause_is_long_jittered_capped_and_never_spins() {
+        let pause = Pause::default();
+        let longest: Vec<u64> = (1..=8).map(|n| pause_seconds(pause, n, &|d| d)).collect();
+        assert_eq!(longest, vec![300, 600, 1200, 2400, 3600, 3600, 3600, 3600]);
+        assert_eq!(pause_seconds(pause, u32::MAX, &|d| d), 3600);
+        // The jitter takes off at most half.
+        let shortest: Vec<u64> = (1..=6).map(|n| pause_seconds(pause, n, &|_| 0)).collect();
+        assert_eq!(shortest, vec![150, 300, 600, 1200, 1800, 1800]);
+        for n in 1..=10 {
+            for _ in 0..50 {
+                let w = pause_seconds(pause, n, &random_upto);
+                assert!((150..=3600).contains(&w), "{w}");
+            }
+        }
+        // A short pause (the end-to-end harness) still never spins.
+        let short = Pause { first: 1, cap: 2 };
+        assert!((1..=2).all(|n| pause_seconds(short, n, &|_| 0) >= 1));
+    }
+
+    #[test]
+    fn a_stop_while_paused_ends_the_run_and_keeps_everything() {
+        let (dir, stub, _, _) = saved_result("pause-stop");
+        let fake = Fake::default();
+        for _ in 0..5 {
+            fake.submits.borrow_mut().push_back(Err(http(404, "{}")));
+            fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+            fake.mes.borrow_mut().push_back(Err(http(404, "{}")));
+        }
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, waits) = run_loop(&fake, &stub, &s, 1, &|| {});
+        let summary = result.unwrap();
+        assert_eq!(summary.stopped, Stopped::Interrupted);
+        assert_eq!(waits, vec![secs(300)]);
+        assert_eq!(summary.waiting, 1);
+        assert_eq!(dir.names("results").len(), 1);
+        assert_eq!(fake.me_count(), 0);
+    }
+
+    #[test]
+    fn no_wait_ends_when_the_site_has_no_star() {
+        let dir = TempDir::new("nowait");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        let mut s = settings(&dir);
+        s.no_wait = true;
+        let (result, waits) = run_loop(&fake, &stub, &s, 5, &|| {});
+        let summary = result.unwrap();
+        assert_eq!((summary.sent, summary.stopped), (0, Stopped::NoWork));
+        assert!(waits.is_empty(), "{waits:?}");
+        assert_eq!(fake.claim_count(), 1);
+    }
+
+    #[test]
+    fn no_wait_sends_what_it_holds_before_it_ends() {
+        let dir = TempDir::new("nowait-held");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::with_task(&task(&[1]));
+        let mut s = settings(&dir);
+        s.once = false;
+        s.no_wait = true;
+        let (result, waits) = run_loop(&fake, &stub, &s, 5, &|| {});
+        let summary = result.unwrap();
+        assert_eq!((summary.sent, summary.stopped), (1, Stopped::NoWork));
+        assert_eq!(waits, vec![secs(MIN_CLAIM_GAP)]);
+        assert_eq!(fake.claim_count(), 2);
+    }
+
+    #[test]
+    fn once_without_no_wait_still_waits_for_a_star() {
+        let dir = TempDir::new("once-waits");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        let (result, waits) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert_eq!(result.unwrap().stopped, Stopped::Interrupted);
+        assert_eq!(waits, vec![secs(900)]);
+    }
+
+    // -- a claim cut short ----------------------------------------------------
+
+    fn intent_path(dir: &TempDir) -> PathBuf {
+        dir.state().join(INTENT_FILE)
+    }
+
+    fn put_intent(dir: &TempDir, held: &[Uuid]) {
+        let intent = ClaimIntent {
+            at: unix_now() - 600,
+            held: held.to_vec(),
+        };
+        write_atomic(
+            &dir.state(),
+            INTENT_FILE,
+            &serde_json::to_vec(&intent).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_claim_intent_is_on_disk_while_the_claim_is_out_and_gone_after() {
+        let dir = TempDir::new("intent");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        *fake.watch.borrow_mut() = Some(intent_path(&dir));
+        let summary = run_once(&fake, &stub, &settings(&dir)).unwrap();
+        assert_eq!(summary.sent, 1);
+        assert_eq!(*fake.seen_intent.borrow(), vec![true]);
+        assert!(!intent_path(&dir).exists());
+        assert!(!summary.lost_claim);
+    }
+
+    #[test]
+    fn the_claim_intent_goes_whatever_the_answer() {
+        for answer in [
+            Err(ApiError::Network("down".into())),
+            Err(http(503, "{}")),
+            Err(http(404, "{}")),
+        ] {
+            let dir = TempDir::new("intent-answers");
+            let stub = bucket_stub(Reply::ok(fixture()));
+            let fake = Fake::default();
+            fake.claims.borrow_mut().push_back(answer);
+            let _ = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+            assert!(!intent_path(&dir).exists());
+        }
+        // A task refused here, and given back.
+        let dir = TempDir::new("intent-refused");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let mut t = task(&[1]);
+        t.params = "{}".into();
+        let fake = Fake::with_task(&t);
+        let _ = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert_eq!(fake.releases().len(), 1);
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn an_interrupted_claim_is_reported_at_the_next_start() {
+        let dir = TempDir::new("intent-lost");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        put_state(&dir.state(), &[]);
+        put_intent(&dir, &[]);
+        let fake = Fake::default();
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert!(result.unwrap().lost_claim);
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_claim_saved_before_the_crash_is_not_reported() {
+        let dir = TempDir::new("intent-saved");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let old = task(&[1]);
+        let new = task(&[1]);
+        put_state(
+            &dir.state(),
+            &[entry(&old, Stage::Claimed), entry(&new, Stage::Claimed)],
+        );
+        // `old` was held when the claim went out; `new` is what it brought.
+        put_intent(&dir, &[old.id]);
+        let fake = Fake::default();
+        let mut s = settings(&dir);
+        s.once = false;
+        s.max_tasks = Some(2);
+        let (result, _) = run_loop(&fake, &stub, &s, 1, &|| {});
+        assert!(!result.unwrap().lost_claim);
+        assert!(!intent_path(&dir).exists());
+        // An intent whose claim brought nothing new is reported.
+        let dir = TempDir::new("intent-unmatched");
+        put_state(&dir.state(), &[entry(&old, Stage::Claimed)]);
+        put_intent(&dir, &[old.id]);
+        let (result, _) = run_loop(&Fake::default(), &stub, &settings(&dir), 1, &|| {});
+        assert!(result.unwrap().lost_claim);
+    }
+
+    #[test]
+    fn a_damaged_claim_intent_is_reported_and_removed() {
+        let dir = TempDir::new("intent-damaged");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        put_state(&dir.state(), &[]);
+        std::fs::write(intent_path(&dir), b"not json").unwrap();
+        let (result, _) = run_loop(&Fake::default(), &stub, &settings(&dir), 1, &|| {});
+        assert!(result.unwrap().lost_claim);
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_state_directory_with_a_claim_intent_is_ours() {
+        let dir = TempDir::new("intent-own");
+        std::fs::create_dir_all(dir.state()).unwrap();
+        std::fs::write(intent_path(&dir), b"{}").unwrap();
+        assert!(refuse_foreign(&dir.state()).is_ok());
+    }
+
+    #[test]
+    fn the_summary_counts_stars_analysed_and_results_waiting() {
+        let dir = TempDir::new("summary");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::with_task(&task(&[1]));
+        let summary = run_once(&fake, &stub, &settings(&dir)).unwrap();
+        assert_eq!((summary.analysed, summary.sent, summary.waiting), (1, 1, 0));
+        // A result that cannot be sent is counted as waiting.
+        let dir = TempDir::new("summary-waiting");
+        let fake = Fake::with_task(&task(&[1]));
+        for _ in 0..3 {
+            fake.submits
+                .borrow_mut()
+                .push_back(Err(ApiError::Network("down".into())));
+        }
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        let summary = result.unwrap();
+        assert_eq!((summary.analysed, summary.sent, summary.waiting), (1, 0, 1));
+    }
+
+    #[test]
+    fn the_closing_line_is_plain() {
+        let mut summary = Summary {
+            analysed: 1,
+            sent: 1,
+            ..Summary::default()
+        };
+        assert_eq!(
+            closing_line(&summary),
+            "This run: 1 star analysed, 1 result sent; nothing is waiting to be sent."
+        );
+        summary.analysed = 3;
+        summary.sent = 2;
+        summary.waiting = 2;
+        assert_eq!(
+            closing_line(&summary),
+            "This run: 3 stars analysed, 2 results sent; 2 results are waiting to be sent \
+             (at the next start of `naturae-transits work`)."
+        );
+    }
+
+    #[test]
     fn max_tasks_stops_after_that_many() {
         let dir = TempDir::new("max");
         let stub = bucket_stub(Reply::ok(fixture()));
@@ -4048,7 +4614,8 @@ mod tests {
     fn real_404_body_is_told_apart_by_where_it_comes_from() {
         // The site answers an unknown path and an unknown assignment with the
         // same body. A 404 on the result keeps that result and the loop goes
-        // on; a 404 on the claim means computing is off, and the loop stops.
+        // on; a 404 on the claim means computing is off: a run with a limit
+        // stops, one without waits.
         let (dir, bucket, t, _) = saved_result("http-404");
         let not_found = || Reply::new(404, r#"{"error":"not_found"}"#);
         let site = Stub::start(HashMap::from([
@@ -4061,6 +4628,7 @@ mod tests {
         let api = crate::api::HttpCoordinator::new(&site.base(), Some(TOKEN.to_string())).unwrap();
         let mut s = settings(&dir);
         s.once = false;
+        s.max_tasks = Some(5);
         let (result, waits) = run_loop(&api, &bucket, &s, 5, &|| {});
         let summary = result.unwrap();
         // The result is kept for later; the claim's 404 stops the loop.
@@ -4069,5 +4637,12 @@ mod tests {
         assert!(waits.is_empty());
         assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
         assert_eq!(site.seen().len(), 2, "{:?}", site.seen());
+        // Without a limit the same answers make it wait.
+        s.max_tasks = None;
+        let (result, waits) = run_loop(&api, &bucket, &s, 1, &|| {});
+        assert_eq!(result.unwrap().stopped, Stopped::Interrupted);
+        assert_eq!(waits, vec![secs(PAUSE_FIRST)]);
+        assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
+        assert_eq!(site.seen().len(), 4, "{:?}", site.seen());
     }
 }

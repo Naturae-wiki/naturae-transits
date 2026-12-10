@@ -283,7 +283,7 @@ pub fn unlink(
 }
 
 /// Result files waiting in a work state directory.
-fn unsent_results(dir: &std::path::Path) -> usize {
+pub fn unsent_results(dir: &std::path::Path) -> usize {
     std::fs::read_dir(dir.join("results")).map_or(0, |entries| {
         entries
             .flatten()
@@ -292,8 +292,26 @@ fn unsent_results(dir: &std::path::Path) -> usize {
     })
 }
 
-/// `status`: what the site knows about this computer and its results.
-pub fn status(api: &dyn Coordinator, out: &mut dyn Write) -> Result<()> {
+/// `status`: what is waiting in the work folder `local` (said first, so it
+/// shows also when the site cannot be asked), then what the site knows
+/// about this computer and its results.
+pub fn status(
+    api: &dyn Coordinator,
+    local: Option<&std::path::Path>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if let Some(dir) = local {
+        let waiting = unsent_results(dir);
+        if waiting > 0 {
+            writeln!(
+                out,
+                "Waiting on this computer: {waiting} result{} not sent yet (in {}); they go \
+                 out at the next start of `naturae-transits work`",
+                if waiting == 1 { "" } else { "s" },
+                dir.display()
+            )?;
+        }
+    }
     let me = api.me().map_err(user_error)?;
     let kind = match me.device.scope {
         Scope::Volunteer => "volunteer",
@@ -873,7 +891,7 @@ mod tests {
     fn status_prints_plain_lines_and_calls_signals_experimental() {
         let stub = stub_for("/api/v1/compute/me", Reply::ok(me(true)));
         let mut out = Vec::new();
-        status(&api_with_token(&stub), &mut out).unwrap();
+        status(&api_with_token(&stub), None, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("Signals found: 2 (experimental engine: these are not candidates)"));
         assert!(out.contains("Stars analysed: 12"));
@@ -886,7 +904,7 @@ mod tests {
 
         let stub = stub_for("/api/v1/compute/me", Reply::ok(me(false)));
         let mut out = Vec::new();
-        status(&api_with_token(&stub), &mut out).unwrap();
+        status(&api_with_token(&stub), None, &mut out).unwrap();
         assert!(
             String::from_utf8(out)
                 .unwrap()
@@ -911,10 +929,47 @@ mod tests {
             Reply::ok(serde_json::to_string(&me).unwrap()),
         );
         let mut out = Vec::new();
-        status(&api_with_token(&stub), &mut out).unwrap();
+        status(&api_with_token(&stub), None, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert_eq!(out.matches("Campaign Campaign").count(), 50, "{out}");
         assert!(out.contains("and 10 more"), "{out}");
+    }
+
+    #[test]
+    fn status_says_what_waits_in_the_work_folder_even_when_the_site_is_off() {
+        let dir = std::env::temp_dir().join(format!(
+            "naturae-transits-status-{}-{}",
+            std::process::id(),
+            crate::fetch::part_token()
+        ));
+        std::fs::create_dir_all(dir.join("results")).unwrap();
+        for n in 1..=2u128 {
+            std::fs::write(
+                dir.join("results")
+                    .join(format!("{}.json", Uuid::from_u128(n))),
+                b"{}",
+            )
+            .unwrap();
+        }
+        // Kept-aside files are not waiting.
+        std::fs::write(dir.join("results").join("x.json.orphan"), b"{}").unwrap();
+        let stub = stub_for("/api/v1/compute/me", Reply::new(404, ""));
+        let mut out = Vec::new();
+        let result = status(&api_with_token(&stub), Some(&dir), &mut out);
+        let empty = std::env::temp_dir().join(format!(
+            "naturae-transits-status-none-{}",
+            crate::fetch::part_token()
+        ));
+        let ok = stub_for("/api/v1/compute/me", Reply::ok(me(true)));
+        let mut quiet = Vec::new();
+        status(&api_with_token(&ok), Some(&empty), &mut quiet).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("2 results not sent yet"), "{out}");
+        assert!(out.contains(&dir.display().to_string()), "{out}");
+        // Nothing waiting, nothing said about it.
+        assert!(!String::from_utf8(quiet).unwrap().contains("Waiting"));
     }
 
     #[test]
@@ -923,7 +978,7 @@ mod tests {
             "/api/v1/compute/me",
             Reply::new(401, r#"{"error":"invalid_token"}"#),
         );
-        let err = status(&api_with_token(&stub), &mut Vec::new()).unwrap_err();
+        let err = status(&api_with_token(&stub), None, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("naturae-transits link"));
     }
 }

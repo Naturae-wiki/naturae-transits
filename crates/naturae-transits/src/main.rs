@@ -31,6 +31,11 @@ struct Cli {
     #[cfg(feature = "e2e")]
     #[arg(long, global = true, hide = true)]
     bucket: Option<String>,
+    /// The first wait (and its cap, twice as long) of `work` while computing
+    /// is switched off, in seconds, for the end-to-end harness only.
+    #[cfg(feature = "e2e")]
+    #[arg(long, global = true, hide = true)]
+    pause_seconds: Option<u64>,
     #[command(subcommand)]
     command: Command,
 }
@@ -51,7 +56,7 @@ enum Command {
     /// Disconnect this computer from your account.
     Unlink(UnlinkArgs),
     /// Show this computer and what it has sent.
-    Status(ConnectionArgs),
+    Status(StatusArgs),
     /// Take stars from naturae.wiki, search them and send the reports back.
     Work(WorkArgs),
     /// Print the engine's period grid for a baseline, one period per line.
@@ -81,6 +86,20 @@ struct UnlinkArgs {
     /// computer stays listed on your account page until you remove it there.
     #[arg(long)]
     local: bool,
+    /// The folder `work` keeps its work in, if it is not the program's data
+    /// folder (as `work --state-dir`): to say what is still waiting there.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct StatusArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The folder `work` keeps its work in, if it is not the program's data
+    /// folder (as `work --state-dir`): to say what is still waiting there.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -99,6 +118,11 @@ struct WorkArgs {
     /// Stop after this many results are sent.
     #[arg(long)]
     max_tasks: Option<u64>,
+    /// End (exit code 0) when the site has no star to give right now, or has
+    /// computing switched off, instead of waiting. The work in hand is
+    /// finished and sent first.
+    #[arg(long)]
+    no_wait: bool,
     /// Keep the work in progress in this folder instead of the program's data folder.
     #[arg(long)]
     state_dir: Option<PathBuf>,
@@ -409,10 +433,9 @@ fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
         limits,
         once: a.once,
         max_tasks: a.max_tasks,
-        state_dir: match &a.state_dir {
-            Some(dir) => dir.clone(),
-            None => work::default_state_dir(a.connection.verifier)?,
-        },
+        no_wait: a.no_wait,
+        pause: pause(cli),
+        state_dir: state_dir(&a.state_dir, a.connection.verifier)?,
         owner: None,
     };
     // Refuse a bad setting before anything is asked of the site or the keychain.
@@ -432,12 +455,36 @@ fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
             work::Stopped::Limit => "done",
             work::Stopped::Interrupted => "stopped",
             work::Stopped::ComputeOff => "stopped (computing is off)",
+            work::Stopped::NoWork => "done (no star to search right now)",
         },
         summary.sent,
         summary.released,
         summary.dropped
     )?;
+    writeln!(out, "{}", work::closing_line(&summary))?;
     Ok(())
+}
+
+/// The waits of `work` while computing is switched off: the program's own,
+/// or short ones for the end-to-end harness.
+fn pause(cli: &Cli) -> work::Pause {
+    #[cfg(feature = "e2e")]
+    if let Some(first) = cli.pause_seconds {
+        return work::Pause {
+            first,
+            cap: first.saturating_mul(2),
+        };
+    }
+    let _ = cli;
+    work::Pause::default()
+}
+
+/// The state directory `--state-dir` names, or the default one.
+fn state_dir(named: &Option<PathBuf>, verifier: bool) -> anyhow::Result<PathBuf> {
+    match named {
+        Some(dir) => Ok(dir.clone()),
+        None => work::default_state_dir(verifier),
+    }
 }
 
 /// Whether a command needs this computer's token.
@@ -555,14 +602,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let opts = link::UnlinkOptions {
                 verifier: a.connection.verifier,
                 local: a.local,
-                state_dir: work::default_state_dir(a.connection.verifier).ok(),
+                state_dir: state_dir(&a.state_dir, a.connection.verifier).ok(),
             };
             return link::unlink(&connect, &*store, &opts, &mut std::io::stdout());
         }
-        Command::Status(c) => {
-            let store = token_store(c);
-            let api = coordinator(&cli, c, &*store, Needs::Token)?;
-            return link::status(&api, &mut std::io::stdout());
+        Command::Status(a) => {
+            let store = token_store(&a.connection);
+            let api = coordinator(&cli, &a.connection, &*store, Needs::Token)?;
+            let local = state_dir(&a.state_dir, a.connection.verifier).ok();
+            return link::status(&api, local.as_deref(), &mut std::io::stdout());
         }
         Command::Campaign(c) => return run_campaign(&cli, c),
         Command::Work(a) => return run_work(&cli, a),
@@ -628,6 +676,46 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        let mut all = vec!["naturae-transits"];
+        all.extend_from_slice(args);
+        Cli::try_parse_from(all).unwrap_or_else(|e| panic!("{args:?}: {e}"))
+    }
+
+    #[test]
+    fn state_dir_is_taken_by_work_unlink_and_status() {
+        let named = Some(PathBuf::from("/tmp/naturae-work"));
+        match parse(&["unlink", "--state-dir", "/tmp/naturae-work", "--local"]).command {
+            Command::Unlink(a) => assert_eq!(a.state_dir, named),
+            _ => panic!("not unlink"),
+        }
+        match parse(&["status", "--state-dir", "/tmp/naturae-work"]).command {
+            Command::Status(a) => assert_eq!(a.state_dir, named),
+            _ => panic!("not status"),
+        }
+        match parse(&["work", "--state-dir", "/tmp/naturae-work"]).command {
+            Command::Work(a) => assert_eq!(a.state_dir, named),
+            _ => panic!("not work"),
+        }
+        // The same folder whichever command names it; the default otherwise.
+        assert_eq!(state_dir(&named, false).unwrap(), named.clone().unwrap());
+        if let Ok(default) = work::default_state_dir(true) {
+            assert_eq!(state_dir(&None, true).unwrap(), default);
+        }
+    }
+
+    #[test]
+    fn no_wait_is_a_flag_of_work_and_once_keeps_its_meaning() {
+        match parse(&["work", "--once", "--no-wait"]).command {
+            Command::Work(a) => assert!(a.once && a.no_wait),
+            _ => panic!("not work"),
+        }
+        match parse(&["work", "--once"]).command {
+            Command::Work(a) => assert!(a.once && !a.no_wait),
+            _ => panic!("not work"),
+        }
+    }
 
     #[test]
     fn params_file_is_read_whole() {

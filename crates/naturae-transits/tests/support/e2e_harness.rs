@@ -383,6 +383,14 @@ impl Running {
         }
     }
 
+    /// Ctrl-C (SIGINT), as a volunteer stops it, then waits for it to end.
+    pub fn interrupt(self) -> Finished {
+        if let Some(child) = &self.child {
+            signal(child, libc::SIGINT);
+        }
+        self.finish()
+    }
+
     /// Waits for the program to end by itself.
     pub fn finish(mut self) -> Finished {
         let end = Instant::now() + RUN_TIMEOUT;
@@ -1401,7 +1409,11 @@ impl World {
             .arg("--server")
             .arg(self.server())
             .arg("--bucket")
-            .arg(self.bucket.base());
+            .arg(self.bucket.base())
+            // While computing is off, `work` asks again after a second or
+            // two, not after minutes.
+            .arg("--pause-seconds")
+            .arg("1");
         command
     }
 
