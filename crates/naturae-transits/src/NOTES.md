@@ -109,7 +109,10 @@ At start, a record whose claim is not in `state.json` is claimed again with
 the same key: a live assignment comes back and is kept (the work goes on,
 nothing is lost) or, if the program no longer wants it, released with
 reason `stopped`; `task: null` means there was none or it is over, and the
-record is removed. A claim that failed on the network is repeated with the
+record is removed. The site gives that answer with its ordinary idle wait
+(10 to 20 minutes), so the program does not wait on it: it sends one new
+claim with a new key right away (after the usual gap between claims), and
+waits or ends (`--no-wait`) only on the answer to that one. A claim that failed on the network is repeated with the
 same key at the next turn instead of a fresh one, which closes the lost
 answer case too.
 

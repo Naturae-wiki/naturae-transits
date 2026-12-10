@@ -1710,9 +1710,10 @@ impl Worker<'_> {
             // On disk before the claim leaves, gone once its answer is dealt
             // with: a crash in between is known at the next start, and the
             // claim is sent again with the same key.
+            let old_key = self.pending_key.is_some();
             let key = *self.pending_key.get_or_insert_with(new_claim_key);
             self.write_intent(key)?;
-            let next = self.claim_one(turn, key);
+            let next = self.claim_one(turn, key, old_key);
             if self.pending_key.is_none() {
                 self.clear_intent();
             }
@@ -1724,7 +1725,13 @@ impl Worker<'_> {
 
     /// Asks for one star and deals with the answer. `None`: one was taken,
     /// ask for another.
-    fn claim_one(&mut self, turn: &mut Turn, key: Uuid) -> Result<Option<Claimed>> {
+    ///
+    /// `old_key`: `key` was made before this claim (kept from a claim cut
+    /// short, in this run or an earlier one). The site answers such a key
+    /// with no task when its assignment is over, with its usual idle wait,
+    /// although it may have stars. So that answer is not a reason to wait:
+    /// the key is dropped and a new claim, with a new key, goes out next.
+    fn claim_one(&mut self, turn: &mut Turn, key: Uuid, old_key: bool) -> Result<Option<Claimed>> {
         let answer = self.api.claim(&ClaimRequest {
             client: client_info(),
             claim_key: Some(key),
@@ -1742,6 +1749,7 @@ impl Worker<'_> {
         let task = match answer {
             Ok(response) => match response.task {
                 Some(task) => task,
+                None if old_key => return Ok(None),
                 None => {
                     let seconds = u64::from(response.retry_after.unwrap_or(0));
                     turn.idle = Some(if seconds == 0 {
@@ -4557,6 +4565,66 @@ mod tests {
         assert!(!result.unwrap().lost_claim);
         assert_eq!(fake.claim_keys.borrow()[0], Some(key));
         assert!(!intent_path(&dir).exists());
+    }
+
+    /// A start after a claim cut short: the record holds `key`, and the
+    /// site answers that key with no task (its assignment is over), then
+    /// hands out `t` to the next claim.
+    fn old_key_then_a_star(dir: &TempDir, key: Uuid, t: &Task) -> Fake {
+        put_state(&dir.state(), &[]);
+        put_keyed_intent(dir, &[], Some(key));
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Ok(ClaimResponse {
+            task: None,
+            retry_after: Some(900),
+        }));
+        fake.give(t);
+        fake
+    }
+
+    #[test]
+    fn an_old_key_answered_with_no_task_is_followed_at_once_by_a_new_claim() {
+        let dir = TempDir::new("old-key-again");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let key = Uuid::from_u128(0x01d_6e7);
+        let t = task(&[1]);
+        let fake = old_key_then_a_star(&dir, key, &t);
+        let (result, waits) = run_loop(&fake, &stub, &settings(&dir), 5, &|| {});
+        assert_eq!(result.unwrap().sent, 1);
+        let keys = fake.claim_keys.borrow().clone();
+        assert_eq!(keys[0], Some(key));
+        assert!(keys[1].is_some() && keys[1] != Some(key), "{keys:?}");
+        // Between the two claims only the usual gap between claims, not
+        // the site's idle wait.
+        assert_eq!(waits, vec![secs(MIN_CLAIM_GAP)]);
+        assert_eq!(fake.submissions()[0].0, t.id);
+    }
+
+    #[test]
+    fn an_old_key_answered_with_no_task_does_not_end_a_no_wait_run() {
+        let dir = TempDir::new("old-key-no-wait");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = old_key_then_a_star(&dir, Uuid::from_u128(0x01d_6e8), &t);
+        let mut s = settings(&dir);
+        s.once = false;
+        s.no_wait = true;
+        let (result, _) = run_loop(&fake, &stub, &s, 5, &|| {});
+        let summary = result.unwrap();
+        assert_eq!(summary.sent, 1);
+        assert_eq!(summary.stopped, Stopped::NoWork);
+        assert_eq!(fake.submissions()[0].0, t.id);
+    }
+
+    #[test]
+    fn a_new_key_answered_with_no_task_is_not_asked_again_at_once() {
+        let dir = TempDir::new("new-key-empty");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        let (result, waits) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        result.unwrap();
+        assert_eq!(fake.claim_count(), 1);
+        assert_eq!(waits, vec![secs(900)]);
     }
 
     #[test]
