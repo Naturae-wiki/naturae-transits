@@ -5,12 +5,17 @@
 //! the coordinator; the numbers in the bottom row are placeholders.
 //!
 //! Usage:
-//!   naturae-app [--theme night|day] [--fits FILE] [--screenshot OUT.png]
+//!   naturae-app [--theme night|day] [--fits FILE] [--screenshot OUT.png [--at SECONDS]]
+//!               [--mark-sheet]
 //!
 //! `--screenshot` draws the window, saves a PNG made by iced itself, and quits.
+//! `--at` sets the time of the brand mark's animation in that picture
+//! (0 if not given). `--mark-sheet` shows only the brand mark, at several
+//! sizes in both palettes, to check how it is drawn.
 
 mod chart;
 mod data;
+mod mark;
 mod style;
 mod view;
 
@@ -32,11 +37,16 @@ const SCAN_TICK: std::time::Duration = std::time::Duration::from_millis(33);
 /// Frames to wait before taking a screenshot, so fonts and layout settle.
 const SCREENSHOT_AFTER_FRAMES: u32 = 8;
 
+const USAGE: &str = "usage: naturae-app [--theme night|day] [--fits FILE] \
+                     [--screenshot OUT.png [--at SECONDS]] [--mark-sheet]";
+
 #[derive(Clone)]
 struct Args {
     mode: Option<Mode>,
     fits: Option<PathBuf>,
     screenshot: Option<PathBuf>,
+    at: Option<f32>,
+    mark_sheet: bool,
     launched: Instant,
 }
 
@@ -45,6 +55,8 @@ fn parse_args() -> Result<Args, String> {
         mode: None,
         fits: None,
         screenshot: None,
+        at: None,
+        mark_sheet: false,
         launched: Instant::now(),
     };
     let mut it = std::env::args().skip(1);
@@ -61,14 +73,17 @@ fn parse_args() -> Result<Args, String> {
             "--screenshot" => {
                 args.screenshot = Some(it.next().ok_or("--screenshot takes a file")?.into())
             }
-            "-h" | "--help" => {
-                return Err(
-                    "usage: naturae-app [--theme night|day] [--fits FILE] [--screenshot OUT.png]"
-                        .into(),
-                );
+            "--at" => {
+                let at = it.next().and_then(|v| v.parse::<f32>().ok());
+                args.at = Some(at.filter(|v| *v >= 0.0).ok_or("--at takes seconds")?);
             }
+            "--mark-sheet" => args.mark_sheet = true,
+            "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if args.at.is_some() && args.screenshot.is_none() {
+        return Err("--at only works with --screenshot".into());
     }
     Ok(args)
 }
@@ -83,6 +98,10 @@ pub struct App {
     last_frame: Option<Instant>,
     curve: Curve,
     caches: chart::Caches,
+    /// The time the brand mark shows: running, or still for screenshots
+    /// and when the system asks for less motion.
+    mark_clock: mark::Clock,
+    mark_sheet: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
     /// When `main` started, to report the time to the first frame.
@@ -110,6 +129,17 @@ impl App {
             curve.source,
             started.elapsed().as_millis()
         );
+        let mark_clock = match args.at {
+            Some(t) => mark::Clock::Still(t),
+            None if args.screenshot.is_some() => mark::Clock::Still(0.0),
+            None if mark::reduce_motion() => {
+                eprintln!("reduce motion is on: the mark stands still");
+                mark::Clock::Still(0.0)
+            }
+            None => mark::Clock::Running {
+                start: args.launched,
+            },
+        };
         let app = App {
             mode: args.mode.unwrap_or(Mode::Night),
             mode_chosen: args.mode.is_some(),
@@ -119,6 +149,8 @@ impl App {
             last_frame: None,
             curve,
             caches: chart::Caches::default(),
+            mark_clock,
+            mark_sheet: args.mark_sheet,
             screenshot: args.screenshot,
             frames: 0,
             launched: args.launched,

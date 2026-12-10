@@ -3,13 +3,12 @@
 
 use iced::border::{Border, Radius};
 use iced::gradient::Linear;
-use iced::widget::{
-    button, canvas, column, container, rich_text, row, space, span, stack, svg, text,
-};
+use iced::widget::{button, canvas, column, container, rich_text, row, space, span, text};
 use iced::{Alignment, Background, Color, Element, Fill, FillPortion, Length, Padding, Shadow};
 
 use crate::chart::{FoldChart, LightChart, Tracked};
 use crate::data::{PERIOD_DAYS, thousands};
+use crate::mark::mark;
 use crate::style::{
     AVATAR_FROM, AVATAR_TO, LIVE, LIVE_RING, Mode, NOW_RING, SANS_MEDIUM, SERIF, Tokens,
 };
@@ -17,10 +16,14 @@ use crate::{App, Message};
 
 type El<'a> = Element<'a, Message>;
 
-const GALAXY: &str = include_str!("../assets/galaxy.svg");
+/// Side of the brand mark in the sidebar, in logical pixels.
+const SIDEBAR_MARK: f32 = 26.0;
 
 pub fn view(app: &App) -> El<'_> {
     let t = app.mode.tokens();
+    if app.mark_sheet {
+        return mark_sheet(app);
+    }
 
     let title = container(text("Naturae").size(13).font(SANS_MEDIUM).color(t.muted))
         .center_x(Fill)
@@ -58,7 +61,7 @@ pub fn theme(app: &App) -> iced::Theme {
 
 fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let brand = row![
-        galaxy_mark(t, 26.0),
+        mark(SIDEBAR_MARK, t.strong, app.mark_clock),
         text("Naturae").font(SERIF).size(21).color(t.strong)
     ]
     .spacing(10)
@@ -142,26 +145,20 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     .into()
 }
 
-/// The galaxy mark: the dots take the accent colour, the core keeps its own
-/// warm colours, as in the original symbol.
-fn galaxy_mark<'a>(t: &'static Tokens, size: f32) -> El<'a> {
-    let split = GALAXY.find("</g>").map_or(GALAXY.len(), |i| i + 4);
-    let head = &GALAXY[..GALAXY.find("<g").unwrap_or(0)];
-    let dots = format!("{}</svg>", &GALAXY[..split]);
-    let core = format!("{head}{}", &GALAXY[split..]);
-    let accent = t.accent;
-    stack![
-        svg(svg::Handle::from_memory(dots.into_bytes()))
-            .width(size)
-            .height(size)
-            .style(move |_, _| svg::Style {
-                color: Some(accent)
-            }),
-        svg(svg::Handle::from_memory(core.into_bytes()))
-            .width(size)
-            .height(size),
-    ]
-    .into()
+/// Only the brand mark, at several sizes in both palettes, to check it.
+/// The smallest is the sidebar size seen on a screen with one pixel per point.
+/// The marks sit on whole points, so frames can be compared pixel for pixel.
+fn mark_sheet(app: &App) -> El<'_> {
+    let half = |mode: Mode| {
+        let t = mode.tokens();
+        let sizes = [SIDEBAR_MARK / 2.0, SIDEBAR_MARK, 64.0, 160.0];
+        container(row(sizes.map(|size| mark(size, t.strong, app.mark_clock))).spacing(40))
+            .padding(40)
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| fill(t.bg))
+    };
+    column![half(Mode::Night), half(Mode::Day)].into()
 }
 
 /// Night / Day switch at the foot of the sidebar.
