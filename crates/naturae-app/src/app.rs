@@ -26,10 +26,13 @@ use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, O
 use crate::settings::{self, Settings};
 use crate::style::Mode;
 use crate::text;
-use crate::wiki::{self, Group, Reading, opening_group};
+use crate::wiki::{self, Failure, Group, Place, Reading, opening_group};
 
 /// Frames to wait before taking a screenshot, so fonts and layout settle.
 const SCREENSHOT_AFTER_FRAMES: u32 = 8;
+/// How often the search field's clock is looked at while a search waits
+/// for the end of the typing.
+const SEARCH_CLOCK: Duration = Duration::from_millis(50);
 /// Longest wait for the loop when quitting (plan, "Pause, quit, sleep").
 const QUIT_WAIT: Duration = Duration::from_secs(2);
 /// The account's counts: asked at most this often after a result was sent,
@@ -77,11 +80,14 @@ pub enum Start {
     /// Working: against `setup`.
     Live(Setup),
     /// A picture of `model`, saved to `path`, then exit: the Now screen,
-    /// or, with `read`, the Read screen it holds.
+    /// or, with `read`, the Read screen it holds. With `site`, the lists
+    /// of that Read screen are first asked of that site (the demo build:
+    /// a test site on this computer), and the picture waits for them.
     Screenshot {
         model: Box<Model>,
         path: PathBuf,
         read: Option<Box<Reading>>,
+        site: Option<String>,
     },
     /// The brand mark alone, to check how it is drawn.
     MarkSheet,
@@ -124,6 +130,12 @@ pub struct App {
     /// screenshot).
     settings: Settings,
     app_dir: Option<PathBuf>,
+    /// The wiki's reading API on the site (none in a picture of recorded
+    /// states).
+    wiki: Option<Arc<naturae_wiki::api::Client>>,
+    /// True once the window is there. Nothing is asked of the wiki before:
+    /// its lists are for a person who looks at them.
+    window_open: bool,
     /// The computing screen shown when the window is on computing.
     pub screen: Screen,
     pub mark_clock: mark::Clock,
@@ -231,9 +243,11 @@ impl App {
         let mut reading = Reading::default();
         // A screenshot shows the group its state belongs to.
         let mut group = Some(Group::Compute);
+        let mut wiki_site = None;
         let (model, setup, screenshot, mark_sheet) = match options.start {
             Start::Live(setup) => {
                 group = None;
+                wiki_site = Some(setup.server.clone());
                 (
                     Model::new(now(), options.offset, options.demo),
                     Some(setup),
@@ -241,10 +255,16 @@ impl App {
                     false,
                 )
             }
-            Start::Screenshot { model, path, read } => {
+            Start::Screenshot {
+                model,
+                path,
+                read,
+                site,
+            } => {
                 if let Some(read) = read {
                     reading = *read;
                     group = Some(Group::Read);
+                    wiki_site = site;
                 }
                 (*model, None, Some(path), false)
             }
@@ -260,6 +280,17 @@ impl App {
         // computing until the token has been looked for, then on reading
         // if this computer is not connected.
         let app_dir = setup.as_ref().and_then(Setup::app_dir);
+        // The wiki is read from the site the work goes to. A site the
+        // client refuses (it accepts naturae.wiki and, in the demo build,
+        // a test site on this computer) leaves the Read screens without
+        // lists, and says so.
+        let wiki = wiki_site.and_then(|site| match naturae_wiki::api::Client::new(&site) {
+            Ok(client) => Some(Arc::new(client)),
+            Err(why) => {
+                eprintln!("the wiki cannot be read: {why}");
+                None
+            }
+        });
         let settings = app_dir.as_deref().map(settings::load).unwrap_or_default();
         let group = group.or(settings.last_group);
         let mark_clock = match options.at {
@@ -301,6 +332,8 @@ impl App {
             reading,
             settings,
             app_dir,
+            wiki,
+            window_open: false,
             screen: Screen::Now,
             mark_clock,
             mark_sheet,
@@ -381,20 +414,180 @@ impl App {
 
     /// What happens on the Read screens.
     fn read(&mut self, msg: wiki::Msg) -> Task<Message> {
+        use wiki::Msg;
+        let now = (self.outside.now)();
         match msg {
-            wiki::Msg::Go(place) => {
+            Msg::Go(place) => {
                 self.reading.history.go(place);
-                self.choose_group(Group::Read)
+                self.arrive()
             }
-            wiki::Msg::Back => {
+            Msg::Back => {
                 self.reading.history.back();
-                self.choose_group(Group::Read)
+                self.arrive()
             }
-            wiki::Msg::Forward => {
+            Msg::Forward => {
                 self.reading.history.forward();
-                self.choose_group(Group::Read)
+                self.arrive()
+            }
+            Msg::Typed(text) => {
+                self.reading.search.typed(text, now);
+                Task::none()
+            }
+            Msg::SearchTick => match self.reading.search.due(now) {
+                Some((asked, query)) => self.search(asked, query),
+                None => Task::none(),
+            },
+            Msg::Submit => {
+                if let Some(hit) = self.reading.search.first() {
+                    let id = hit.slug.clone();
+                    return self.open_wiki_page(&id);
+                }
+                match self.reading.search.at_once() {
+                    Some((asked, query)) => self.search(asked, query),
+                    None => Task::none(),
+                }
+            }
+            Msg::Open(id) => self.open_wiki_page(&id),
+            Msg::Again => {
+                // The lists of the screen, or the search that failed.
+                let search = match self.reading.history.current() {
+                    Place::Search => self.reading.search.at_once(),
+                    _ => None,
+                };
+                match search {
+                    Some((asked, query)) => self.search(asked, query),
+                    None => self.load_read(),
+                }
+            }
+            Msg::Subjects(result) => {
+                self.reading.subjects.arrived(result, now);
+                Task::none()
+            }
+            Msg::Popular(result) => {
+                self.reading.popular.arrived(result, now);
+                Task::none()
+            }
+            Msg::Outline(slug, result) => {
+                if let Some(outline) = self.reading.outlines.get_mut(&slug) {
+                    outline.arrived(result, now);
+                }
+                Task::none()
+            }
+            Msg::Found(asked, result) => {
+                self.reading.search.arrived(asked, result);
+                Task::none()
+            }
+            Msg::Browser(unopened) => {
+                self.reading.unopened = unopened;
+                Task::none()
             }
         }
+    }
+
+    /// The person came to a Read screen: it is shown, its lists are asked
+    /// for when they are due, and the search field takes the keyboard.
+    fn arrive(&mut self) -> Task<Message> {
+        self.reading.unopened = None;
+        let mut tasks = vec![self.choose_group(Group::Read), self.load_read()];
+        if *self.reading.history.current() == Place::Search && self.window_open {
+            tasks.push(iced::widget::operation::focus(wiki::search::FIELD));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Asks the site for the lists of the Read screen the person is on:
+    /// those never had, those that failed, and those older than a minute.
+    /// Nothing without a window, nothing while the window is on computing,
+    /// and never a page (plan, decision W11).
+    fn load_read(&mut self) -> Task<Message> {
+        if !self.window_open || self.group != Group::Read {
+            return Task::none();
+        }
+        let Some(client) = self.wiki.clone() else {
+            return Task::none();
+        };
+        let now = (self.outside.now)();
+        let read = |msg: wiki::Msg| Message::Read(msg);
+        let mut tasks = Vec::new();
+        match self.reading.history.current().clone() {
+            Place::Home => {
+                if self.reading.subjects.start(now) {
+                    let client = Arc::clone(&client);
+                    tasks.push(Task::perform(
+                        runner::blocking(move || {
+                            client
+                                .subjects()
+                                .map(|answer| answer.subjects)
+                                .map_err(Failure::from)
+                        }),
+                        move |result| read(wiki::Msg::Subjects(result)),
+                    ));
+                }
+                if self.reading.popular.start(now) {
+                    tasks.push(Task::perform(
+                        runner::blocking(move || match client.popular(None) {
+                            Ok(Some(pages)) => Ok(pages),
+                            // A site without the list is not this site.
+                            Ok(None) => Err(Failure::Other),
+                            Err(why) => Err(Failure::from(why)),
+                        }),
+                        move |result| read(wiki::Msg::Popular(result)),
+                    ));
+                }
+            }
+            Place::Subject(slug) => {
+                if self
+                    .reading
+                    .outlines
+                    .entry(slug.clone())
+                    .or_default()
+                    .start(now)
+                {
+                    let asked = slug.clone();
+                    tasks.push(Task::perform(
+                        runner::blocking(move || client.subject(&asked).map_err(Failure::from)),
+                        move |result| read(wiki::Msg::Outline(slug.clone(), result)),
+                    ));
+                }
+            }
+            Place::Search | Place::Saved => {}
+        }
+        Task::batch(tasks)
+    }
+
+    /// Asks the site for the pages that match `query`: search number
+    /// `asked`.
+    fn search(&mut self, asked: u64, query: String) -> Task<Message> {
+        let Some(client) = self.wiki.clone() else {
+            self.reading.search.arrived(asked, Err(Failure::Other));
+            return Task::none();
+        };
+        Task::perform(
+            runner::blocking(move || {
+                client
+                    .search(&query, wiki::search::LIMIT)
+                    .map(|found| found.results)
+                    .map_err(Failure::from)
+            }),
+            move |result| Message::Read(wiki::Msg::Found(asked, result)),
+        )
+    }
+
+    /// Opens a page of the wiki in the browser. Its address is the site's
+    /// own and the page's id, never an address from an answer; what is no
+    /// page id opens nothing.
+    fn open_wiki_page(&mut self, id: &str) -> Task<Message> {
+        let Some(url) = self.wiki.as_ref().and_then(|client| client.page_url(id)) else {
+            return Task::none();
+        };
+        let opener = Arc::clone(&self.outside.opener);
+        Task::perform(
+            runner::blocking(move || match opener(&url) {
+                Ok(()) => None,
+                Err(_) => Some(url),
+            }),
+            |unopened| Message::Read(wiki::Msg::Browser(unopened)),
+        )
     }
 
     /// Reads this computer's token off the window's thread.
@@ -529,20 +722,34 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Opened(_) => {}
+            Message::Opened(_) => {
+                // A person can see the window: the Read screen it is on,
+                // if it is on one, gets its lists.
+                self.window_open = true;
+                let mut tasks = vec![self.load_read()];
+                // A picture of a search starts it without the wait.
+                if self.screenshot.is_some()
+                    && self.wiki.is_some()
+                    && let Some((asked, query)) = self.reading.search.at_once()
+                {
+                    tasks.push(self.search(asked, query));
+                }
+                return Task::batch(tasks);
+            }
             Message::Token(Ok(Some(token))) => {
                 // At start, a computer that is connected works at once.
                 // During the first run the token is read only after
                 // "Start working".
                 self.token = Some(token);
                 self.decide_group(true);
-                return self.start_loop();
+                return Task::batch([self.start_loop(), self.load_read()]);
             }
             Message::Token(Ok(None)) => {
                 self.token = None;
                 self.model.not_connected();
                 self.offer_name();
                 self.decide_group(false);
+                return self.load_read();
             }
             Message::Token(Err(why)) => {
                 self.decide_group(true);
@@ -750,7 +957,9 @@ impl App {
                 return self.quit();
             }
             Message::Frame => {
-                if self.screenshot.is_some() {
+                // A picture of the Read screens waits for the site's
+                // answers (each request has its own time limit).
+                if self.screenshot.is_some() && !(self.wiki.is_some() && self.reading.busy()) {
                     self.frames += 1;
                     if self.frames == SCREENSHOT_AFTER_FRAMES {
                         return window::latest()
@@ -804,6 +1013,11 @@ impl App {
         if self.group == Group::Read && self.screenshot.is_none() && !self.mark_sheet {
             // Back and forward among the Read screens: Cmd/Ctrl-[ and ].
             subs.push(keyboard::listen().filter_map(history_key));
+            if self.reading.search.waiting() {
+                subs.push(
+                    iced::time::every(SEARCH_CLOCK).map(|_| Message::Read(wiki::Msg::SearchTick)),
+                );
+            }
         }
         Subscription::batch(subs)
     }

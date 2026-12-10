@@ -16,7 +16,10 @@
 //! The demo build (feature `e2e`) works only against a site and a bucket on
 //! this computer: it needs `--server`, `--bucket`, `--token-file` and
 //! `--state-dir`, all four, and a build without the feature has none of
-//! them (tests/arguments.rs).
+//! them (tests/arguments.rs). It can also save a picture of a Read screen
+//! with what the test site answers, and quit, without starting the work:
+//!   naturae-app --screenshot OUT.png --server http://127.0.0.1:PORT/
+//!               --read home|subject:SLUG|search:WORDS [--theme …] [--size …]
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -52,11 +55,14 @@ struct Args {
     token_file: Option<PathBuf>,
     #[cfg(feature = "e2e")]
     state_dir: Option<PathBuf>,
+    #[cfg(feature = "e2e")]
+    read: Option<String>,
 }
 
 fn states() -> String {
     fixtures::STATES
         .iter()
+        .chain(naturae_app::wiki::fixtures::STATES.iter())
         .map(|(name, what)| format!("  {name:<14} {what}"))
         .collect::<Vec<_>>()
         .join("\n")
@@ -103,9 +109,19 @@ fn parse_args() -> Result<Args, String> {
             "--token-file" => args.token_file = Some(value("a file")?.into()),
             #[cfg(feature = "e2e")]
             "--state-dir" => args.state_dir = Some(value("a folder")?.into()),
+            #[cfg(feature = "e2e")]
+            "--read" => args.read = Some(value("home, subject:SLUG or search:WORDS")?),
             "-h" | "--help" => return Err(format!("{USAGE}\n\nstates:\n{}", states())),
             other => return Err(format!("unexpected argument '{other}'\n{USAGE}")),
         }
+    }
+    #[cfg(feature = "e2e")]
+    if args.read.is_some() {
+        // A picture of a Read screen with the lists of the test site.
+        if args.screenshot.is_none() || args.fixture.is_some() || args.server.is_none() {
+            return Err("--read goes with --screenshot and --server, without --fixture".into());
+        }
+        return Ok(args);
     }
     if args.screenshot.is_some() != args.fixture.is_some() {
         return Err("--screenshot and --fixture go together".into());
@@ -132,6 +148,15 @@ fn live_setup(_args: &Args) -> Result<naturae_app::runner::Setup, String> {
     })
 }
 
+/// `http://127.0.0.1:<port>/`: the only kind of site the demo build names.
+#[cfg(feature = "e2e")]
+fn loopback(base: &str) -> bool {
+    base.strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .and_then(|port| port.parse::<u16>().ok())
+        .is_some_and(|port| port != 0)
+}
+
 /// The demo build: a loopback site and bucket, a token file and a state
 /// folder, all named; nothing falls back to the real ones.
 #[cfg(feature = "e2e")]
@@ -145,12 +170,6 @@ fn live_setup(args: &Args) -> Result<naturae_app::runner::Setup, String> {
     ) else {
         return Err(USAGE_E2E.into());
     };
-    let loopback = |base: &str| {
-        base.strip_prefix("http://127.0.0.1:")
-            .and_then(|rest| rest.strip_suffix('/'))
-            .and_then(|port| port.parse::<u16>().ok())
-            .is_some_and(|port| port != 0)
-    };
     if !loopback(&server) || !loopback(&bucket) {
         return Err("--server and --bucket must be http://127.0.0.1:<port>/".into());
     }
@@ -160,6 +179,44 @@ fn live_setup(args: &Args) -> Result<naturae_app::runner::Setup, String> {
         store: Arc::new(naturae_client::token::TokenFile(token_file)),
         state_dir,
     })
+}
+
+/// The demo build's picture of a Read screen with what the test site
+/// answers: `home`, `subject:SLUG` or `search:WORDS`. Only the wiki's lists
+/// are asked for; the work never starts.
+#[cfg(feature = "e2e")]
+fn live_read(args: &Args, offset: UtcOffset) -> Option<Result<Start, String>> {
+    use naturae_app::wiki::{Place, Reading};
+    let (read, path, server) = (
+        args.read.as_deref()?,
+        args.screenshot.clone()?,
+        args.server.clone()?,
+    );
+    if !loopback(&server) {
+        return Some(Err("--server must be http://127.0.0.1:<port>/".into()));
+    }
+    let mut reading = Reading::default();
+    match read.split_once(':') {
+        None if read == "home" => {}
+        Some(("subject", slug)) => reading.history.go(Place::Subject(slug.to_string())),
+        Some(("search", words)) => {
+            reading.search.typed(words.to_string(), Instant::now());
+            reading.history.go(Place::Search);
+        }
+        _ => return Some(Err("--read takes home, subject:SLUG or search:WORDS".into())),
+    }
+    let model = naturae_app::model::Model::new(time::OffsetDateTime::now_utc(), offset, true);
+    Some(Ok(Start::Screenshot {
+        model: Box::new(model),
+        path,
+        read: Some(Box::new(reading)),
+        site: Some(server),
+    }))
+}
+
+#[cfg(not(feature = "e2e"))]
+fn live_read(_args: &Args, _offset: UtcOffset) -> Option<Result<Start, String>> {
+    None
 }
 
 fn main() -> iced::Result {
@@ -179,19 +236,32 @@ fn main() -> iced::Result {
 
     let start = if args.mark_sheet {
         Start::MarkSheet
+    } else if let Some(read) = live_read(&args, offset) {
+        match read {
+            Ok(start) => start,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
     } else if let (Some(path), Some(state)) = (args.screenshot.clone(), args.fixture.clone()) {
         let recording = match &args.events {
             Some(file) => Recording::load(file),
             None => Recording::repository(),
         };
+        // A Read screen is drawn over the computing state it would sit
+        // beside most often: a star being searched.
+        let read = naturae_app::wiki::fixtures::reading(&state);
         let model = recording
             .map_err(|e| format!("{e:#}"))
-            .and_then(|r| fixtures::model(&state, &r));
+            .and_then(|r| fixtures::model(if read.is_some() { "searching" } else { &state }, &r))
+            .and_then(|model| Ok((model, read.transpose()?)));
         match model {
-            Ok(model) => Start::Screenshot {
+            Ok((model, read)) => Start::Screenshot {
                 model: Box::new(model),
                 path,
-                read: None,
+                read: read.map(Box::new),
+                site: None,
             },
             Err(e) => {
                 eprintln!("{e}\n\nstates:\n{}", states());

@@ -1,0 +1,16 @@
+The Read screens of the desktop app (plan: docs/superpowers/plans/2026-12-10-phase-3-wiki-section.md, tasks W3 and W4).
+
+read-*.png           drawn from recorded answers of the demo world's site
+                     (crates/naturae-wiki/tests/fixtures), with no network:
+                     naturae-app --screenshot OUT --fixture read-home --theme night
+                     (*-small.png: --size 980x640, the smallest window).
+read-tags-*.png      a subject as it would look if the site's lists said each
+                     page's status. They do not today: no other picture has tags.
+demo-world/*.png     the demo build asking the demo world's site on this
+                     computer (tools/e2e/app-demo.sh) for the lists:
+                     naturae-app --screenshot OUT --server http://127.0.0.1:PORT/ --read home
+
+The titles and summaries in these pictures are text of wiki pages:
+Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/). Changes: the pages are
+those of tools/e2e/wiki-demo (see its CREDITS.txt), shown as lists by the app.

@@ -20,6 +20,8 @@ iced = { version = "0.14.0", features = ["canvas", "svg", "smol"] }
 # The volunteer client (token, API, fetcher, work loop). Its features are
 # this crate's own, passed on below.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
+# The wiki's reading API (types and client; no window code).
+naturae-wiki = { version = "0.1.0", path = "../naturae-wiki" }
 png = "0.18.1"
 serde_json = "1.0.157"
 # Local times on screen ("asking again at 14:32"), and the dates of the
@@ -36,6 +38,8 @@ iced_runtime = "0.14.0"
 # The runner's tests serve a light curve from a local bucket, and the
 # first-run tests link against a site that is an HTTP stub.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket", "local-server"] }
+# The Read screens' tests read the wiki's lists from the same kind of stub.
+naturae-wiki = { version = "0.1.0", path = "../naturae-wiki", features = ["local-server"] }
 
 [features]
 default = ["keychain"]
@@ -45,4 +49,4 @@ keychain = ["naturae-client/keychain"]
 # `--state-dir` exist and are all required (a loopback site and bucket
 # only), the keychain service is the e2e one, and the window says it works
 # against a test site. A build without it has none of these options.
-e2e = ["naturae-client/e2e"]
+e2e = ["naturae-client/e2e", "naturae-wiki/e2e"]

@@ -1,23 +1,46 @@
 //! The Read screens, drawn. Each has the same head: where the person is,
-//! and the way back and forward.
+//! and the way back and forward. The pieces the screens share are here:
+//! the row of a page in a list, its status tag, and the words of a list
+//! that could not be had.
 
-use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Background, Fill, Padding};
+use iced::border::{Border, Radius};
+use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::{Alignment, Background, Fill, Padding, Shadow};
 
 use crate::app::{App, Message};
-use crate::style::Tokens;
+use crate::style::{SERIF, Tokens};
 use crate::text as words;
-use crate::view::{El, eyebrow, rounded};
-use crate::wiki::{Msg, Place};
+use crate::view::{El, eyebrow, half, rounded};
+use crate::wiki::{Failure, Msg, Place, home, search};
+
+/// Text of the Read screens starts this far inside their column, so that
+/// the rows of a list, which light up under the pointer, line up with it.
+const INSET: f32 = 12.0;
 
 pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let place = app.reading.history.current();
-    container(column![head(app, place, t), space().height(14), later(place, t),].width(Fill))
+    let body: El<'a> = match place {
+        Place::Home => home::view(app, t),
+        Place::Subject(slug) => home::subject(app, slug, t),
+        Place::Search => search::view(app, t),
+        Place::Saved => inset(later(place, t)),
+    };
+    let mut screen = column![inset(head(app, place, t)), space().height(12)].width(Fill);
+    if let Some(address) = &app.reading.unopened {
+        screen = screen
+            .push(inset(
+                text(words::read::not_opened(address))
+                    .size(13)
+                    .color(t.accent),
+            ))
+            .push(space().height(10));
+    }
+    container(screen.push(body))
         .padding(Padding {
             top: 10.0,
-            right: 34.0,
-            bottom: 28.0,
-            left: 34.0,
+            right: 22.0,
+            bottom: 0.0,
+            left: 22.0,
         })
         .width(Fill)
         .height(Fill)
@@ -71,4 +94,163 @@ fn later<'a>(place: &Place, t: &'static Tokens) -> El<'a> {
     ]
     .max_width(520)
     .into()
+}
+
+// ----------------------------------------------------------------- pieces
+
+/// `content`, as far inside the column as the text of a row.
+pub fn inset<'a>(content: impl Into<El<'a>>) -> El<'a> {
+    container(content)
+        .padding(Padding {
+            top: 0.0,
+            right: INSET,
+            bottom: 0.0,
+            left: INSET,
+        })
+        .into()
+}
+
+/// The title of a part of a screen.
+pub fn section<'a>(title: &'static str, t: &'static Tokens) -> El<'a> {
+    text(title).font(SERIF).size(22).color(t.strong).into()
+}
+
+/// A quiet line under a title.
+pub fn quiet<'a>(line: String, t: &'static Tokens) -> El<'a> {
+    text(line).size(12.5).color(t.faint).into()
+}
+
+pub fn loading<'a>(t: &'static Tokens) -> El<'a> {
+    inset(text(words::read::LOADING).size(14).color(t.faint))
+}
+
+/// The rest of a screen, scrolling under its head, with room at the end.
+pub fn scroll<'a>(content: impl Into<El<'a>>, t: &'static Tokens) -> El<'a> {
+    scrollable(column![content.into(), space().height(28)].width(Fill))
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(4)
+                .scroller_width(4)
+                .margin(2),
+        ))
+        .style(move |_, _| {
+            let rail = scrollable::Rail {
+                background: None,
+                border: Border::default(),
+                scroller: scrollable::Scroller {
+                    background: t.border.into(),
+                    border: rounded(2.0),
+                },
+            };
+            scrollable::Style {
+                container: container::Style::default(),
+                vertical_rail: rail,
+                horizontal_rail: rail,
+                gap: None,
+                auto_scroll: scrollable::AutoScroll {
+                    background: t.card.into(),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    icon: t.faint,
+                },
+            }
+        })
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+/// A page in a list: its title, where it is, its summary, and its status
+/// as a small tag when the list says it. A click opens the page (in this
+/// version, in the browser).
+pub fn page_row<'a>(
+    id: &str,
+    title: &str,
+    place: Option<String>,
+    summary: Option<&str>,
+    status: Option<String>,
+    t: &'static Tokens,
+) -> El<'a> {
+    let mut top = row![
+        text(title.to_string())
+            .size(15.5)
+            .color(t.strong)
+            .width(Fill)
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    if let Some(status) = status {
+        top = top.push(tag(status, t));
+    }
+    let mut content = column![top].spacing(2);
+    if let Some(place) = place {
+        content = content.push(text(place).size(12).color(t.faint));
+    }
+    if let Some(summary) = summary.filter(|s| !s.is_empty()) {
+        content = content.push(
+            text(summary.to_string())
+                .size(13)
+                .line_height(1.4)
+                .color(t.soft),
+        );
+    }
+    button(content.width(Fill))
+        .width(Fill)
+        .padding([8.0, INSET])
+        .on_press(Message::Read(Msg::Open(id.to_string())))
+        .style(move |_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then(|| Background::from(half(t.pill))),
+            text_color: t.strong,
+            border: rounded(10.0),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// The status of a page, in the site's words, as a small tag.
+pub fn tag<'a>(words: String, t: &'static Tokens) -> El<'a> {
+    container(text(words).size(11.5).color(t.soft))
+        .padding([2, 8])
+        .style(move |_| container::Style {
+            border: Border {
+                color: t.border,
+                width: 1.0,
+                radius: Radius::from(999.0),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A list that could not be had, or not refreshed, and the way to ask
+/// again.
+pub fn failure_note<'a>(failure: Failure, stale: bool, demo: bool, t: &'static Tokens) -> El<'a> {
+    let again = button(text(words::read::AGAIN).size(13).color(t.strong))
+        .padding([5, 12])
+        .on_press(Message::Read(Msg::Again))
+        .style(move |_, status| button::Style {
+            background: Some(Background::from(
+                if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    t.pill
+                } else {
+                    half(t.pill)
+                },
+            )),
+            text_color: t.strong,
+            border: rounded(999.0),
+            ..button::Style::default()
+        });
+    inset(
+        column![
+            space().height(6),
+            text(words::read::failed(failure, stale, demo))
+                .size(14)
+                .line_height(1.4)
+                .color(t.soft),
+            space().height(8),
+            again,
+        ]
+        .max_width(560),
+    )
 }

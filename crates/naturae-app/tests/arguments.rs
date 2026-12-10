@@ -25,7 +25,13 @@ fn stderr(output: &Output) -> String {
 #[cfg(not(feature = "e2e"))]
 #[test]
 fn plain_build_refuses_test_switches() {
-    for option in ["--server", "--bucket", "--token-file", "--state-dir"] {
+    for option in [
+        "--server",
+        "--bucket",
+        "--token-file",
+        "--state-dir",
+        "--read",
+    ] {
         let output = app(&[option, "http://127.0.0.1:9/"]);
         assert_eq!(output.status.code(), Some(2), "{option}");
         let text = stderr(&output);
@@ -58,6 +64,40 @@ fn demo_build_needs_all_four_switches() {
             "{args:?}"
         );
     }
+}
+
+#[cfg(feature = "e2e")]
+#[test]
+fn a_picture_of_the_wiki_needs_a_local_site() {
+    // `--read` asks the site for the wiki's lists: never another site
+    // than one on this computer, and never without saying which.
+    let output = app(&[
+        "--screenshot",
+        "/nonexistent/x.png",
+        "--read",
+        "home",
+        "--server",
+        "https://naturae.wiki/",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("must be http://127.0.0.1:<port>/"),
+        "{}",
+        stderr(&output)
+    );
+    let output = app(&["--screenshot", "/nonexistent/x.png", "--read", "home"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--read goes with"));
+    let output = app(&[
+        "--screenshot",
+        "/nonexistent/x.png",
+        "--read",
+        "elsewhere",
+        "--server",
+        "http://127.0.0.1:9/",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--read takes"));
 }
 
 #[cfg(feature = "e2e")]

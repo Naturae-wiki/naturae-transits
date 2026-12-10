@@ -1,7 +1,9 @@
 //! Reading and computing in one window: which group the window opens on,
-//! the history of the Read screens, and that the computing screens are
-//! what they were. The app runs without a window, as in tests/first_run.rs:
-//! its tasks are run here and their messages handed back to `update`.
+//! the history of the Read screens, what they ask of the site, and that
+//! the computing screens are what they were. The app runs without a
+//! window, as in tests/first_run.rs: its tasks are run here and their
+//! messages handed back to `update`. The site is an HTTP stub that answers
+//! with the fixtures of `naturae-wiki`.
 
 #[path = "../../naturae-client/tests/support/http_stub.rs"]
 mod http_stub;
@@ -19,8 +21,10 @@ use naturae_app::app::{App, Message, Options, Screen, Start};
 use naturae_app::fixtures::{self, Recording};
 use naturae_app::runner::{Outside, Setup};
 use naturae_app::settings::{self, Settings};
-use naturae_app::wiki::{Group, History, Msg, Place, opening_group};
+use naturae_app::wiki::search::DEBOUNCE;
+use naturae_app::wiki::{self, Failure, Group, History, Msg, Place, opening_group};
 use naturae_client::token::{Slot, TokenStore};
+use naturae_wiki::types::{Page, Popular, SearchResults, Status};
 use time::UtcOffset;
 
 const TOKEN: &str = "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0";
@@ -53,6 +57,8 @@ struct Run {
     tx: Sender<Message>,
     rx: Receiver<Message>,
     stub: Stub,
+    opened: Arc<Mutex<Vec<String>>>,
+    passed: Arc<Mutex<Duration>>,
     dir: PathBuf,
 }
 
@@ -132,6 +138,8 @@ impl Run {
             tx,
             rx,
             stub,
+            opened,
+            passed,
             dir,
         };
         run.spawn(task);
@@ -178,6 +186,44 @@ impl Run {
         }
     }
 
+    /// Handles what the tasks produce for a while.
+    fn settle(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            if let Ok(message) = self.rx.recv_timeout(left) {
+                self.send(message);
+            }
+        }
+    }
+
+    /// The requests the site saw that are not the work loop's.
+    fn wiki_requests(&self) -> Vec<String> {
+        self.stub
+            .seen()
+            .into_iter()
+            .filter(|line| !line.contains("/api/v1/compute/"))
+            .collect()
+    }
+
+    /// The window is there: from now on the Read screens may ask the site.
+    fn window(&mut self) {
+        self.send(Message::Opened(iced::window::Id::unique()));
+    }
+
+    /// Moves the app's clock.
+    fn advance(&mut self, by: Duration) {
+        *self.passed.lock().unwrap() += by;
+    }
+
+    /// The addresses handed to the browser.
+    fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
+    }
+
     fn app_dir(&self) -> PathBuf {
         self.dir.join("app")
     }
@@ -188,6 +234,55 @@ impl Drop for Run {
         let _ = self.app.update(Message::Quit);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// A fixture of `naturae-wiki`: an answer of the demo world's site.
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../naturae-wiki/tests/fixtures")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+const KEPLER: &str = "mechanics/gravitation-and-central-forces/keplers-laws";
+
+/// The site's reading API, as the demo world answers it.
+fn site() -> Vec<(&'static str, Vec<Reply>)> {
+    vec![
+        (
+            "/api/v1/subjects",
+            vec![Reply::ok(fixture("subjects.json"))],
+        ),
+        ("/api/v1/popular", vec![Reply::ok(fixture("popular.json"))]),
+        (
+            "/api/v1/subjects/physics",
+            vec![Reply::ok(fixture("subject-physics.json"))],
+        ),
+        (
+            "/api/search?q=kepler&limit=20",
+            vec![Reply::ok(fixture("search-kepler.json"))],
+        ),
+        (
+            "/api/search?q=zzzz&limit=20",
+            vec![Reply::ok(fixture("search-none.json"))],
+        ),
+    ]
+}
+
+/// The app on Read with a window, not connected, and Home loaded.
+fn reading(routes: Vec<(&str, Vec<Reply>)>) -> Run {
+    let mut run = Run::boot(routes, None, |_| {});
+    run.until("the token was looked for", |r| {
+        r.app.model.connecting.is_some()
+    });
+    assert_eq!(run.app.group(), Group::Read);
+    run.window();
+    run.until("Home was loaded", |r| {
+        let read = &r.app.reading;
+        !read.subjects.loading && !read.popular.loading && read.subjects.at.is_some()
+            || read.subjects.failure.is_some()
+    });
+    run
 }
 
 // --------------------------------------------------------- where it opens
@@ -376,6 +471,7 @@ fn computing_screens_unchanged() {
                 model: Box::new(model),
                 path: PathBuf::from("unused.png"),
                 read: None,
+                site: None,
             },
             mode: None,
             at: None,
@@ -399,4 +495,355 @@ fn computing_screens_unchanged() {
         // The window's title still carries the work's status.
         assert_eq!(app.title(iced::window::Id::unique()), title, "{state}");
     }
+}
+
+// ------------------------------------------------------------- the lists
+
+#[test]
+fn popular_keeps_the_site_order() {
+    // The site's list, turned around: its order is no order of counts or
+    // of names, and the app shows it as it came.
+    let mut rows: Vec<serde_json::Value> = serde_json::from_str(&fixture("popular.json")).unwrap();
+    assert!(rows.len() >= 3);
+    rows.reverse();
+    let sent: Vec<String> = rows
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect();
+    let mut routes = site();
+    routes.retain(|(path, _)| *path != "/api/v1/popular");
+    routes.push((
+        "/api/v1/popular",
+        vec![Reply::ok(serde_json::to_string(&rows).unwrap())],
+    ));
+    let run = reading(routes);
+    let shown: Vec<String> = run
+        .app
+        .reading
+        .popular
+        .value
+        .as_ref()
+        .expect("the most read pages")
+        .iter()
+        .map(|page| page.id.clone())
+        .collect();
+    assert_eq!(shown, sent);
+    // The subjects too, with their counts.
+    let subjects = run.app.reading.subjects.value.as_ref().unwrap();
+    let names: Vec<(&str, u64)> = subjects
+        .iter()
+        .map(|s| (s.name.as_str(), s.page_count))
+        .collect();
+    assert_eq!(names[0], ("Mathematics", 4));
+    assert_eq!(names[1], ("Physics", 10));
+    assert_eq!(subjects.len(), 7);
+    // Home asked for the two lists and nothing else.
+    let mut asked = run.wiki_requests();
+    asked.sort();
+    assert_eq!(asked, ["GET /api/v1/popular", "GET /api/v1/subjects"]);
+}
+
+#[test]
+fn a_session_asks_only_what_the_person_opens() {
+    let mut run = reading(site());
+    assert_eq!(run.wiki_requests().len(), 2);
+
+    // A subject: one request, its outline.
+    run.read(Msg::Go(Place::Subject("physics".into())));
+    run.until("the subject came", |r| {
+        r.app
+            .reading
+            .outlines
+            .get("physics")
+            .is_some_and(|o| o.value.is_some())
+    });
+    let outline = run.app.reading.outlines["physics"]
+        .value
+        .clone()
+        .unwrap()
+        .expect("physics is a subject");
+    assert_eq!(outline.name, "Physics");
+    assert_eq!(outline.areas.len(), 2);
+    assert_eq!(run.wiki_requests().len(), 3);
+    assert_eq!(run.wiki_requests()[2], "GET /api/v1/subjects/physics");
+
+    // Back to Home and to the subject again within a minute: nothing new.
+    run.read(Msg::Back);
+    run.read(Msg::Forward);
+    run.read(Msg::Go(Place::Search));
+    run.read(Msg::Go(Place::Saved));
+    run.read(Msg::Go(Place::Home));
+    run.settle(Duration::from_millis(200));
+    assert_eq!(run.wiki_requests().len(), 3, "{:?}", run.wiki_requests());
+
+    // Computing in between asks nothing of the wiki, however long.
+    run.send(Message::Nav(Screen::Now));
+    run.advance(Duration::from_secs(600));
+    run.send(Message::Tick);
+    run.settle(Duration::from_millis(200));
+    assert_eq!(run.wiki_requests().len(), 3, "{:?}", run.wiki_requests());
+
+    // Coming back to Home after more than a minute: its two lists again.
+    run.read(Msg::Go(Place::Home));
+    run.read(Msg::Go(Place::Search));
+    run.read(Msg::Back);
+    run.until("Home was asked again", |r| r.wiki_requests().len() >= 5);
+    run.settle(Duration::from_millis(200));
+    let mut again = run.wiki_requests()[3..].to_vec();
+    again.sort();
+    assert_eq!(again, ["GET /api/v1/popular", "GET /api/v1/subjects"]);
+
+    // Opening a page is the browser's business: the app asks the site
+    // nothing, and never for a page.
+    run.read(Msg::Open(KEPLER.into()));
+    run.until("the browser was asked", |r| !r.opened().is_empty());
+    run.settle(Duration::from_millis(200));
+    assert_eq!(run.wiki_requests().len(), 5);
+    let seen = run.stub.requests();
+    assert!(
+        seen.iter().all(|r| !r.target.contains("/api/v1/pages/")),
+        "{:?}",
+        run.stub.seen()
+    );
+    // Every request names the app the same way, and nothing else.
+    for request in seen
+        .iter()
+        .filter(|r| !r.target.contains("/api/v1/compute/"))
+    {
+        assert_eq!(
+            request.header("user-agent"),
+            Some(naturae_wiki::api::USER_AGENT),
+            "{}",
+            request.target
+        );
+        assert_eq!(request.header("authorization"), None);
+        assert_eq!(request.header("cookie"), None);
+    }
+}
+
+#[test]
+fn a_site_that_does_not_answer_is_said() {
+    // No route: the stub answers 404 to both lists.
+    let mut run = reading(vec![]);
+    run.until("both lists failed", |r| {
+        r.app.reading.subjects.failure.is_some() && r.app.reading.popular.failure.is_some()
+    });
+    assert_eq!(run.app.reading.subjects.failure, Some(Failure::Other));
+    assert!(run.app.reading.subjects.value.is_none());
+    // "Try again" asks again.
+    let before = run.wiki_requests().len();
+    run.read(Msg::Again);
+    run.until("asked again", |r| r.wiki_requests().len() >= before + 2);
+    // The computing model knows nothing of it.
+    assert!(run.app.model.connecting.is_some());
+}
+
+// ----------------------------------------------------------------- search
+
+#[test]
+fn search_waits_250_ms() {
+    assert_eq!(DEBOUNCE, Duration::from_millis(250));
+    let mut run = reading(site());
+    let before = run.wiki_requests().len();
+    let searches = |r: &Run| -> Vec<String> {
+        r.wiki_requests()
+            .into_iter()
+            .filter(|line| line.contains("/api/search"))
+            .collect()
+    };
+    run.read(Msg::Go(Place::Search));
+
+    // Typing asks nothing by itself.
+    run.read(Msg::Typed("kep".into()));
+    run.read(Msg::SearchTick);
+    run.advance(Duration::from_millis(249));
+    run.read(Msg::SearchTick);
+    // Another letter before the time is up: the wait starts again.
+    run.read(Msg::Typed("kepler".into()));
+    run.advance(Duration::from_millis(249));
+    run.read(Msg::SearchTick);
+    run.settle(Duration::from_millis(200));
+    assert!(searches(&run).is_empty(), "{:?}", searches(&run));
+    assert!(run.app.reading.search.current().is_none());
+
+    // 250 ms after the last letter: one search, for what is typed now,
+    // with the limit.
+    run.advance(Duration::from_millis(1));
+    run.read(Msg::SearchTick);
+    run.read(Msg::SearchTick);
+    run.until("the results came", |r| {
+        r.app.reading.search.current().is_some()
+    });
+    assert_eq!(searches(&run), ["GET /api/search?q=kepler&limit=20"]);
+    let sent: SearchResults = serde_json::from_str(&fixture("search-kepler.json")).unwrap();
+    let hits = run.app.reading.search.current().unwrap().to_vec();
+    assert_eq!(hits, sent.results);
+    assert_eq!(hits[0].slug, KEPLER);
+    // The area of a result, for its line: from the subjects when they are
+    // known, from the id otherwise.
+    assert_eq!(run.app.reading.area_name(&hits[0].slug), "Mechanics");
+    assert_eq!(
+        wiki::Reading::default().area_name("classical-field-theory/x"),
+        "Classical field theory"
+    );
+
+    // More ticks ask nothing more; nor does the same text again.
+    run.advance(Duration::from_secs(5));
+    run.read(Msg::SearchTick);
+    run.read(Msg::Typed("kepler ".into()));
+    run.advance(Duration::from_secs(5));
+    run.read(Msg::SearchTick);
+    run.settle(Duration::from_millis(200));
+    assert_eq!(searches(&run).len(), 1);
+
+    // Enter opens the first result, in the browser, at the site's address.
+    run.read(Msg::Submit);
+    run.until("the browser was asked", |r| !r.opened().is_empty());
+    assert_eq!(run.opened(), [format!("{}{KEPLER}", run.stub.base())]);
+
+    // An answer to an older search never replaces a newer one's.
+    run.read(Msg::Typed("zzzz".into()));
+    assert!(run.app.reading.search.current().is_none());
+    run.read(Msg::Found(1, Ok(sent.results.clone())));
+    assert!(run.app.reading.search.current().is_none());
+    // Enter while nothing is found yet searches at once and opens nothing.
+    run.read(Msg::Submit);
+    run.until("the search came back", |r| {
+        r.app.reading.search.current().is_some()
+    });
+    assert!(run.app.reading.search.current().unwrap().is_empty());
+    assert_eq!(searches(&run).len(), 2);
+    assert_eq!(run.opened().len(), 1);
+
+    // An empty field asks nothing and shows nothing.
+    run.read(Msg::Typed("  ".into()));
+    run.advance(Duration::from_secs(1));
+    run.read(Msg::SearchTick);
+    run.settle(Duration::from_millis(100));
+    assert!(run.app.reading.search.current().is_none());
+    assert_eq!(searches(&run).len(), 2);
+    // Only searches were asked since Home.
+    assert_eq!(run.wiki_requests().len(), before + 2);
+}
+
+// ------------------------------------------------------------ status tags
+
+#[test]
+fn status_tag_words() {
+    // The three sentences of the site's page template.
+    assert_eq!(
+        wiki::status_tag(Some(Status::AiDraft), None).as_deref(),
+        Some("AI draft, not yet reviewed")
+    );
+    assert_eq!(
+        wiki::status_tag(Some(Status::InReview), None).as_deref(),
+        Some("In review")
+    );
+    assert_eq!(
+        wiki::status_tag(Some(Status::Reviewed), Some("A. Reviewer on 2026-12-01")).as_deref(),
+        Some("Reviewed by A. Reviewer on 2026-12-01")
+    );
+    // No status sent, or one this version does not know: no tag, never a
+    // guess.
+    assert_eq!(wiki::status_tag(None, None), None);
+    assert_eq!(wiki::status_tag(None, Some("A. Reviewer")), None);
+    assert_eq!(wiki::status_tag(Some(Status::Unknown), None), None);
+
+    // The same words as the pages of the demo world carry.
+    for (file, words) in [
+        ("page-keplers-laws.json", "AI draft, not yet reviewed"),
+        ("page-ideal-gas-processes.json", "In review"),
+        (
+            "page-clausius-statement.json",
+            "Reviewed by A. Reviewer on 2026-12-01",
+        ),
+    ] {
+        let page: Page = serde_json::from_str(&fixture(file)).unwrap();
+        assert_eq!(
+            wiki::status_tag(Some(page.status), page.reviewed_by.as_deref()).as_deref(),
+            Some(words),
+            "{file}"
+        );
+    }
+
+    // A list item that carries a status gets its tag; the site's lists
+    // send none today, and then there is none.
+    let row = |extra: &str| -> Popular {
+        serde_json::from_str(&format!(r#"{{"id":"a/b","title":"B"{extra}}}"#)).unwrap()
+    };
+    let tag = |p: &Popular| wiki::status_tag(p.status, p.reviewed_by.as_deref());
+    assert_eq!(tag(&row("")), None);
+    assert_eq!(
+        tag(&row(r#","status":"in_review""#)).as_deref(),
+        Some("In review")
+    );
+    let today: Vec<Popular> = serde_json::from_str(&fixture("popular.json")).unwrap();
+    assert!(today.iter().all(|p| tag(p).is_none()));
+}
+
+// ------------------------------------------------------ opening a page
+
+#[test]
+fn page_url_is_built_from_the_base() {
+    // The site answers a search with an address of its own for the page:
+    // the app never opens it.
+    let mut found: serde_json::Value =
+        serde_json::from_str(&fixture("search-kepler.json")).unwrap();
+    for hit in found["results"].as_array_mut().unwrap() {
+        hit["url"] = "https://elsewhere.example/steal".into();
+    }
+    let mut routes = site();
+    routes.retain(|(path, _)| !path.starts_with("/api/search?q=kepler"));
+    routes.push((
+        "/api/search?q=kepler&limit=20",
+        vec![Reply::ok(found.to_string())],
+    ));
+    let mut run = reading(routes);
+    let base = run.stub.base();
+    assert_eq!(
+        naturae_wiki::api::page_url(&base, KEPLER),
+        Some(format!("{base}{KEPLER}"))
+    );
+
+    run.read(Msg::Go(Place::Search));
+    run.read(Msg::Typed("kepler".into()));
+    run.read(Msg::Submit);
+    run.until("the results came", |r| {
+        r.app.reading.search.current().is_some()
+    });
+    run.read(Msg::Submit);
+    run.until("the browser was asked", |r| r.opened().len() == 1);
+    assert_eq!(run.opened(), [format!("{base}{KEPLER}")]);
+
+    // A most read page, by its id.
+    let id = run.app.reading.popular.value.as_ref().unwrap()[1]
+        .id
+        .clone();
+    run.read(Msg::Open(id.clone()));
+    run.until("the browser was asked", |r| r.opened().len() == 2);
+    assert_eq!(run.opened()[1], format!("{base}{id}"));
+
+    // What is no page id opens nothing.
+    for bad in [
+        "https://elsewhere.example/steal",
+        "//elsewhere.example",
+        "../account",
+        "a/../b",
+        "a?b=c",
+        "",
+    ] {
+        run.read(Msg::Open(bad.into()));
+    }
+    run.settle(Duration::from_millis(200));
+    assert_eq!(run.opened().len(), 2, "{:?}", run.opened());
+
+    // A browser that cannot be opened: the address is kept to show, and
+    // the first run of computing is not touched by it.
+    let before = format!("{:?}", run.app.model);
+    run.read(Msg::Browser(Some(format!("{base}{KEPLER}"))));
+    assert_eq!(
+        run.app.reading.unopened.as_deref(),
+        Some(format!("{base}{KEPLER}").as_str())
+    );
+    assert_eq!(format!("{:?}", run.app.model), before);
 }

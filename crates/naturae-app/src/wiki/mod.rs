@@ -2,9 +2,31 @@
 //!
 //! This module holds where the person is: which of the two groups of the
 //! side bar (reading or computing), and the place among the Read screens,
-//! with a history to go back and forward in. [`view`] draws the screens.
+//! with a history to go back and forward in; and what the site said of
+//! the lists those screens show. [`view`], [`home`] and [`search`] draw
+//! the screens.
+//!
+//! What is asked of the site, and when (plan, decision W11): the lists of
+//! the screen the person is on, when they come to it, and again only when
+//! they come back after [`FRESH_FOR`]; a search, 250 ms after the last
+//! letter. Never a page: in this version a page opens in the browser.
 
+pub mod fixtures;
+pub mod home;
+pub mod search;
 pub mod view;
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use naturae_wiki::api::ApiError;
+use naturae_wiki::types::{Popular, SearchHit, Status, Subject, SubjectOutline};
+
+use search::Search;
+
+/// A list is asked again when the person comes back to it after this
+/// long (the site keeps its own answers that long).
+pub const FRESH_FOR: Duration = Duration::from_secs(60);
 
 /// The two groups of the side bar (plan, decision W12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,10 +153,156 @@ impl History {
     }
 }
 
+/// Why a list could not be had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The site could not be reached.
+    Offline,
+    /// The site asked to wait.
+    Busy,
+    /// The site answered something this version cannot use.
+    Other,
+}
+
+impl From<ApiError> for Failure {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::Network(_) => Failure::Offline,
+            ApiError::Busy { .. } => Failure::Busy,
+            ApiError::Http { .. } | ApiError::Protocol(_) | ApiError::BadArgument(_) => {
+                Failure::Other
+            }
+        }
+    }
+}
+
+/// A list of the site: what came last, when, and whether it is being
+/// asked for. A failed refresh keeps what came before.
+#[derive(Debug, Clone)]
+pub struct Loaded<T> {
+    pub value: Option<T>,
+    /// When `value` came.
+    pub at: Option<Instant>,
+    pub loading: bool,
+    /// Why the last request gave nothing.
+    pub failure: Option<Failure>,
+}
+
+impl<T> Default for Loaded<T> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            at: None,
+            loading: false,
+            failure: None,
+        }
+    }
+}
+
+impl<T> Loaded<T> {
+    /// A list that came at `at`.
+    pub fn ready(value: T, at: Instant) -> Self {
+        Self {
+            value: Some(value),
+            at: Some(at),
+            loading: false,
+            failure: None,
+        }
+    }
+
+    /// Marks the list as being asked for, when it should be: never had,
+    /// failed, or older than [`FRESH_FOR`]. `false` when there is nothing
+    /// to ask.
+    pub fn start(&mut self, now: Instant) -> bool {
+        let old = self
+            .at
+            .is_none_or(|at| now.saturating_duration_since(at) >= FRESH_FOR);
+        let wanted = !self.loading && (old || self.failure.is_some());
+        if wanted {
+            self.loading = true;
+        }
+        wanted
+    }
+
+    pub fn arrived(&mut self, result: Result<T, Failure>, now: Instant) {
+        self.loading = false;
+        match result {
+            Ok(value) => {
+                self.value = Some(value);
+                self.at = Some(now);
+                self.failure = None;
+            }
+            Err(failure) => self.failure = Some(failure),
+        }
+    }
+}
+
 /// What the Read screens hold.
 #[derive(Debug, Clone, Default)]
 pub struct Reading {
     pub history: History,
+    /// The subjects, in the site's order.
+    pub subjects: Loaded<Vec<Subject>>,
+    /// The most read pages, in the site's order.
+    pub popular: Loaded<Vec<Popular>>,
+    /// The subjects opened, by slug; `None` for one the site does not have.
+    pub outlines: BTreeMap<String, Loaded<Option<SubjectOutline>>>,
+    pub search: Search,
+    /// The address of a page the browser could not be opened on.
+    pub unopened: Option<String>,
+}
+
+impl Reading {
+    /// Whether an answer of the site is awaited.
+    pub fn busy(&self) -> bool {
+        self.subjects.loading
+            || self.popular.loading
+            || self.outlines.values().any(|outline| outline.loading)
+            || self.search.waiting()
+            || self.search.searching
+    }
+
+    /// The name of the area a page is in, for the line under its title:
+    /// from the subjects when they are known, from the id otherwise.
+    pub fn area_name(&self, page_id: &str) -> String {
+        let area = page_id.split('/').next().unwrap_or_default();
+        self.subjects
+            .value
+            .iter()
+            .flatten()
+            .flat_map(|subject| &subject.areas)
+            .find(|a| a.id == area)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| humanise(area))
+    }
+
+    /// The name of a subject, by its slug.
+    pub fn subject_name(&self, slug: &str) -> String {
+        self.subjects
+            .value
+            .iter()
+            .flatten()
+            .find(|subject| subject.slug == slug)
+            .map(|subject| subject.name.clone())
+            .unwrap_or_else(|| humanise(slug))
+    }
+}
+
+/// A slug as a name: "classical-field-theory" is "Classical field theory".
+pub fn humanise(slug: &str) -> String {
+    let words = slug.replace('-', " ");
+    let mut letters = words.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// The small tag of a page in a list: its status in the site's own words
+/// (plan, decision W7). `None` when the list does not say the status, or
+/// says one this version does not know: no tag rather than a guess.
+pub fn status_tag(status: Option<Status>, reviewed_by: Option<&str>) -> Option<String> {
+    status?.words(reviewed_by)
 }
 
 /// What happens on the Read screens.
@@ -144,4 +312,23 @@ pub enum Msg {
     Go(Place),
     Back,
     Forward,
+    /// The person typed in the search field.
+    Typed(String),
+    /// The clock of the search field: a search starts 250 ms after the
+    /// last letter.
+    SearchTick,
+    /// Enter in the search field: the first result is opened.
+    Submit,
+    /// A click on a page, by its id: it opens in the browser.
+    Open(String),
+    /// "Try again", after a list could not be had.
+    Again,
+    Subjects(Result<Vec<Subject>, Failure>),
+    Popular(Result<Vec<Popular>, Failure>),
+    Outline(String, Result<Option<SubjectOutline>, Failure>),
+    /// The answer to the search of this number.
+    Found(u64, Result<Vec<SearchHit>, Failure>),
+    /// The browser was asked for a page: `None` when it opened, the
+    /// address when it could not.
+    Browser(Option<String>),
 }

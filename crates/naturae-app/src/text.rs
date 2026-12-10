@@ -573,6 +573,86 @@ pub fn read_later(place: &Place) -> &'static str {
 
 pub const LATER: &str = "This screen comes in a later version of the app.";
 
+/// The words of the Read screens.
+pub mod read {
+    use super::{plural, site, site_first};
+    use crate::wiki::Failure;
+
+    pub const SUBJECTS: &str = "Subjects";
+    pub const MOST_READ: &str = "Most read";
+    pub const MOST_READ_NONE: &str = "No page has been read often enough yet.";
+    pub const SUBJECT_EMPTY: &str = "This subject has no pages yet.";
+    pub const LOADING: &str = "Loading…";
+    pub const AGAIN: &str = "Try again";
+    pub const SEARCH_FIELD: &str = "Search the wiki";
+    pub const SEARCH_HINT: &str =
+        "Type a word or a name. Results come as you type; Enter opens the first.";
+    pub const SEARCHING: &str = "Searching…";
+
+    /// Under "Most read": what the list counts, and that a page opens in
+    /// the browser in this version.
+    pub fn most_read_about(demo: bool) -> String {
+        format!(
+            "The pages read most on {} in the last 30 days. A page opens in your browser.",
+            site(demo)
+        )
+    }
+
+    /// "10 pages", "1 page", "No pages yet".
+    pub fn pages(count: u64) -> String {
+        if count == 0 {
+            "No pages yet".into()
+        } else {
+            plural(count, "page", "pages")
+        }
+    }
+
+    pub fn search_none(query: &str) -> String {
+        format!("No page matches “{query}”.")
+    }
+
+    /// "3 pages"; at the site's cap, that there may be more.
+    pub fn search_count(count: usize, limit: usize) -> String {
+        if count >= limit {
+            format!("The first {limit} pages found. More words narrow the search.")
+        } else {
+            plural(count as u64, "page", "pages")
+        }
+    }
+
+    pub fn no_subject(demo: bool) -> String {
+        format!("{} has no subject of this name.", site_first(demo))
+    }
+
+    /// A list that could not be had; `stale` when an older one is shown.
+    pub fn failed(failure: Failure, stale: bool, demo: bool) -> String {
+        let why = match failure {
+            Failure::Offline => format!(
+                "{} could not be reached. Check the connection of this computer.",
+                site_first(demo)
+            ),
+            Failure::Busy => format!(
+                "{} asked to wait a little before the next request.",
+                site_first(demo)
+            ),
+            Failure::Other => format!(
+                "{} answered in a way this version of the app does not understand.",
+                site_first(demo)
+            ),
+        };
+        if stale {
+            format!("This list may be old. {why}")
+        } else {
+            why
+        }
+    }
+
+    /// The browser could not be opened on a page.
+    pub fn not_opened(address: &str) -> String {
+        format!("The browser could not be opened. The page is at {address}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
