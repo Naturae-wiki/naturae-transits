@@ -381,3 +381,39 @@ for the top rows) is. The spot check as specified (recompute one prefix, compare
   cap per parameters) are not made; this crate only checks them.
 - `ALGORITHM` is still `lattice-core 0.1.0`: reports are byte-identical to the first
   version's, but tasks above the new count cap are now refused.
+
+## Planned campaign check, `sc` (2026-12-10)
+
+What was run: release build; the planner, then every task as its own process (6 at a
+time, `/usr/bin/time`), then the `sum` verifier. `sc`, split 8, two levels in bulk. The
+machine was shared (load average 5 at the start of the first run, 18 to 54 during the
+second), so wall times of the second run are inflated; CPU seconds are the fairer number.
+
+**`n_max = 16`.** Plan: probe at `n_probe = 13`, target 1.2·10⁷, plan SHA-256
+`fd4a19b1…b0fd2`. Plan, run and sum took about 21 minutes of wall time.
+
+| item | value |
+| --- | --- |
+| tasks | 279 |
+| wall time per task, min / median / max | 1.77 s / 25.1 s / 38.8 s |
+| CPU time per task, min / median / max | 1.46 s / 24.7 s / 36.8 s |
+| total core-seconds (user + sys) | 6,920 (sum of wall times: 7,182) |
+| largest report | 27,781 bytes (cap 65,536) |
+| `A(1..16)` against OEIS A001931 | 16 of 16 equal |
+| `A(17)` from identity (7) against A001931 | equal (10,977,812,452,428) |
+| `b3(0..16)` against A003211 and Luther-Mertens Table 5 | 33 of 33 equal (the table has fewer terms than A003211) |
+| table SHA-256 | `6c9bb4ba…2259e`, the same as the earlier planned `n ≤ 16` campaign |
+
+No mismatch. The perimeter counts `g(n, t)` of `sc` have no reference data in `tests/data`
+(see "Not done yet"), so they are checked only through identity (7) and `b3(r)`.
+
+**`n_max = 17`: started, not finished.** The first timings gave a projected finish of about
+06:10, so it was started at 03:40 with the `n = 16` reports as probe
+(`plan-from-reports 17 5000000000`, 291 tasks, plan SHA-256 `5aad4efb…1402`). By 04:39,
+after 59 minutes, 96 of 291 tasks were done (1.6 per minute, the machine busy with other
+jobs), which projects to about 06:45, past the 06:30 limit. The run was stopped then and
+its processes killed. The 90 finished tasks took 196 s CPU median (164 to 216), 17,612 core-seconds
+together; so the whole campaign needs about 57,000 core-seconds, which is 7.7 times the
+`n = 16` figure, as expected from `A(17)/A(16)`. No `n = 17` table was produced, so
+`A(17)` was not checked by a direct count (only through the `n = 16` campaign above).
+Six processes at the `n = 16` speed (no other load) would need about 2.5 hours.
