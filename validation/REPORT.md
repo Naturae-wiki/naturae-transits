@@ -130,6 +130,20 @@ One of the 312 recovered injections is flagged (`VShaped`, shape ratio 1.304 aga
 
 These stars were selected with noise factor ≤ 2, so the numbers describe quiet stars only. 42 stars with nothing reported were excluded for a larger noise factor.
 
+### Noisy stars (informative, not a criterion)
+
+After the verdict, the same injections were run on the first 20 unfiltered stars of sector 27 with nothing reported and a sector noise factor above 2 (2.1 to 18.7): `validation/diagnosis/noisy-s27/`. These stars had already been looked at, so this is a measurement, not a test.
+
+| depth \ period | 1 d | 3 d | 7 d | 12 d |
+|---|---|---|---|---|
+| 200 ppm | 1 | 0 | 0 | 0 |
+| 500 ppm | 8 | 4 | 3 | 1 |
+| 1000 ppm | 16 | 9 | 5 | 3 |
+| 2000 ppm | 18 | 16 | 15 | 10 |
+| 5000 ppm | 20 | 20 | 18 | 14 |
+
+Pooled, depth ≥ 1000 ppm and P ≤ 7 d: 137 of 180 (76 %), against 180 of 180 on the quiet stars. Single dips of 2000 ppm or more: 21 of 40 (53 %), against 40 of 40. On the noisy half of a bright field the engine needs transits roughly two to five times deeper to find them.
+
 ## Agreement with astropy (set C)
 
 10 of 10, none by the tie rule. Five stars have strong signals (snr 11–150) and agree in period, depth and snr. The other five have no signal above snr 10 in either search and pass on that ground alone; for those the test says little. The set is restricted to stars with noise factor ≤ 2, as the design note states and explains.

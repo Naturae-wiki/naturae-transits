@@ -1,12 +1,21 @@
 //! Agreement of the white box search with astropy's `BoxLeastSquares`.
 //!
-//! Two sets of ten stars, both ignored by default (they need the FITS files
-//! in `validation/data/` and golden files made with astropy):
+//! Sets of ten stars, all ignored by default (they need the FITS files in
+//! `validation/data/` and golden files made with astropy):
 //!
 //! - `reference`: `validation/targets/reference.csv`, goldens in
 //!   `crates/transit-core/tests/golden/`.
 //! - `reference-b` (held-out validation): `validation/targets/reference-b.csv`,
 //!   goldens in `crates/transit-core/tests/golden/reference-b/`.
+//! - `reference-c`: `validation/targets/reference-c.csv`, goldens in
+//!   `crates/transit-core/tests/golden/reference-c/`.
+//! - `reference-d` (held-out validation of engine 0.4):
+//!   `validation/targets/reference-d.csv`, goldens in
+//!   `crates/transit-core/tests/golden/reference-d/`. Neither exists until
+//!   the blind run builds them; the test fails, naming what is missing.
+//!   Rule of the 0.4 note: 10 of 10 agree, tie rule as for C, and every
+//!   star has a sector noise factor (`analyze`, default parameters) of at
+//!   most [`NOISE_FACTOR_MAX`]; a star above it fails the set.
 //!
 //! Goldens for a set, from the repository root (fetches and dumps what is
 //! missing under `validation/data/`):
@@ -22,6 +31,7 @@
 //! ```text
 //! cargo test -p naturae-transits --test astropy_agreement -- --ignored --nocapture reference_set
 //! cargo test -p naturae-transits --test astropy_agreement -- --ignored --nocapture reference_b_set
+//! cargo test -p naturae-transits --test astropy_agreement -- --ignored --nocapture reference_d_set
 //! ```
 //!
 //! A star agrees when astropy's snr is below 10 and the engine's too, or
@@ -34,6 +44,7 @@
 
 use std::path::{Path, PathBuf};
 
+use transit_core::analyze::analyze;
 use transit_core::{Params, bls, fits, prepare};
 
 const SNR_DETECTION: f64 = 10.0;
@@ -43,30 +54,46 @@ const SNR_TOL: f64 = 0.15;
 /// A tie: the engine's snr at astropy's period is at least this fraction of
 /// its best snr.
 const TIE_FRACTION: f64 = 0.95;
+/// Sets with a noise cut (D): every star's sector noise factor is at most
+/// this.
+const NOISE_FACTOR_MAX: f64 = 2.0;
 
 /// A list of stars and the directory of their golden files.
 struct Set {
     list: &'static str,
     golden_dir: &'static str,
     stars: usize,
+    /// Every star must have a sector noise factor of at most
+    /// [`NOISE_FACTOR_MAX`].
+    noise_cut: bool,
 }
 
 const REFERENCE: Set = Set {
     list: "validation/targets/reference.csv",
     golden_dir: "crates/transit-core/tests/golden",
     stars: 10,
+    noise_cut: false,
 };
 
 const REFERENCE_B: Set = Set {
     list: "validation/targets/reference-b.csv",
     golden_dir: "crates/transit-core/tests/golden/reference-b",
     stars: 10,
+    noise_cut: false,
 };
 
 const REFERENCE_C: Set = Set {
     list: "validation/targets/reference-c.csv",
     golden_dir: "crates/transit-core/tests/golden/reference-c",
     stars: 10,
+    noise_cut: false,
+};
+
+const REFERENCE_D: Set = Set {
+    list: "validation/targets/reference-d.csv",
+    golden_dir: "crates/transit-core/tests/golden/reference-d",
+    stars: 10,
+    noise_cut: true,
 };
 
 fn root() -> PathBuf {
@@ -177,8 +204,41 @@ fn compare(a: &Astropy, e: &Engine) -> (Vec<String>, bool) {
     (why, false)
 }
 
+/// Why the set's inputs are not there yet, if they are not.
+fn missing_inputs(root: &Path, set: &Set) -> Option<String> {
+    let dir = root.join(set.golden_dir);
+    let list = root.join(set.list);
+    let mut missing = Vec::new();
+    if !dir.is_dir() {
+        missing.push(format!("golden directory {}", set.golden_dir));
+    }
+    if !list.is_file() {
+        missing.push(format!("target list {}", set.list));
+    }
+    (!missing.is_empty()).then(|| {
+        format!(
+            "missing {}: they are built during the blind run (see the module comment)",
+            missing.join(" and ")
+        )
+    })
+}
+
+/// The noise cut: `Err` with the reason when the star is above it.
+fn noise_cut(noise_factor: f64) -> Result<(), String> {
+    if noise_factor <= NOISE_FACTOR_MAX {
+        Ok(())
+    } else {
+        Err(format!(
+            "sector noise factor {noise_factor:.3} > {NOISE_FACTOR_MAX} (not allowed in this set)"
+        ))
+    }
+}
+
 fn run_set(set: &Set) {
     let params = Params::default();
+    if let Some(why) = missing_inputs(&root(), set) {
+        panic!("{why}");
+    }
     let list = root().join(set.list);
     let text = std::fs::read_to_string(&list)
         .unwrap_or_else(|e| panic!("reading {}: {e}", list.display()));
@@ -194,6 +254,20 @@ fn run_set(set: &Set) {
     let mut ties = 0usize;
     for (tic, sector) in stars {
         let bytes = std::fs::read(fits_file(tic, sector)).expect("reading FITS");
+        let mut cut = Ok(());
+        if set.noise_cut {
+            let report = analyze(&[&bytes], &params).expect("analyze");
+            let summary = report
+                .sectors
+                .iter()
+                .find(|s| s.sector == sector)
+                .unwrap_or_else(|| panic!("TIC {tic}: no sector {sector} in the report"));
+            println!(
+                "TIC {tic} s{sector}: sector noise factor {:.3}",
+                summary.noise_factor
+            );
+            cut = noise_cut(summary.noise_factor);
+        }
         let raw = fits::read_sector(&bytes).expect("parsing FITS");
         let lc = prepare::clean_sector(&raw, &params).expect("enough clean points");
         let golden_path = root()
@@ -217,7 +291,10 @@ fn run_set(set: &Set) {
             snr: peak.map_or(0.0, |b| b.snr),
             snr_at_astropy_period: at.map_or(0.0, |b| b.snr),
         };
-        let (why, tie) = compare(&a, &e);
+        let (mut why, tie) = compare(&a, &e);
+        if let Err(c) = cut {
+            why.push(c);
+        }
         let verdict = if !why.is_empty() {
             format!("FAIL ({})", why.join("; "))
         } else if tie {
@@ -347,4 +424,40 @@ fn no_detection_on_either_side_agrees() {
 #[ignore = "needs validation/targets/reference-c.csv, its goldens and validation/data"]
 fn reference_c_set() {
     run_set(&REFERENCE_C);
+}
+
+#[test]
+#[ignore = "needs validation/targets/reference-d.csv and its goldens, built in the blind run of engine 0.4"]
+fn reference_d_set() {
+    run_set(&REFERENCE_D);
+}
+
+#[test]
+fn set_d_has_the_noise_cut_and_the_others_do_not() {
+    let cuts: Vec<bool> = [&REFERENCE, &REFERENCE_B, &REFERENCE_C, &REFERENCE_D]
+        .iter()
+        .map(|s| s.noise_cut)
+        .collect();
+    assert_eq!(cuts, vec![false, false, false, true]);
+    assert_eq!(REFERENCE_D.stars, 10);
+    assert!(REFERENCE_D.golden_dir.ends_with("golden/reference-d"));
+}
+
+#[test]
+fn noise_cut_is_inclusive_at_two() {
+    assert_eq!(noise_cut(2.0), Ok(()));
+    assert_eq!(noise_cut(1.0), Ok(()));
+    let err = noise_cut(2.001).unwrap_err();
+    assert!(err.contains("noise factor 2.001 > 2"), "{err}");
+}
+
+#[test]
+fn missing_inputs_are_named() {
+    let empty = std::env::temp_dir().join("naturae-astropy-missing-inputs");
+    let why = missing_inputs(&empty, &REFERENCE_D).expect("nothing exists there");
+    assert!(why.contains("golden directory crates/transit-core/tests/golden/reference-d"));
+    assert!(why.contains("target list validation/targets/reference-d.csv"));
+    assert!(why.contains("blind run"));
+    // Set A is complete in the repository.
+    assert_eq!(missing_inputs(&root(), &REFERENCE), None);
 }

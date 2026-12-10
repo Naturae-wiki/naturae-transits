@@ -267,7 +267,7 @@ mod tests {
         let p = Params::default();
         let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, 5);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+            *f += SIGMA * crate::synth::wave(t / 0.7);
         }
         for h in [1.0, 2.0, 4.0] {
             let f = noise_factor(&lc, h / 24.0, &p);
@@ -411,7 +411,7 @@ mod tests {
         let p = Params::default();
         let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, 7);
         for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
-            *f += SIGMA * (std::f64::consts::TAU * t / 0.7).sin();
+            *f += SIGMA * crate::synth::wave(t / 0.7);
         }
         let whole = noise_factor(&lc, 2.0 / 24.0, &p);
         // d = 0.25 of a 0.5 d period: every window is masked.
@@ -461,5 +461,70 @@ mod tests {
         assert!(whole > 1.3, "{whole}");
         assert!((1.0..1.15).contains(&primary), "{primary}");
         assert!((1.0..1.15).contains(&both), "{both}");
+    }
+
+    /// A curve with a periodic box, through `clean_sector` with `p`.
+    fn cleaned_box_curve(period: f64, t0: f64, d: f64, seed: u64, p: &Params) -> LightCurve {
+        let mut lc = flat_curve(0.0, 27.0, 2.0, SIGMA, seed);
+        inject_box(&mut lc, period, t0, d, 0.02);
+        let raw = crate::SectorData {
+            tic: 1,
+            sector: 1,
+            quality: vec![0; lc.time.len()],
+            time: lc.time,
+            flux: lc.flux,
+            flux_err: lc.flux_err,
+        };
+        crate::prepare::clean_sector(&raw, p).expect("enough points")
+    }
+
+    /// Companion of `deep_periodic_box_raises_whole_factor_not_masked`, on
+    /// the curve the engine really measures: the output of `clean_sector`.
+    ///
+    /// `clean_sector` divides the flux by a 1-day sliding median. A 2 %
+    /// box pulls that median down by an amount that depends on how many
+    /// in-transit points the window holds, so the out-of-transit flux next
+    /// to each transit is lifted unevenly, and the windows the mask keeps
+    /// carry part of the signal. With a period of 1.7 d (not a divisor of
+    /// the window) the masked F of a 3-hour box is about 2, not 1. With a
+    /// period of exactly 1 d every window holds one whole transit, the lift
+    /// is the same everywhere, and the masked F stays near 1: the raw-curve
+    /// test above therefore happens to describe the cleaned curve too, but
+    /// only for that period. The same curves cleaned with a 30-day window
+    /// (a flat trend) give a masked F near 1, which pins the cause on the
+    /// detrending. Seed 8; the ranges are wide enough for the spread of
+    /// seeds 8 to 11 (primary 1.90 to 2.00, both 1.44 to 2.01).
+    #[test]
+    fn deep_periodic_box_after_clean_sector_keeps_some_masked_noise() {
+        let p = Params::default();
+        let wide = Params {
+            detrend_window_days: 30.0,
+            ..Params::default()
+        };
+        let dur = 3.0 / 24.0;
+        let t0 = 0.3;
+
+        let (period, d) = (1.7, 0.2);
+        let lc = cleaned_box_curve(period, t0, d, 8, &p);
+        let whole = noise_factor(&lc, dur, &p);
+        let primary = masked_noise_factor(&lc, dur, &mask(period, t0, d, false), &p);
+        let both = masked_noise_factor(&lc, dur, &mask(period, t0, d, true), &p);
+        println!("P 1.7 d, 1-day detrending: whole {whole}, primary {primary}, both {both}");
+        assert!((2.2..3.0).contains(&whole), "{whole}");
+        assert!((1.6..2.3).contains(&primary), "{primary}");
+        assert!((1.3..2.3).contains(&both), "{both}");
+        // The mask still removes most of the excess.
+        assert!(primary < whole && both < whole);
+
+        let flat = cleaned_box_curve(period, t0, d, 8, &wide);
+        let primary_flat = masked_noise_factor(&flat, dur, &mask(period, t0, d, false), &p);
+        println!("P 1.7 d, 30-day detrending: primary {primary_flat}");
+        assert!((1.0..1.15).contains(&primary_flat), "{primary_flat}");
+
+        let (period, d) = (1.0, 0.15);
+        let lc = cleaned_box_curve(period, t0, d, 8, &p);
+        let primary = masked_noise_factor(&lc, dur, &mask(period, t0, d, false), &p);
+        println!("P 1 d, 1-day detrending: primary {primary}");
+        assert!((1.0..1.15).contains(&primary), "{primary}");
     }
 }

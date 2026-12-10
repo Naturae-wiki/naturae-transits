@@ -4,8 +4,10 @@
 //! sector 2), in the key order of the bucket listing, which is TIC order. A
 //! candidate is rejected, in this order, when its TIC id is in the TOI
 //! table, when its `TESSMAG` is missing or above [`TMAG_MAX`], or when
-//! `analyze` on the unmodified file reports a periodic signal or a dip (or
-//! the sector has too few points). The first [`QUIET_STARS`] that pass are
+//! `analyze` on the unmodified file reports a periodic signal, a dip or a
+//! periodic-variable label, or gives a sector noise factor above
+//! [`QUIET_NOISE_FACTOR_MAX`] (or the sector has too few points): the quiet
+//! star of the engine 0.4 note. The first [`QUIET_STARS`] that pass are
 //! kept. Every examined candidate is recorded, so the dip counts over all
 //! bright candidates without a TOI can be reported as well. The listing,
 //! screening and analysis steps are shared with `validate field`
@@ -18,11 +20,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use transit_core::{ALGORITHM, Params, PeriodicSignal, SectorStatus, SingleDip};
+use transit_core::{ALGORITHM, Params, PeriodicSignal, PeriodicVariable, SectorStatus, SingleDip};
 
+use super::field::QUIET_NOISE_FACTOR_MAX;
 use super::listing::{
-    Listing, Screen, download_and_analyse, fetch_toi, jobs_or_default, local_path, read_tmag,
-    screen, tic_of_key, today_utc,
+    CleanRun, Listing, Screen, download_and_analyse, fetch_toi, jobs_or_default, local_path,
+    read_tmag, screen, tic_of_key, today_utc,
 };
 use super::{csv_rows, parse_field, write_output};
 
@@ -69,6 +72,11 @@ pub enum Verdict {
     PeriodicSignal,
     /// The clean run reports dips but no periodic signal.
     DipsOnly,
+    /// No signal and no dip, but a periodic-variable label.
+    VariableLabel,
+    /// Nothing reported, but a sector noise factor above
+    /// [`QUIET_NOISE_FACTOR_MAX`].
+    NoisySector,
     /// The sector has too few points after cleaning.
     InsufficientData,
     /// Download, header or analysis failure.
@@ -87,19 +95,29 @@ pub struct Candidate {
     pub error: Option<String>,
     /// Set only for candidates that were analysed.
     pub n_points: Option<usize>,
+    /// Sector noise factor, set only for candidates that were analysed.
+    pub noise_factor: Option<f64>,
     pub periodic: Option<PeriodicSignal>,
     pub dips: Vec<SingleDip>,
+    /// Periodic-variable label of the sector, if any.
+    pub variable: Option<PeriodicVariable>,
     pub analysis_seconds: Option<f64>,
 }
 
-/// Verdict of a clean run.
-pub fn clean_verdict(status: &SectorStatus, has_periodic: bool, n_dips: usize) -> Verdict {
-    if *status != SectorStatus::Analysed {
+/// Verdict of a clean run: selected when the sector was analysed and has
+/// no periodic signal, no dip, no variable label and a noise factor of at
+/// most [`QUIET_NOISE_FACTOR_MAX`].
+pub fn clean_verdict(run: &CleanRun) -> Verdict {
+    if run.status != SectorStatus::Analysed {
         Verdict::InsufficientData
-    } else if has_periodic {
+    } else if run.periodic.is_some() {
         Verdict::PeriodicSignal
-    } else if n_dips > 0 {
+    } else if !run.dips.is_empty() {
         Verdict::DipsOnly
+    } else if run.variable.is_some() {
+        Verdict::VariableLabel
+    } else if run.noise_factor > QUIET_NOISE_FACTOR_MAX {
+        Verdict::NoisySector
     } else {
         Verdict::Selected
     }
@@ -151,7 +169,11 @@ pub fn summarize_selection(candidates: &[Candidate]) -> SelectionSummary {
         .filter(|c| {
             matches!(
                 c.verdict,
-                Verdict::Selected | Verdict::PeriodicSignal | Verdict::DipsOnly
+                Verdict::Selected
+                    | Verdict::PeriodicSignal
+                    | Verdict::DipsOnly
+                    | Verdict::VariableLabel
+                    | Verdict::NoisySector
             )
         })
         .collect();
@@ -200,10 +222,12 @@ fn analyse_pending(
     for (i, r) in idx.into_iter().zip(runs) {
         let r = r.map(|run| {
             let mut c = candidates[i].clone();
-            c.verdict = clean_verdict(&run.status, run.periodic.is_some(), run.dips.len());
+            c.verdict = clean_verdict(&run);
             c.n_points = Some(run.n_points);
+            c.noise_factor = Some(run.noise_factor);
             c.periodic = run.periodic;
             c.dips = run.dips;
+            c.variable = run.variable;
             c.analysis_seconds = Some(run.seconds);
             c
         });
@@ -247,8 +271,9 @@ const RULE: &str = "TIC ids with a 2-minute light curve (*-s_lc.fits) in sector 
      https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0001/; sector 2 \
      only if sector 1 does not yield 20. Rejected, in this order: tid in the NASA Exoplanet \
      Archive toi table (select tid from toi); TESSMAG of the primary header missing or > 10; \
-     `analyze` on the unmodified file with the parameters recorded in `params` reports any periodic signal or \
-     any dip, or the sector has too few points. The first 20 that pass are kept.";
+     `analyze` on the unmodified file with the parameters recorded in `params` reports any periodic signal, \
+     any dip or a periodic-variable label, or a sector noise_factor above 2.0, or the sector has too few \
+     points. The first 20 that pass are kept.";
 
 fn csv_text(
     date: &str,
@@ -289,9 +314,12 @@ fn csv_text(
     );
     let _ = writeln!(
         s,
-        "#   `analyze` on the unmodified file (with the parameters recorded in `params`) reports any periodic signal or any dip,"
+        "#   `analyze` on the unmodified file (with the parameters recorded in `params`) reports any periodic signal, any dip"
     );
-    let _ = writeln!(s, "#   or the sector has too few points.");
+    let _ = writeln!(
+        s,
+        "#   or a periodic-variable label, or a sector noise_factor above {QUIET_NOISE_FACTOR_MAX:.1}, or the sector has too few points."
+    );
     let _ = writeln!(
         s,
         "# The first 20 that pass are kept. The list is fixed once built."
@@ -307,9 +335,11 @@ fn csv_text(
     );
     let _ = writeln!(
         s,
-        "#   periodic signal {}, dips without periodic signal {}, insufficient data {}, failed {}. Kept {}.",
+        "#   periodic signal {}, dips without periodic signal {}, variable label {}, noise_factor > {QUIET_NOISE_FACTOR_MAX:.1} {}, insufficient data {}, failed {}. Kept {}.",
         v(Verdict::PeriodicSignal),
         v(Verdict::DipsOnly),
+        v(Verdict::VariableLabel),
+        v(Verdict::NoisySector),
         v(Verdict::InsufficientData),
         v(Verdict::Failed),
         v(Verdict::Selected)
@@ -366,8 +396,10 @@ pub fn quiet(
                 verdict: Verdict::Failed,
                 error: None,
                 n_points: None,
+                noise_factor: None,
                 periodic: None,
                 dips: Vec::new(),
+                variable: None,
                 analysis_seconds: None,
             };
             match screened {
@@ -452,6 +484,7 @@ mod tests {
             verdict,
             error: None,
             n_points: Some(1000),
+            noise_factor: Some(1.0),
             periodic: periodic.then(|| PeriodicSignal {
                 sector: 1,
                 period_days: 2.0,
@@ -473,6 +506,10 @@ mod tests {
                 shape_ratio: 1.0,
                 gap_fraction: 0.0,
                 max_event_depth: 0.0,
+                secondary_anywhere_snr: None,
+                secondary_anywhere_phase: None,
+                phase_locked_corr: None,
+                phase_locked_amplitude: None,
                 flags: vec![],
             }),
             dips: dips
@@ -492,6 +529,7 @@ mod tests {
                     matches_periodic,
                 })
                 .collect(),
+            variable: None,
             analysis_seconds: Some(1.0),
         }
     }
@@ -510,17 +548,59 @@ mod tests {
         assert!(parse_quiet("tic,sector\n1,2\n").is_err());
     }
 
+    fn run(periodic: bool, dips: usize, variable: bool, noise_factor: f64) -> CleanRun {
+        let c = cand(Verdict::Failed, periodic, &vec![(false, false); dips]);
+        CleanRun {
+            status: SectorStatus::Analysed,
+            n_points: 1000,
+            noise_factor,
+            periodic: c.periodic,
+            dips: c.dips,
+            variable: variable.then_some(PeriodicVariable {
+                sector: 1,
+                period_days: 0.8,
+                snr_white: 300.0,
+                amplitude: 0.004,
+                n_events: 25,
+            }),
+            seconds: 0.0,
+        }
+    }
+
     #[test]
     fn clean_verdicts() {
-        let ok = SectorStatus::Analysed;
-        assert_eq!(clean_verdict(&ok, false, 0), Verdict::Selected);
-        assert_eq!(clean_verdict(&ok, true, 0), Verdict::PeriodicSignal);
-        assert_eq!(clean_verdict(&ok, true, 2), Verdict::PeriodicSignal);
-        assert_eq!(clean_verdict(&ok, false, 1), Verdict::DipsOnly);
-        assert_eq!(
-            clean_verdict(&SectorStatus::InsufficientData, false, 0),
-            Verdict::InsufficientData
-        );
+        let v = |periodic, dips, variable, nf| clean_verdict(&run(periodic, dips, variable, nf));
+        assert_eq!(v(false, 0, false, 1.0), Verdict::Selected);
+        assert_eq!(v(true, 0, false, 1.0), Verdict::PeriodicSignal);
+        assert_eq!(v(true, 2, false, 1.0), Verdict::PeriodicSignal);
+        assert_eq!(v(false, 1, false, 1.0), Verdict::DipsOnly);
+        let mut insufficient = run(false, 0, false, 1.0);
+        insufficient.status = SectorStatus::InsufficientData;
+        assert_eq!(clean_verdict(&insufficient), Verdict::InsufficientData);
+    }
+
+    /// Engine 0.4 note: a quiet star has no signal, no dip, no variable
+    /// label, and sector noise factor <= 2.
+    #[test]
+    fn variable_label_and_noisy_sector_are_not_quiet() {
+        let v = |periodic, dips, variable, nf| clean_verdict(&run(periodic, dips, variable, nf));
+        assert_eq!(v(false, 0, true, 1.0), Verdict::VariableLabel);
+        assert_eq!(v(false, 0, false, 2.0), Verdict::Selected);
+        assert_eq!(v(false, 0, false, 2.01), Verdict::NoisySector);
+        // A label on a noisy sector: the label is named first.
+        assert_eq!(v(false, 0, true, 5.0), Verdict::VariableLabel);
+        // Signals and dips still come first.
+        assert_eq!(v(false, 1, false, 5.0), Verdict::DipsOnly);
+        assert_eq!(v(true, 0, false, 5.0), Verdict::PeriodicSignal);
+        // Both are analysed candidates for the statistics.
+        let c = vec![
+            cand(Verdict::VariableLabel, false, &[]),
+            cand(Verdict::NoisySector, false, &[]),
+            cand(Verdict::Selected, false, &[]),
+        ];
+        assert_eq!(summarize_selection(&c).analysed.star_sectors, 3);
+        assert!(RULE.contains("variable label"), "{RULE}");
+        assert!(RULE.contains("noise_factor"), "{RULE}");
     }
 
     #[test]

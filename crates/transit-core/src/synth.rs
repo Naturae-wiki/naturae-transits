@@ -60,6 +60,30 @@ pub fn flat_curve(
     }
 }
 
+/// `sin(2 pi x)`, to within 1e-9, from `rem_euclid`, `+`, `*` and `/` only:
+/// unlike libm's `sin`, which may differ in the last bit between platforms,
+/// it gives the same bits everywhere, so test curves built with it (and
+/// anything pinned from them) do not depend on the platform.
+pub fn wave(x: f64) -> f64 {
+    let u = x.rem_euclid(1.0);
+    // y in [-1/4, 1/4] with sin(2 pi u) = sin(2 pi y).
+    let y = if u < 0.25 {
+        u
+    } else if u < 0.75 {
+        0.5 - u
+    } else {
+        u - 1.0
+    };
+    let a = std::f64::consts::TAU * y;
+    let a2 = a * a;
+    // Taylor series to a^13: the next term is below 7e-10 for |a| <= pi / 2.
+    let mut sum = 1.0 / 6_227_020_800.0;
+    for k in [-39_916_800.0, 362_880.0, -5_040.0, 120.0, -6.0] {
+        sum = 1.0 / k + a2 * sum;
+    }
+    a * (1.0 + a2 * sum)
+}
+
 /// Multiplies flux by (1 - depth) inside a periodic box transit.
 pub fn inject_box(lc: &mut LightCurve, period: f64, t0: f64, duration: f64, depth: f64) {
     for (t, f) in lc.time.iter().zip(lc.flux.iter_mut()) {
@@ -72,6 +96,24 @@ pub fn inject_box(lc: &mut LightCurve, period: f64, t0: f64, duration: f64, dept
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_is_a_sine_of_turns() {
+        assert_eq!(wave(0.0), 0.0);
+        assert_eq!(wave(0.5), 0.0);
+        assert!((wave(0.25) - 1.0).abs() < 1e-9, "{}", wave(0.25));
+        assert_eq!(wave(0.75), -wave(0.25));
+        for i in -2000..2000 {
+            let x = i as f64 / 997.0;
+            // libm only as a reference, with a tolerance.
+            let err = (wave(x) - (std::f64::consts::TAU * x).sin()).abs();
+            assert!(err < 1e-8, "x {x}: {err}");
+            // Exactly periodic and odd where the shift is exact.
+            let x = i as f64 / 1024.0;
+            assert_eq!(wave(x), wave(x + 3.0), "x {x}");
+            assert_eq!(wave(-x), -wave(x), "x {x}");
+        }
+    }
 
     #[test]
     fn rng_is_reproducible() {

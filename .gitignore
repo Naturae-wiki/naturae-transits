@@ -2,3 +2,4 @@ target/
 validation/data/
 .superpowers/
 __pycache__/
+.claude/

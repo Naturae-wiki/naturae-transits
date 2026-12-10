@@ -9,9 +9,18 @@
 //! there); the detection `snr` by the detection factor. `TooDeep`
 //! fires when the box depth, or the depth of the deepest event with
 //! `cover >= event_cover_min` ([`max_event_depth`]), exceeds `depth_max`.
+//!
+//! Engine 0.5 adds two rules, each on or off: with `secondary_anywhere`,
+//! the best box at any phase away from the primary ([`crate::anywhere`]),
+//! divided by the same vetting factor, also raises `SecondaryEclipse`
+//! above `secondary_snr_max`; with `phase_locked`, a variation of the
+//! normalised curve locked to the orbit ([`crate::phase_locked`]) raises
+//! `PhaseLocked`. A rule that is off leaves its fields `None`.
 
+use crate::anywhere::secondary_anywhere;
 use crate::bls::{BlsPeak, box_fit, box_stats, weighted};
 use crate::events::{Event, events};
+use crate::phase_locked::phase_locked;
 use crate::{Flag, LightCurve, Params, PeriodicSignal};
 
 /// Epochs at or above this count are not scanned for gaps (absurd input).
@@ -46,13 +55,16 @@ impl Metrics {
     }
 }
 
-/// Runs the checks on the peak found by the box search. `peak` holds the
-/// white statistics; the reported `snr` is `peak.snr / noise_factor`, and
-/// `odd_even_sigma` and `secondary_snr` are divided by
-/// `vetting_noise_factor`.
+/// Runs the checks on the peak found by the box search. `lc` is the
+/// cleaned curve, `normalised` the curve before detrending (input of the
+/// `PhaseLocked` rule; `None` leaves the rule unevaluated). `peak` holds
+/// the white statistics; the reported `snr` is `peak.snr / noise_factor`,
+/// and `odd_even_sigma`, `secondary_snr` and `secondary_anywhere_snr` are
+/// divided by `vetting_noise_factor`.
 pub fn vet_periodic(
     sector: u16,
     lc: &LightCurve,
+    normalised: Option<&LightCurve>,
     peak: &BlsPeak,
     noise_factor: f64,
     vetting_noise_factor: f64,
@@ -66,11 +78,25 @@ pub fn vet_periodic(
     };
     m.odd_even_sigma /= f;
     m.secondary_snr /= f;
+    let anywhere = if p.secondary_anywhere {
+        secondary_anywhere(lc, peak.period, peak.t0, peak.duration)
+    } else {
+        None
+    };
+    let anywhere_snr = anywhere.map(|a| a.snr / f);
+    let locked = match normalised {
+        Some(n) if p.phase_locked => {
+            phase_locked(n, peak.period, peak.t0, peak.duration, peak.depth, p)
+        }
+        _ => None,
+    };
     let mut flags = Vec::new();
     if m.odd_even_sigma > p.odd_even_sigma_max {
         flags.push(Flag::OddEvenMismatch);
     }
-    if m.secondary_snr > p.secondary_snr_max {
+    if m.secondary_snr > p.secondary_snr_max
+        || anywhere_snr.is_some_and(|s| s > p.secondary_snr_max)
+    {
         flags.push(Flag::SecondaryEclipse);
     }
     if m.shape_ratio > p.shape_ratio_max {
@@ -84,6 +110,9 @@ pub fn vet_periodic(
     }
     if m.n_transits < p.min_transits {
         flags.push(Flag::FewTransits);
+    }
+    if locked.is_some_and(|l| l.flagged) {
+        flags.push(Flag::PhaseLocked);
     }
     PeriodicSignal {
         sector,
@@ -106,6 +135,10 @@ pub fn vet_periodic(
         shape_ratio: m.shape_ratio,
         gap_fraction: m.gap_fraction,
         max_event_depth: m.max_event_depth,
+        secondary_anywhere_snr: anywhere_snr,
+        secondary_anywhere_phase: anywhere.map(|a| a.phase),
+        phase_locked_corr: locked.map(|l| l.corr),
+        phase_locked_amplitude: locked.map(|l| l.amplitude),
         flags,
     }
 }
@@ -326,7 +359,7 @@ mod tests {
     }
 
     fn vet(lc: &LightCurve, pk: &BlsPeak) -> PeriodicSignal {
-        vet_periodic(7, lc, pk, 1.0, 1.0, &Params::default())
+        vet_periodic(7, lc, None, pk, 1.0, 1.0, &Params::default())
     }
 
     #[test]
@@ -336,6 +369,7 @@ mod tests {
         let s = vet_periodic(
             7,
             &lc,
+            None,
             &peak(PERIOD, T0, 0.003),
             2.5,
             4.0,
@@ -356,17 +390,17 @@ mod tests {
         inject_box(&mut lc, 2.0 * PERIOD, T0 + PERIOD, DURATION, 0.002);
         inject_box(&mut lc, PERIOD, T0 + PERIOD / 2.0, DURATION, 0.001);
         let pk = peak(PERIOD, T0, 0.003);
-        let white = vet_periodic(7, &lc, &pk, 1.0, 1.0, &p);
+        let white = vet_periodic(7, &lc, None, &pk, 1.0, 1.0, &p);
         assert!(white.flags.contains(&Flag::OddEvenMismatch), "{white:?}");
         assert!(white.flags.contains(&Flag::SecondaryEclipse), "{white:?}");
         // The detection factor does not touch the checks.
-        let det = vet_periodic(7, &lc, &pk, 1e3, 1.0, &p);
+        let det = vet_periodic(7, &lc, None, &pk, 1e3, 1.0, &p);
         assert_eq!(det.odd_even_sigma.to_bits(), white.odd_even_sigma.to_bits());
         assert_eq!(det.secondary_snr.to_bits(), white.secondary_snr.to_bits());
         assert_eq!(det.flags, white.flags);
         assert_eq!(det.snr, 20.0 / 1e3);
         let f = 1e3;
-        let s = vet_periodic(7, &lc, &pk, 1.0, f, &p);
+        let s = vet_periodic(7, &lc, None, &pk, 1.0, f, &p);
         assert_eq!(s.snr, 20.0);
         assert_eq!(
             s.odd_even_sigma.to_bits(),
@@ -384,7 +418,7 @@ mod tests {
         assert_eq!(s.secondary_depth, white.secondary_depth);
         // A factor that is not finite and positive counts as 1.
         for bad in [0.0, -2.0, f64::NAN, f64::INFINITY] {
-            let b = vet_periodic(7, &lc, &pk, 1.0, bad, &p);
+            let b = vet_periodic(7, &lc, None, &pk, 1.0, bad, &p);
             assert_eq!(b.odd_even_sigma, white.odd_even_sigma, "{bad}");
             assert_eq!(b.secondary_snr, white.secondary_snr, "{bad}");
         }
@@ -607,6 +641,138 @@ mod tests {
         let s = vet(&lc, &peak(PERIOD, T0, 0.003));
         assert!(s.flags.contains(&Flag::SecondaryEclipse));
         assert!(s.likely_eclipsing_binary());
+    }
+
+    /// Two orbits, [1325, 1338.5) and [1340, 1352).
+    fn orbits(seed: u64) -> LightCurve {
+        let lc = curve(seed);
+        let keep: Vec<usize> = (0..lc.time.len())
+            .filter(|&i| !(1338.5..1340.0).contains(&lc.time[i]))
+            .collect();
+        LightCurve {
+            time: keep.iter().map(|&i| lc.time[i]).collect(),
+            flux: keep.iter().map(|&i| lc.flux[i]).collect(),
+            flux_err: keep.iter().map(|&i| lc.flux_err[i]).collect(),
+        }
+    }
+
+    fn with_rules(anywhere: bool, locked: bool) -> Params {
+        Params {
+            secondary_anywhere: anywhere,
+            phase_locked: locked,
+            ..Params::default()
+        }
+    }
+
+    #[test]
+    fn eccentric_secondary_flags_only_with_the_rule() {
+        // Secondary of 0.1 % at phase 0.27: the half-phase box sees nothing.
+        let mut lc = curve(26);
+        inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
+        inject_box(&mut lc, PERIOD, T0 + 0.27 * PERIOD, DURATION, 0.001);
+        let pk = peak(PERIOD, T0, 0.003);
+        let off = vet_periodic(7, &lc, None, &pk, 1.0, 1.0, &with_rules(false, false));
+        assert!(off.secondary_snr < 5.0, "{off:?}");
+        assert!(off.flags.is_empty(), "{off:?}");
+        assert_eq!(off.secondary_anywhere_snr, None);
+        assert_eq!(off.secondary_anywhere_phase, None);
+        let on = vet_periodic(7, &lc, None, &pk, 1.0, 1.0, &with_rules(true, false));
+        println!("{on:?}");
+        assert!(on.secondary_anywhere_snr.unwrap() > 10.0, "{on:?}");
+        assert!((on.secondary_anywhere_phase.unwrap() - 0.27).abs() < 0.01);
+        assert_eq!(on.flags, vec![Flag::SecondaryEclipse]);
+        assert!(on.likely_eclipsing_binary());
+        // Everything else is unchanged.
+        assert_eq!(on.secondary_snr.to_bits(), off.secondary_snr.to_bits());
+        assert_eq!(on.odd_even_sigma.to_bits(), off.odd_even_sigma.to_bits());
+        // Divided by the vetting factor, against the same threshold.
+        let f = on.secondary_anywhere_snr.unwrap() / 4.0;
+        let big = vet_periodic(7, &lc, None, &pk, 1.0, f, &with_rules(true, false));
+        let s = big.secondary_anywhere_snr.unwrap();
+        assert!((s - 4.0).abs() < 1e-12, "{s}");
+        assert!(big.flags.is_empty(), "{big:?}");
+    }
+
+    #[test]
+    fn planet_on_a_flat_star_gets_no_new_flag() {
+        for seed in 30..36 {
+            let mut lc = orbits(seed);
+            inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
+            let s = vet_periodic(
+                7,
+                &lc,
+                Some(&lc),
+                &peak(PERIOD, T0, 0.003),
+                1.0,
+                1.0,
+                &with_rules(true, true),
+            );
+            assert!(s.flags.is_empty(), "seed {seed}: {s:?}");
+            assert!(s.secondary_anywhere_snr.unwrap() < 5.0);
+            assert!(s.phase_locked_corr.is_some() && s.phase_locked_amplitude.is_some());
+        }
+    }
+
+    #[test]
+    fn phase_locked_needs_the_normalised_curve_and_the_rule() {
+        // Reflection-like modulation of 0.4 % semi-amplitude, the box of
+        // 0.3 %; the vetted (clean) curve is flat, the normalised one is
+        // not.
+        let clean = {
+            let mut lc = orbits(27);
+            inject_box(&mut lc, PERIOD, T0, DURATION, 0.003);
+            lc
+        };
+        let mut norm = clean.clone();
+        for (t, f) in norm.time.iter().zip(norm.flux.iter_mut()) {
+            *f -= 0.004 * crate::synth::wave((t - T0) / PERIOD + 0.25);
+        }
+        let pk = peak(PERIOD, T0, 0.003);
+        let on = vet_periodic(
+            7,
+            &clean,
+            Some(&norm),
+            &pk,
+            1.0,
+            1.0,
+            &with_rules(false, true),
+        );
+        println!("{on:?}");
+        assert_eq!(on.flags, vec![Flag::PhaseLocked]);
+        assert!(on.likely_eclipsing_binary());
+        assert!(on.phase_locked_corr.unwrap() > 0.95);
+        assert!(on.phase_locked_amplitude.unwrap() > 0.005);
+        // Rule off, or no normalised curve: no flag and no fields.
+        for s in [
+            vet_periodic(
+                7,
+                &clean,
+                Some(&norm),
+                &pk,
+                1.0,
+                1.0,
+                &with_rules(false, false),
+            ),
+            vet_periodic(7, &clean, None, &pk, 1.0, 1.0, &with_rules(false, true)),
+        ] {
+            assert!(s.flags.is_empty(), "{s:?}");
+            assert_eq!(
+                (s.phase_locked_corr, s.phase_locked_amplitude),
+                (None, None)
+            );
+        }
+        // Not divided by any noise factor.
+        let f = vet_periodic(
+            7,
+            &clean,
+            Some(&norm),
+            &pk,
+            9.0,
+            9.0,
+            &with_rules(false, true),
+        );
+        assert_eq!(f.phase_locked_corr, on.phase_locked_corr);
+        assert_eq!(f.flags, vec![Flag::PhaseLocked]);
     }
 
     #[test]
