@@ -1,0 +1,12 @@
+# Reference stars D for the astropy agreement test: the first 5 by TIC of planets-d.csv and the first 5 by TIC of field-s40.csv among the stars whose sector noise_factor (engine 0.5.0) is <= 2 (2026-12-10).
+tic,sector
+279947414,52
+280437559,34
+280655495,62
+282485660,65
+284441182,17
+7578878,40
+7582594,40
+7619197,40
+7620095,40
+7622188,40
