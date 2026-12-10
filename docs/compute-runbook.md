@@ -11,7 +11,7 @@ Words used here:
 
 Everything in this test is experimental. A signal in a report is not a planet. Nothing is shown to the public.
 
-Every statement below was checked against the site's code (`src/compute/`, migrations 0011 and 0012, `deploy/README.md`) and this repository's `main.rs`, `docs/volunteer-quickstart.md` and `tools/e2e/README.md`. Run each SQL query once on a scratch copy before you rely on it in production.
+Every statement below was checked against the site's code (`src/compute/`, migrations 0011, 0012 and 0013, `deploy/README.md`) and this repository's `main.rs`, `docs/volunteer-quickstart.md` and `tools/e2e/README.md`. Run each SQL query once on a scratch copy before you rely on it in production.
 
 ## 1. The settings (environment variables of the site)
 
@@ -191,6 +191,51 @@ order by last_result nulls first;
 
 A task in `verifying` needs a verifier computer running `naturae-transits work --verifier` (see section 6). If the verifier's computer is off, those tasks wait; that is normal. A `verifying` task that waits for days with the verifier working is not.
 
+**`verifying` tasks that no verifier may take now.** A verifier computer may check a task when nobody holds a check of it now, its account has not sent a copy of that star, and its account has not given the star back in the last 24 hours:
+
+```sql
+select c.name, t.tic
+from compute_tasks t join compute_campaigns c on c.id = t.campaign_id
+where c.state = 'active' and t.state = 'verifying'
+  and not exists (select 1 from compute_assignments a
+      where a.task_id = t.id and a.role = 'verify'
+        and a.submitted_at is null and a.released_at is null
+        and a.device_id is not null and a.deadline > now())
+  and not exists (select 1 from compute_devices d
+      where d.scope = 'verifier' and d.engine = c.engine
+        and not exists (select 1 from compute_assignments a
+            where a.task_id = t.id and a.account_id = d.account_id
+              and a.role = 'copy' and a.submitted_at is not null)
+        and not exists (select 1 from compute_assignments a
+            where a.task_id = t.id and a.account_id = d.account_id
+              and a.released_at > now() - interval '24 hours'))
+order by c.name, t.tic;
+```
+
+A task listed because of a give-back comes back after a day. A task listed because every verifier account sent a copy of it waits for ever: add a verifier account that has not searched it (section 6, stage 2). The query cannot see the site's settings: an account that is no longer on `NATURAE_COMPUTE_VERIFIERS` still counts here, so remove its rows in `compute_devices` as section 7 says. `d.engine` is the engine the computer last used; a computer with an older program counts only after it updates.
+
+**`open` tasks that no linked computer may take now.** Nobody holds a copy now, and every account with a linked computer is barred from the star: for good if it has sent a result for it (a copy or a check), for 24 hours if it held the star and did not answer (24 hours from the give-back, or from the deadline if it was never given back):
+
+```sql
+select c.name, t.tic
+from compute_tasks t join compute_campaigns c on c.id = t.campaign_id
+where c.state = 'active' and t.state = 'open'
+  and not exists (select 1 from compute_assignments a
+      where a.task_id = t.id and a.role = 'copy'
+        and a.submitted_at is null and a.released_at is null
+        and a.device_id is not null and a.deadline > now())
+  and not exists (select 1 from compute_devices d
+      where d.engine = c.engine
+        and not exists (select 1 from compute_assignments a
+            where a.task_id = t.id and a.account_id = d.account_id
+              and (a.submitted_at is not null
+                   or a.released_at > now() - interval '24 hours'
+                   or (a.released_at is null and a.deadline > now() - interval '24 hours'))))
+order by c.name, t.tic;
+```
+
+A star listed here needs a new account. With few testers, the last copies of a campaign end up here; that is expected. The same limits as the query above apply (settings and engine).
+
 **Disputed tasks**, by route (needs the verifier's token; it shows campaign, TIC and the results with their digests):
 
 ```bash
@@ -279,7 +324,7 @@ select id, label, scope, platform, client, engine, last_used_at
 from compute_devices where account_id = '<account id>';
 ```
 
-**What the site logs** (in the live slot's log, target `compute`): `claimed`, `released`, `campaign created`, `campaign state`, `cleanup` once an hour, and a warning `given back as a bad file by too many accounts: disputed`. Any other `compute` warning or an error is a finding to write down.
+**What the site logs** (in the live slot's log, target `compute`): `claimed`, `claim repeated` (a computer asked again with the same claim key, because the first answer was lost or the program stopped before it kept it, and got the same assignment back; fields `assignment`, `task`, `device`), `released`, `campaign created`, `campaign state`, `cleanup` once an hour, and a warning `given back as a bad file by too many accounts: disputed`. Any other `compute` warning or an error is a finding to write down.
 
 ## 6. The four stages
 
@@ -407,7 +452,7 @@ Do not change `compute_tasks` by hand during the test unless the owner decides i
 
 ### A star that stays reserved
 
-A computer that crashes between the site's claim answer and the client's state write can leave a star reserved until its deadline. It frees itself after the deadline (at most 48 hours). The held-copies query of section 5 shows them.
+The program now sends a key with each claim and keeps it before it asks. If the answer is lost, or the program stops before it keeps the star, it asks again with the same key at the next start and the site gives the same star back (`claim repeated` in the log). So a crash no longer leaves a star reserved. A star still stays reserved until its deadline (at most 48 hours; then it frees itself) when an old program with no key was used, the site is an old one without migration 0013, or the program's state folder was lost (deleted, or a new `--state-dir`). The held-copies query of section 5 shows them.
 
 ## 8. Run an unsigned build on macOS and Windows
 
@@ -443,7 +488,7 @@ Know these before you widen the test. None is a reason to stop the closed test, 
 - **Per-address limits** are keyed by the full IPv6 address, so a person with a whole IPv6 range can pass them.
 - **Hoarding**: the limits on how many copies one computer (4) and one account (16) may hold are the only guard. A volunteer can still keep copies until their deadline.
 - **Verifier-link phishing**: the only protection is the verifier's own care (section 3). Nothing else stops an approval of a link started by someone else.
-- **A crash between the site's claim answer and the client's state write** can leave a star reserved until its deadline (section 7).
+- **A star reserved by a lost claim**: only an old program, an old site or a lost state folder still leaves it reserved until its deadline (section 7).
 
 ## 10. Short list for the owner
 
