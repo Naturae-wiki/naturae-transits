@@ -6,7 +6,7 @@ The program is `naturae-transits` (the working name; the final name is not decid
 naturae-transits <COMMAND>
 ```
 
-Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo package version of the workspace, not the engine version. The engine version is the `algorithm` string in every report (`transit-core 0.5.0` in the source on this branch; 0.3 is the last validated version, 0.4 was not sent to the held-out test, 0.5 is measured on already-seen data only).
+Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo package version of the workspace, not the engine version. The engine version is the `algorithm` string in every report (`transit-core 0.5.0` in the source on this branch). Engine 0.5 passed all twelve pre-registered criteria on data it had never seen, on 2026-12-10; 0.4 was never sent to the held-out test. The report of 0.5 is `validation/REPORT.md` on the branch `engine-false-alarms`.
 
 | Command | Purpose |
 | --- | --- |
@@ -15,8 +15,13 @@ Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo 
 | `fetch` | Download 2-minute light curves of one star from the public TESS bucket. |
 | `grid` | Print the engine's period grid for a baseline. |
 | `validate` | Measure the engine: `planets`, `binaries`, `field`, `quiet`, `inject`. |
+| `link` | Connect this computer to your naturae.wiki account with a short code. |
+| `unlink` | Disconnect this computer from your account. |
+| `status` | Show this computer and what it has sent. |
+| `work` | Take stars from naturae.wiki, search them and send the reports back. |
+| `campaign` | Build, upload and manage campaigns (a verifier connection). |
 
-Commands that download use the public TESS bucket `https://stpubdata.s3.amazonaws.com/`. Only 2-minute light-curve files (`*-s_lc.fits`, not `fast-lc`) are used.
+Commands that download use the public TESS bucket `https://stpubdata.s3.amazonaws.com/`. The volunteer commands (`link`, `unlink`, `status`, `work` and `campaign upload`, `pause`, `resume`, `close`) also talk to `https://naturae.wiki/`. Only 2-minute light-curve files (`*-s_lc.fits`, not `fast-lc`) are used.
 
 ## Engine parameters file
 
@@ -148,6 +153,134 @@ Injects transits into the raw flux of quiet stars and measures how many the engi
 | `--selection` | The JSON of `validate field` (or `quiet`); copied into the output as provenance. |
 
 The injection grid is fixed in the code: periodic depths 200, 500, 1000, 2000, 5000 ppm times periods 1, 3, 7, 12 d, and single dips of 1000, 2000 and 5000 ppm lasting 4 h. Criteria printed: periodic recovery (pooled, depth 1000 ppm or more and period 7 d or less, at least 90 %), recovered injections flagged as binaries (at most 5 %), single-dip recovery (depth 2000 ppm or more, at least 80 %), single dips that become a periodic signal (at most 5 %). Method details are in [validation](validation.md).
+
+## Volunteer commands
+
+These commands lend your computer to naturae.wiki, which gives out stars, compares the reports of several volunteers and keeps the result. This is a closed test. **Every campaign is experimental: a signal in a report is not a planet.** The steps for a volunteer are in [volunteer quick start](volunteer-quickstart.md); the steps for the site owner and the verifier are in [compute runbook](compute-runbook.md).
+
+### The connection: `--verifier` and `--token-file`
+
+A computer holds one token for the volunteer connection and, if it is a verifier, one for the verifier connection. `link`, `unlink`, `status` and `work` take these two options:
+
+| Option | Meaning |
+| --- | --- |
+| `--verifier` | Use the verifier connection instead of the volunteer one. |
+| `--token-file <FILE>` | Keep the token in this file (created private, mode 0600) instead of the OS keychain, for computers that have none (and the only choice in a build without the keychain). One file per connection. |
+
+Where things are kept:
+
+- **The token**: the OS keychain, or the `--token-file`. A build made with `--no-default-features` has no keychain; there `--token-file` is needed on every command. The first line of a token file names the connection (`volunteer` or `verifier`) and the second holds the token. Asking a file for the other connection is an error. On Unix the file is refused if it belongs to another user, if group or others can read it, or if it is a link.
+- **The work in progress** (downloads not yet searched, finished results not yet sent, `state.json`): a private folder, `work` for a volunteer and `verify` for the verifier, under the program's data folder. `--state-dir` names another folder.
+  - macOS: `~/Library/Application Support/wiki.Naturae.naturae-transits/`
+  - Linux: `~/.local/share/naturae-transits/`
+  - Windows: `%LOCALAPPDATA%\Naturae\naturae-transits\data\`
+
+  On Unix its folders are mode 0700 and its files 0600. Downloads are deleted once the star is searched, results once the site has them.
+
+### `link`
+
+```
+naturae-transits link [--verifier] [--token-file <FILE>] [--name <NAME>] [--no-browser]
+```
+
+Prints a short code and opens `https://naturae.wiki/link` in your browser. Sign in there, check the code and confirm. The computer then shows on your account page, and the token the site gives it is kept as described above.
+
+| Option | Meaning |
+| --- | --- |
+| `--verifier` | Link as the verifier connection. The site lets only an account on its verifier list approve it. |
+| `--token-file <FILE>` | See above. |
+| `--name <NAME>` | The name this computer shows on your account; default is its host name. |
+| `--no-browser` | Print the address instead of opening a browser. |
+
+### `unlink`
+
+```
+naturae-transits unlink [--verifier] [--token-file <FILE>] [--local] [--state-dir <DIR>]
+```
+
+Tells the site to forget this computer (the site gives back any star it held) and deletes the token here. You can also remove the computer from your account page at any time. Results not sent by then are not sent with another link; `unlink` says where they are.
+
+| Option | Meaning |
+| --- | --- |
+| `--verifier`, `--token-file` | See above. |
+| `--local` | Delete the token on this computer only, without telling the site: the computer stays listed on your account page until you remove it there. |
+| `--state-dir <DIR>` | The folder `work` keeps its work in, if it is not the program's data folder (as `work --state-dir`): to say what is still waiting there. |
+
+### `status`
+
+```
+naturae-transits status [--verifier] [--token-file <FILE>] [--state-dir <DIR>]
+```
+
+Shows this computer and what it has sent: the account, stars analysed, results waiting for comparison, agreed and outvoted, signals found (experimental: not candidates) and the campaigns. It also says how many results are still waiting to be sent from this computer. `--state-dir` is the same as for `unlink`. The computer must be linked.
+
+### `work`
+
+```
+naturae-transits work [OPTIONS]
+```
+
+Asks the site for a star, downloads that star's public 2-minute light curves from the TESS bucket, searches them with the engine and sends the report back. It repeats until you stop it, or until a limit below is reached. The computer must be linked.
+
+| Option | Meaning |
+| --- | --- |
+| `--verifier`, `--token-file` | See above. |
+| `--jobs <N>` | Stars searched at the same time. Default 1; at most half the cores, so the computer stays usable (and at most 16). A larger number is refused. |
+| `--max-mbps <X>` | Cap the download rate, in megabits per second. Default 20; the least allowed is 0.1. |
+| `--once` | Stop after the first result is sent. If the site has no star right now, it waits for one. |
+| `--max-tasks <N>` | Stop after N results are sent. N must be at least 1. |
+| `--no-wait` | End (exit code 0) when the site has no star to give right now, or has computing switched off, instead of waiting. The work in hand is finished and sent first. |
+| `--state-dir <DIR>` | Keep the work in progress in this folder instead of the program's data folder. |
+
+When the site has computing switched off, `work` says so, checks again after a wait that grows to up to an hour, and goes on by itself. With `--once`, `--max-tasks` or `--no-wait` it ends instead (exit code 0), keeping its work.
+
+Stop with Ctrl-C. It finishes the step it is in and saves; a second Ctrl-C stops at once. Nothing is lost: the next `work` goes on from where it was. When it ends it prints a line (`done`, `stopped`, `stopped (computing is off)` or `done (no star to search right now)`) with the numbers sent, given back and dropped, and a line on the results still waiting to be sent.
+
+What it downloads: only the 2-minute light-curve files of the star it was given, from the public bucket, never from an address the site names. What it sends to the site: the engine's report of the star, its checksum, the name, checksum and size of each file it read, how long the search took, and the program version, engine version and platform. No file from your disk, no path, no user name.
+
+### `campaign`
+
+```
+naturae-transits campaign <build|upload|pause|resume|close>
+```
+
+For the verifier. `upload`, `pause`, `resume` and `close` use the verifier connection by themselves (they have no `--verifier`) and need a computer linked with `link --verifier`. `build` needs no link. A campaign is a list of stars and the engine version and parameters to search them with. Every campaign is experimental for now: `build` writes `"experimental": true`, and `upload` refuses a file that is not.
+
+**`campaign build`**
+
+```
+naturae-transits campaign build --name <NAME> --title <TITLE> --targets <CSV> --out <FILE> \
+    [--all-sectors --max-sector <N>] [--copies <N>] [--verify-permille <N>] \
+    [--deadline-hours <N>] [--priority <N>]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--name <NAME>` | Campaign name: lower-case letters, digits and dashes. |
+| `--title <TITLE>` | Title shown to volunteers. |
+| `--targets <CSV>` | Star list: `tic,sector,...` (extra columns are ignored). |
+| `--all-sectors` | Search every sector up to `--max-sector` for light curves instead of using the sector of each line (one bucket listing per star and sector). Needs `--max-sector`. |
+| `--max-sector <N>` | Highest sector to probe with `--all-sectors`. Needs `--all-sectors`. |
+| `--copies <N>` | Copies of each star that must agree, 1 to 3. Default 2. |
+| `--verify-permille <N>` | Share of agreed stars sent to a trusted verifier anyway, per thousand, 0 to 1000. Default 100. |
+| `--deadline-hours <N>` | Hours a volunteer has to return a copy, 1 to 336. Default 48. |
+| `--priority <N>` | Campaigns with a higher number are served first. Default 0. |
+| `--out <FILE>` | The campaign file to write. |
+
+**`campaign upload <FILE>`** sends a campaign file written by `build` to the site.
+
+**`campaign pause <NAME>`** stops handing out the stars of a campaign, for now. **`campaign resume <NAME>`** hands out the stars of a paused campaign again. **`campaign close <NAME>`** closes a campaign for good: the program has no command to open it again.
+
+`upload`, `pause`, `resume` and `close` take `--token-file <FILE>` (keep the token in this file instead of the OS keychain).
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done. This includes `work --no-wait` with no star to search, and `work` ended by a limit. |
+| 1 | An error. The program prints it in plain words on standard error. |
+| 2 | The command line could not be read (a wrong or missing option). |
+| 3 | The site needs another version of the program: update it (pull and build again). |
 
 ## Tests that are not commands
 
