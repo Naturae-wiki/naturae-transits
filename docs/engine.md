@@ -2,13 +2,13 @@
 
 This page describes `transit-core`, the engine library. It is written for a reader who knows physics and statistics but not astronomy. Every term is explained where it first appears.
 
-Version note. Version 0.3 is the last validated version ([validation](validation.md)). The source on this branch says `transit-core 0.4.0`. Version 0.4 adds two noise options and a "periodic variable" label. They are described below and marked **0.4, in progress, not validated**. Their defaults in the source are placeholders and are not final.
+Version note. Version 0.3 is the last validated version ([validation](validation.md)). The source on this branch says `transit-core 0.5.0`. Version 0.4 added a masked noise factor for the binary checks and a "periodic variable" label; its defaults were chosen on already-seen data, but it was not sent to the held-out test, because on the list of 50 known binaries it identified only 36 (the criterion asks 40). Version 0.5 adds two binary checks. Both versions are summarised in section 11; the parts they change are marked **0.4** or **0.5** below. Neither is validated on held-out data yet.
 
 ## What goes in and what comes out
 
 The input is the light curve of one star: the star's brightness measured every 2 minutes for about 27 days (one TESS "sector"), possibly for several sectors. The files are SPOC light-curve files in FITS format, read from the public TESS archive. The engine reads four columns: `TIME`, `PDCSAP_FLUX`, `PDCSAP_FLUX_ERR` and `QUALITY`. PDCSAP is the flux after the mission pipeline has removed most instrument trends. Time is in BTJD (days). The engine has its own small FITS reader.
 
-Each sector is analysed on its own. For each sector the engine reports at most one periodic signal, up to five single dips, and, in 0.4, at most one periodic-variable label. The report also stores the SHA-256 of every input file, the engine version and the exact parameters.
+Each sector is analysed on its own. For each sector the engine reports at most one periodic signal, up to five single dips, and, since 0.4, at most one periodic-variable label. The report also stores the SHA-256 of every input file, the engine version and the exact parameters.
 
 ## 1. Cleaning
 
@@ -20,6 +20,8 @@ Code: `prepare.rs`. Steps, in this order:
 4. Remove slow trends. For every point, take the median flux of all points within half a window on each side (`detrend_window_days` = 1 day, so +/- 0.5 day) and divide by it. A transit lasts hours, so it survives; a drift lasting days does not. The window is a sliding median, which resists short dips.
 5. Clip upward outliers: remove points above 1 + 5 sigma, where sigma = 1.4826 x the median of |flux - 1| (a robust standard deviation). Only upward: downward points may be transits.
 6. If fewer than 500 points remain, the sector is `InsufficientData`.
+
+**0.5.** The curve after step 3 (quality cut and normalisation, no sliding median, no clip) is kept beside the cleaned curve. Only the `PhaseLocked` check (section 5) reads it; everything else uses the cleaned curve as before.
 
 Known weakness. The sliding median has data on one side only at the start and end of every data segment, and it bends there. This is the main source of false signals at orbit edges; see section 6.
 
@@ -52,7 +54,7 @@ Where it is used:
 - **Binary checks** (`odd_even_sigma`, `secondary_snr`, section 5), since 0.3.
 - **Sector summary.** `SectorSummary.noise_factor` is `F` for a 2-hour box (1 if the sector is not analysable). It tells you how well the engine can see on this star. On the held-out field of sector 27, half of the 100 bright stars had a sector noise factor above 2 (median 2.1, largest 37). On such stars "nothing found" means little.
 
-**0.4, in progress, not validated.** `F` is measured on the whole curve, so the transits or eclipses of the signal itself raise it. Version 0.4 adds a masked `F`: the same statistic, leaving out windows whose centre lies within one duration of a transit of the candidate (`MaskedPrimary`), and optionally also near half phase (`MaskedBoth`, vetting only). Two parameters choose it: `detection_noise` (`Whole` or `MaskedPrimary`) and `vetting_noise` (`Whole`, `MaskedPrimary`, `MaskedBoth`). If fewer than `noise_min_windows` (100) windows remain, the unmasked `F` is used. The design note says the choice is made on already-seen data by a written rule, and that if no masked option passes, the mask does not enter the engine. The defaults in the source are `Whole` for both, which equals 0.3 behaviour.
+**0.4: masked noise factor.** `F` is measured on the whole curve, so the transits or eclipses of the signal itself raise it. Version 0.4 adds a masked `F`: the same statistic, leaving out windows whose centre lies within one duration of a transit of the candidate (`MaskedPrimary`), and optionally also near half phase (`MaskedBoth`, vetting only). Two parameters choose it: `detection_noise` (`Whole` or `MaskedPrimary`) and `vetting_noise` (`Whole`, `MaskedPrimary`, `MaskedBoth`). If fewer than `noise_min_windows` (100) windows remain, the unmasked `F` is used. The choice was made on already-seen data by the rule of the design note ([`validation/diagnosis/choice-0.4.md`](../validation/diagnosis/choice-0.4.md)): **`detection_noise` = `Whole`** (the masked detection added unflagged false signals on sector 14) and **`vetting_noise` = `MaskedBoth`**. So the detection `snr` is as in 0.3, and the binary checks are divided by `F` measured without the windows around the primary and around half phase (`vetting_noise_factor` in the report). The mask is one duration wide, narrower than the halo the sliding median leaves around a deep eclipse, so the checks remain somewhat less sensitive than intended on clean stars (estimated 10 to 25 %).
 
 ## 4. The two-event rule and orbit edges
 
@@ -66,7 +68,7 @@ A periodic signal is accepted only if the **two-event rule** holds. Among events
 
 ## 5. Vetting checks and flags
 
-Code: `vet.rs`. After a periodic signal is accepted, the engine measures several properties and sets flags. A flag is a warning, not a rejection: the signal stays in the report. Four flags point to an eclipsing binary (two stars orbiting each other, so that one passes in front of the other). `PeriodicSignal::likely_eclipsing_binary()` is true if any of them is set. The statistics below are measured against the median level with the same weights as the search.
+Code: `vet.rs`. After a periodic signal is accepted, the engine measures several properties and sets flags. A flag is a warning, not a rejection: the signal stays in the report. Four flags in the table below point to an eclipsing binary (two stars orbiting each other, so that one passes in front of the other); 0.5 adds a fifth, `PhaseLocked` (end of this section). `PeriodicSignal::likely_eclipsing_binary()` is true if any of them is set. The statistics below are measured against the median level with the same weights as the search.
 
 | Flag | What it means | When it is wrong |
 | --- | --- | --- |
@@ -81,6 +83,17 @@ Code: `vet.rs`. After a periodic signal is accepted, the engine measures several
 
 Other reported numbers: `odd_depth` and `even_depth` (pooled), `secondary_depth`, `gap_fraction`, `max_event_depth`, and `vetting_noise_factor` (the `F` used for the two binary checks).
 
+**0.5: two more binary checks**, each switched on or off by a parameter (`secondary_anywhere`, `phase_locked`). A check that is off leaves its fields `null` and changes nothing else. They come from the diagnosis of the 14 known binaries that 0.4 missed ([`validation/diagnosis/binaries-0.4/README.md`](../validation/diagnosis/binaries-0.4/README.md)).
+
+- **Secondary eclipse at any phase** (code: `anywhere.rs`). In an eccentric orbit the second eclipse is not at phase 0.5, so the half-phase box misses it. Boxes of the signal's duration `d` are placed on a phase grid with step `d/(4P)`, keeping only centres at least `2d` from the primary. Boxes holding less than half the median box weight of the grid are skipped (a box over a data gap). For each box the white `snr` is recomputed leaving out one transit epoch at a time, and the smallest value is kept, so a single dip in one epoch cannot make a secondary; a box needs at least two epochs. The largest value over the grid, divided by the vetting noise factor, is `secondary_anywhere_snr` (its phase, in units of the period from `t0`, is `secondary_anywhere_phase`). Above `secondary_snr_max` (5) it sets the existing `SecondaryEclipse` flag. The half-phase check is unchanged. Cost: one sort of the points by phase and about four box tests per point, plus `4 x span / d` epoch sums; not grid times points.
+- **`PhaseLocked`** (code: `phase_locked.rs`), a new binary flag. Close binaries vary all the time with the orbit: the stars are stretched (ellipsoidal variation, two maxima per orbit), one heats the side of the other (reflection), or spots rotate in step with the orbit. The 1-day sliding median removes this, so the check reads the curve before detrending (section 1). It folds that curve at the signal's period, leaves out the points within one duration of phase 0 and 0.5 (the eclipses), splits the curve at its largest gap into two parts (the two TESS orbits) and takes weighted means in `phase_locked_bins` (10) equal phase bins, per part and pooled. It is evaluated only if every pooled bin holds points and each part spans at least `phase_locked_min_cycles` (2) periods. `phase_locked_corr` is the Pearson correlation of the two parts' bin means over the bins filled in both (at least `phase_locked_min_common_bins`, 6): a variation locked to the orbit repeats in both parts, while drifts, spots that evolve and noise do not. `phase_locked_amplitude` is the largest minus the smallest pooled mean. The flag is set when `corr >= phase_locked_corr_min` (0.8) and `amplitude >= phase_locked_amp_ratio_min` (0.5) x the box depth. When it cannot be evaluated both fields are `null`.
+
+| Flag | What it means | When it is wrong |
+| --- | --- | --- |
+| `PhaseLocked` (0.5) | A variation at the orbital period, the same in both halves of the sector and at least half as large as the transit. | A planet around a star whose spots or tidal distortion are synchronised with the orbit gets it too. The planet lists used so far hold no such star, so this cost is not measured. |
+
+With these, `likely_eclipsing_binary()` is true if any of `OddEvenMismatch`, `SecondaryEclipse`, `VShaped`, `TooDeep` or `PhaseLocked` is set.
+
 The design note also planned a check for coincidence with momentum dumps. The engine has no such flag; flagged-quality rows are already dropped in cleaning and `NearGaps` covers gaps.
 
 ## 6. Single dips
@@ -91,15 +104,15 @@ For each trial duration in `single_durations_hours` (1, 2, 3, 4, 6, 8 h), a box 
 
 Dips inside the transits of a periodic signal are normal: they are the transits seen again. The validation counts only dips outside them as "extra".
 
-## 7. Periodic-variable label (0.4, in progress, not validated)
+## 7. Periodic-variable label (0.4)
 
 Some stars vary all the time and periodically: contact binaries, pulsators. There the noise factor becomes very large (373 and 49 on two examples) and the engine reports nothing, although the white search sees the signal at the right period with `snr` 2223 and 305. Version 0.4 adds a label, `PeriodicVariable { sector, period_days, snr_white, amplitude, n_events }`, so such a star is shown as "strongly variable" and not "nothing found". It is not a planet candidate.
 
-A sector gets it when it has no periodic signal and: the best white box has `snr_white` of at least `variable_snr_min`; at least `variable_min_events` (5) of its events have cover of at least `event_cover_min` and are away from orbit edges; and at least 80 % of those events have depth of at least half the median event depth (the variation repeats every cycle). The source defaults are `variable_snr_min` = 30 and `variable_min_events` = 5. The 0.4 design note picks `variable_snr_min` from 30, 100 and 300 by a rule on already-seen data, so the final value is not yet set.
+A sector gets it when it has no periodic signal and: the best white box has `snr_white` of at least `variable_snr_min`; at least `variable_min_events` (5) of its events have cover of at least `event_cover_min` and are away from orbit edges; and at least 80 % of those events have depth of at least half the median event depth (the variation repeats every cycle). `variable_min_events` is 5. `variable_snr_min` was chosen from 30, 100 and 300 by the rule of the 0.4 design note (the smallest value giving no label to any star of sectors 1, 14 and 27 with sector noise factor 2 or less): **30** ([`validation/diagnosis/choice-0.4.md`](../validation/diagnosis/choice-0.4.md)). A label at the catalogue period, or half of it, counts as "identified as a non-planet" in the binary validation.
 
 ## 8. The report and its digest
 
-Code: `analyze.rs`, `types.rs`. `analyze(files, params)` returns a `Report` with: `algorithm` (the version string), `params` (every parameter used), `tic`, `sectors` (sector, SHA-256 of the file, status, point count, baseline, noise factor), `periodic`, `dips` and `variables` (the last is 0.4). Sectors are sorted before work starts, so the order of the files does not matter. Two files of the same sector, or files of two stars, are an error.
+Code: `analyze.rs`, `types.rs`. `analyze(files, params)` returns a `Report` with: `algorithm` (the version string), `params` (every parameter used), `tic`, `sectors` (sector, SHA-256 of the file, status, point count, baseline, noise factor), `periodic`, `dips` and `variables` (the last since 0.4). Each periodic signal carries, since 0.5, `secondary_anywhere_snr`, `secondary_anywhere_phase`, `phase_locked_corr` and `phase_locked_amplitude` (`null` when the check is off or cannot be evaluated). Sectors are sorted before work starts, so the order of the files does not matter. Two files of the same sector, or files of two stars, are an error.
 
 `Report::canonical_json()` is the compact JSON in fixed field order. `Report::digest()` is the SHA-256 of that text. The program prints the digest after each analysis. Two runs agree if the digests agree.
 
@@ -117,7 +130,7 @@ The aim stated in the design is bit-identical results; if that fails between pla
 
 ## 10. Parameters
 
-Read from `Params::default()` in `crates/transit-core/src/types.rs`. The command-line program accepts a JSON file with every field (see [cli](cli.md)); unknown or missing fields are refused. Rows marked "0.4" are new in the in-progress version and their defaults are not final.
+Read from `Params::default()` in `crates/transit-core/src/types.rs`. The command-line program accepts a JSON file with every field (see [cli](cli.md)); unknown or missing fields are refused. Rows marked "0.4" or "0.5" are new in those versions.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
@@ -146,9 +159,22 @@ Read from `Params::default()` in `crates/transit-core/src/types.rs`. The command
 | `segment_gap_days` | 0.5 | A longer step ends a segment. |
 | `edge_days` | 0.5 | Distance from a segment end that counts as an edge; zero or not finite and positive disables the rule. |
 | `noise_min_windows` (0.4) | 100 | Windows needed for a masked noise factor. |
-| `detection_noise` (0.4) | `Whole` | `Whole` or `MaskedPrimary`. Not final. |
-| `vetting_noise` (0.4) | `Whole` | `Whole`, `MaskedPrimary` or `MaskedBoth`. Not final. |
-| `variable_snr_min` (0.4) | 30.0 | Least white `snr` for the variable label; not finite and positive disables it. Not final. |
+| `detection_noise` (0.4) | `Whole` | `Whole` or `MaskedPrimary`. |
+| `vetting_noise` (0.4) | `MaskedBoth` | `Whole`, `MaskedPrimary` or `MaskedBoth`. |
+| `variable_snr_min` (0.4) | 30.0 | Least white `snr` for the variable label; not finite and positive disables it. |
 | `variable_min_events` (0.4) | 5 | Fewest good events for the variable label. |
+| `secondary_anywhere` (0.5) | `true` | Secondary eclipse at any phase on or off. |
+| `phase_locked` (0.5) | `true` | `PhaseLocked` on or off. |
+| `phase_locked_corr_min` (0.5) | 0.8 | Least correlation of the two parts. |
+| `phase_locked_amp_ratio_min` (0.5) | 0.5 | Least amplitude, as a share of the box depth. |
+| `phase_locked_min_cycles` (0.5) | 2.0 | Fewest periods in each part. |
+| `phase_locked_bins` (0.5) | 10 | Phase bins. |
+| `phase_locked_min_common_bins` (0.5) | 6 | Fewest bins filled in both parts. |
 
 Which data each version's rules and parameters were chosen on, and which data judged them, is in [validation](validation.md).
+
+## 11. Versions 0.4 and 0.5 in short
+
+**0.4** (`transit-core 0.4.0`; design note `docs/superpowers/specs/2026-12-09-engine-0.4-binaries-and-variables-design.md`). Two changes against 0.3: the masked noise factor for the binary checks (section 3) and the periodic-variable label (section 7). The defaults were chosen on already-seen data by rules written beforehand: `detection_noise` `Whole`, `vetting_noise` `MaskedBoth`, `variable_snr_min` 30. On the 50 known binaries of `binaries.csv` it identifies 36 as non-planets (0.3 recognised 32); the held-out criterion asks for 40, so 0.4 was not sent to the held-out test and the held-out data stay unused for 0.5.
+
+**0.5** (`transit-core 0.5.0`; design note `docs/superpowers/specs/2026-12-09-engine-0.5-secondary-anywhere-and-phase-locked-design.md`). Two binary checks (section 5): the secondary eclipse at any phase and `PhaseLocked`, which reads the curve before detrending (section 1). Their thresholds were fixed before the Rust code was written; only whether each is on was chosen, on already-seen data ([`validation/diagnosis/choice-0.5.md`](../validation/diagnosis/choice-0.5.md)): **both on**. With both, 43 of the 50 known binaries are identified as non-planets (0.4: 36), while recovered planets flagged stay 11 of 266, recovered injections flagged 2 of 867, and unflagged non-real signals on sectors 14 and 27 drop from 8 to 7. The note's limits apply: the rules were designed looking at those 50 binaries, so 43 is optimistic for new data, and a planet around a star whose variation is locked to its orbit would get `PhaseLocked` (no such planet is in the lists used). With both off, a report is the 0.4 report plus `null` fields.

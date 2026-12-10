@@ -147,8 +147,8 @@ impl Default for Params {
             vetting_noise: VettingNoise::MaskedBoth,
             variable_snr_min: 30.0,
             variable_min_events: 5,
-            secondary_anywhere: false,
-            phase_locked: false,
+            secondary_anywhere: true,
+            phase_locked: true,
             phase_locked_corr_min: 0.8,
             phase_locked_amp_ratio_min: 0.5,
             phase_locked_min_cycles: 2.0,
@@ -368,8 +368,8 @@ mod tests {
         assert_eq!(p.vetting_noise, VettingNoise::MaskedBoth);
         assert_eq!(p.variable_snr_min, 30.0);
         assert_eq!(p.variable_min_events, 5);
-        assert!(!p.secondary_anywhere);
-        assert!(!p.phase_locked);
+        assert!(p.secondary_anywhere);
+        assert!(p.phase_locked);
         assert_eq!(p.phase_locked_corr_min, 0.8);
         assert_eq!(p.phase_locked_amp_ratio_min, 0.5);
         assert_eq!(p.phase_locked_min_cycles, 2.0);
