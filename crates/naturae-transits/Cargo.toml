@@ -13,6 +13,8 @@ serde_json = "1.0.157"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 uuid = "1.29.3"
+# Already in the dependency tree (the protocol's dates); `status` prints a deadline.
+time = "0.3.55"
 # rustls only (ureq's default TLS provider and roots): no gzip, nothing asks for it.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 directories = "6.0.0"
@@ -39,5 +41,3 @@ keychain = ["dep:keyring"]
 # Exposes `fetch::Bucket::local` to the end-to-end harness.
 e2e = []
 
-[dev-dependencies]
-time = "0.3.55"

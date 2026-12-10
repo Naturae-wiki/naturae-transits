@@ -15,12 +15,17 @@
 //! * `cache/<assignment>/`: the downloaded light curves of a task that is
 //!   not yet analysed. Resuming re-reads them and checks their SHA-256 against
 //!   the digests the state recorded; a file that differs is downloaded again.
-//! * `claim.json`: written and flushed before a claim goes out, removed once
-//!   its answer is dealt with (a new assignment is in `state.json` first). One
-//!   left at start, with no entry added since, means the program stopped
-//!   around a claim: the volunteer is told that a star may stay reserved for
-//!   this computer until its deadline. The site cannot be asked which (see
-//!   `NOTES.md` next to this file for the change that would close the gap).
+//! * `claim.json`: written and flushed before a claim goes out, with the
+//!   claim's key (a random UUID the site stores with the assignment), and
+//!   removed once its answer is dealt with (a new assignment is in
+//!   `state.json` first). A claim that got no answer (the network, a gateway
+//!   error) keeps it, and the next claim is sent with the same key: the site
+//!   answers the same key with the same assignment while it is live, so a
+//!   lost answer costs nothing. One left at start, with no entry added
+//!   since, means the program stopped around a claim: the next claim is sent
+//!   with its key, so the star comes back here; then the stars the site
+//!   lists as held by this computer (`me.live`) that the state does not hold
+//!   are given back. See `NOTES.md` next to this file.
 //!
 //! When the site answers that computing is switched off (404 on a claim, or
 //! on the computer's own counts), a run with `--once`, `--max-tasks` or
@@ -324,14 +329,18 @@ pub struct Summary {
 /// removed once its answer is dealt with. One found at start means the
 /// program stopped around a claim. If no entry was added since (none that
 /// is not in `held`), the site may have handed out a star this computer does
-/// not know of: it stays reserved for it until its deadline. The site
-/// cannot be asked which (`me` gives counts only); see `NOTES.md`.
+/// not know of: the claim is sent again with `key`, which brings it back;
+/// a record without a key (an older version) cannot, and the stars the site
+/// lists as held are given back instead. See `NOTES.md`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct ClaimIntent {
     /// When the claim went out (Unix seconds).
     at: i64,
     /// The assignments held when it went out.
     held: Vec<Uuid>,
+    /// The claim's key (absent in records of older versions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<Uuid>,
 }
 
 /// The line `work` ends with, for the volunteer: what this run did and
@@ -839,6 +848,23 @@ fn backoff_seconds(failures: u32) -> u64 {
     BACKOFF_START.saturating_mul(1 << shift).min(BACKOFF_CAP)
 }
 
+/// A fresh claim key: a random UUID (version 4) from the standard library's
+/// randomly keyed hasher, so no other source of randomness is needed. It only
+/// has to differ from this computer's other keys.
+fn new_claim_key() -> Uuid {
+    use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut bytes = [0u8; 16];
+    for half in bytes.chunks_mut(8) {
+        let mut h = RandomState::new().build_hasher();
+        SystemTime::now().hash(&mut h);
+        std::process::id().hash(&mut h);
+        NEXT.fetch_add(1, Ordering::Relaxed).hash(&mut h);
+        half.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+
 /// A random number in `0..=max` (std only).
 fn random_upto(max: u64) -> u64 {
     use std::hash::{BuildHasher, Hasher, RandomState};
@@ -928,8 +954,13 @@ pub fn run_with(
         summary: Summary::default(),
         last_claim: None,
         barren: 0,
+        pending_key: None,
+        check_live: false,
     };
     worker.recover()?;
+    if worker.check_live && worker.pending_key.is_none() {
+        worker.give_back_unknown()?;
+    }
     let outcome = worker.turns();
     // Whatever happened, the state on disk is the state in memory.
     let saved = worker.save();
@@ -992,6 +1023,14 @@ struct Worker<'a> {
     last_claim: Option<Instant>,
     /// Tasks in a row that ended without a result sent (given back or dropped).
     barren: u32,
+    /// The key of a claim whose answer never came (the network, or a crash
+    /// of an earlier run): the next claim is sent with it again, so a star
+    /// the site handed out then comes back here instead of a new one.
+    pending_key: Option<Uuid>,
+    /// The previous run stopped around a claim: the stars the site counts as
+    /// held by this computer are checked, at start or, when there is a
+    /// pending key, once it is settled (see [`Worker::give_back_unknown`]).
+    check_live: bool,
 }
 
 impl Worker<'_> {
@@ -1139,17 +1178,31 @@ impl Worker<'_> {
                 .any(|e| !intent.held.contains(&e.task.id))
         });
         if !saved {
-            let when = intent.map_or_else(String::new, |i| {
+            self.check_live = true;
+            let when = intent.as_ref().map_or_else(String::new, |i| {
                 format!(
                     " ({} ago)",
                     minutes(u64::try_from(unix_now().saturating_sub(i.at)).unwrap_or(0))
                 )
             });
+            if let Some(key) = intent.and_then(|i| i.key) {
+                // The site keeps the claim under its key: asking again with
+                // it brings back the star it handed out, if any. The record
+                // stays until that answer comes.
+                say(&format!(
+                    "The last run stopped while it was asking naturae.wiki for a star{when}; \
+                     asking again with the same request, so a star the site handed out then \
+                     comes back to this computer."
+                ));
+                self.pending_key = Some(key);
+                return;
+            }
             say(&format!(
                 "The last run stopped while it was asking naturae.wiki for a star{when}. If \
-                 the site handed one out, this computer cannot tell which: that star stays \
-                 reserved for this computer until its deadline (usually two days) and then \
-                 goes to another volunteer. Nothing is lost and there is nothing to do."
+                 the site handed one out and lists it, it is given back now; a site that does \
+                 not list it keeps it reserved for this computer until its deadline (usually \
+                 two days), and then it goes to another volunteer. Nothing is lost and there \
+                 is nothing to do."
             ));
             self.summary.lost_claim = true;
         }
@@ -1157,10 +1210,11 @@ impl Worker<'_> {
     }
 
     /// Writes the record of a claim about to go out, flushed to disk.
-    fn write_intent(&self) -> Result<()> {
+    fn write_intent(&self, key: Uuid) -> Result<()> {
         let intent = ClaimIntent {
             at: unix_now(),
             held: self.state.entries.iter().map(|e| e.task.id).collect(),
+            key: Some(key),
         };
         let json = serde_json::to_vec(&intent).context("encoding the claim record")?;
         write_atomic(&self.dirs.root, INTENT_FILE, &json)
@@ -1537,6 +1591,41 @@ impl Worker<'_> {
         Ok(())
     }
 
+    /// Gives back, as `stopped`, every star the site counts as held by this
+    /// computer that the state does not hold: one handed out to a run that
+    /// stopped before it could keep it. Asked once, only when the previous
+    /// run stopped around a claim (`claim.json` was left): at start, or, when
+    /// that claim is asked again with its key, once the answer came (so the
+    /// star it brings back is kept, not given back). Not at every start: a
+    /// second `work` with the same connection and another `--state-dir`
+    /// would lose its stars. An answer that does not come, and a site older
+    /// than the list, change nothing.
+    fn give_back_unknown(&mut self) -> Result<()> {
+        self.check_live = false;
+        let Ok(me) = self.api.me() else {
+            return Ok(());
+        };
+        for live in me.live {
+            if self.entry_index(live.id).is_some() {
+                continue;
+            }
+            say(&format!(
+                "giving back TIC {}: the site counts it as held by this computer, but this \
+                 computer has no record of it (an earlier run stopped before keeping it)",
+                live.tic
+            ));
+            match self.api.release(live.id, ReleaseReason::Stopped) {
+                Ok(()) => self.summary.released += 1,
+                Err(error) => {
+                    if matches!(classify(&error), Class::Stop) {
+                        return Err(user_error(error));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A result was answered 404 this turn. The site gives that answer both
     /// when computing is switched off and when it does not know the
     /// assignment, and only the second is a reason to delete finished work.
@@ -1617,10 +1706,17 @@ impl Worker<'_> {
                 return Ok(Claimed::Some);
             }
             // On disk before the claim leaves, gone once its answer is dealt
-            // with: a crash in between is known at the next start.
-            self.write_intent()?;
-            let next = self.claim_one(turn);
-            self.clear_intent();
+            // with: a crash in between is known at the next start, and the
+            // claim is sent again with the same key.
+            let key = *self.pending_key.get_or_insert_with(new_claim_key);
+            self.write_intent(key)?;
+            let next = self.claim_one(turn, key);
+            if self.pending_key.is_none() {
+                self.clear_intent();
+                if self.check_live {
+                    self.give_back_unknown()?;
+                }
+            }
             if let Some(claimed) = next? {
                 return Ok(claimed);
             }
@@ -1629,12 +1725,20 @@ impl Worker<'_> {
 
     /// Asks for one star and deals with the answer. `None`: one was taken,
     /// ask for another.
-    fn claim_one(&mut self, turn: &mut Turn) -> Result<Option<Claimed>> {
+    fn claim_one(&mut self, turn: &mut Turn, key: Uuid) -> Result<Option<Claimed>> {
         let answer = self.api.claim(&ClaimRequest {
             client: client_info(),
+            claim_key: Some(key),
         });
         if answer.is_ok() {
             turn.answered = true;
+        }
+        // An answer settles the key. No answer, or one that may hide a claim
+        // the site made (a timeout, a gateway error), keeps it for the next
+        // claim: the same key gets the same star back.
+        let lost = matches!(&answer, Err(e) if matches!(classify(e), Class::Retry(_)));
+        if !lost {
+            self.pending_key = None;
         }
         let task = match answer {
             Ok(response) => match response.task {
@@ -1692,6 +1796,10 @@ impl Worker<'_> {
         }
         // The assignment goes to disk before anything else is done or said.
         let id = task.id;
+        if self.entry_index(id).is_some() {
+            // Asked again with a key whose first answer did arrive.
+            return Ok(None);
+        }
         self.state.entries.push(Entry {
             task,
             stage: Stage::Claimed,
@@ -2395,6 +2503,19 @@ mod tests {
         /// A file whose presence each claim records in `seen_intent`.
         watch: RefCell<Option<PathBuf>>,
         seen_intent: RefCell<Vec<bool>>,
+        /// The key each claim carried.
+        claim_keys: RefCell<Vec<Option<Uuid>>>,
+        /// What the site answered each key with: the same key again gets the
+        /// same answer, as on the real site while the assignment is live.
+        keyed: RefCell<HashMap<Uuid, ClaimResponse>>,
+        /// The next answered claim is lost on the way back (the site keeps
+        /// it under its key; the program sees a network error).
+        lose_next_answer: std::cell::Cell<bool>,
+        /// The next answered claim kills the program before it can keep it
+        /// (a panic, after the site kept it under its key).
+        crash_on_next_answer: std::cell::Cell<bool>,
+        /// The assignments the site counts as held by this computer (`me`).
+        live: RefCell<Vec<transit_protocol::LiveAssignment>>,
     }
 
     impl Fake {
@@ -2454,18 +2575,37 @@ mod tests {
         fn link_poll(&self, _: &str) -> Result<transit_protocol::LinkGranted, ApiError> {
             unimplemented!()
         }
-        fn claim(&self, _: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
+        fn claim(&self, req: &ClaimRequest) -> Result<ClaimResponse, ApiError> {
             self.calls.borrow_mut().push(Call::Claim);
+            self.claim_keys.borrow_mut().push(req.claim_key);
             if let Some(path) = &*self.watch.borrow() {
                 self.seen_intent.borrow_mut().push(path.exists());
             }
-            self.claims
+            if let Some(key) = req.claim_key
+                && let Some(again) = self.keyed.borrow().get(&key)
+            {
+                return Ok(again.clone());
+            }
+            let answer = self
+                .claims
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or(Ok(ClaimResponse {
                     task: None,
                     retry_after: Some(900),
-                }))
+                }));
+            if let (Some(key), Ok(response)) = (req.claim_key, &answer)
+                && response.task.is_some()
+            {
+                self.keyed.borrow_mut().insert(key, response.clone());
+            }
+            if answer.is_ok() && self.lose_next_answer.replace(false) {
+                return Err(ApiError::Network("connection reset".into()));
+            }
+            if answer.is_ok() && self.crash_on_next_answer.replace(false) {
+                panic!("the program dies before it keeps the answer");
+            }
+            answer
         }
         fn submit(&self, id: Uuid, sub: &ResultSubmission) -> Result<ResultReceipt, ApiError> {
             self.calls
@@ -2501,6 +2641,7 @@ mod tests {
                 signals: 0,
                 experimental: true,
                 campaigns: Vec::new(),
+                live: self.live.borrow().clone(),
             })
         }
         fn unlink(&self) -> Result<(), ApiError> {
@@ -4173,9 +4314,14 @@ mod tests {
     }
 
     fn put_intent(dir: &TempDir, held: &[Uuid]) {
+        put_keyed_intent(dir, held, None);
+    }
+
+    fn put_keyed_intent(dir: &TempDir, held: &[Uuid], key: Option<Uuid>) {
         let intent = ClaimIntent {
             at: unix_now() - 600,
             held: held.to_vec(),
+            key,
         };
         write_atomic(
             &dir.state(),
@@ -4199,12 +4345,17 @@ mod tests {
         assert!(!summary.lost_claim);
     }
 
+    fn intent_key(dir: &TempDir) -> Option<Uuid> {
+        let bytes = std::fs::read(intent_path(dir)).ok()?;
+        serde_json::from_slice::<ClaimIntent>(&bytes).ok()?.key
+    }
+
     #[test]
     fn the_claim_intent_goes_whatever_the_answer() {
+        // Any answer the site gave: the claim is settled.
         for answer in [
-            Err(ApiError::Network("down".into())),
-            Err(http(503, "{}")),
             Err(http(404, "{}")),
+            Err(http(409, r#"{"error":"engine_mismatch"}"#)),
         ] {
             let dir = TempDir::new("intent-answers");
             let stub = bucket_stub(Reply::ok(fixture()));
@@ -4222,6 +4373,187 @@ mod tests {
         let _ = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
         assert_eq!(fake.releases().len(), 1);
         assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_claim_whose_answer_may_be_lost_keeps_its_key() {
+        // No answer, or one that may hide a claim the site made: the record
+        // stays, with its key, for the next claim or the next start.
+        for answer in [Err(ApiError::Network("down".into())), Err(http(503, "{}"))] {
+            let dir = TempDir::new("intent-kept");
+            let stub = bucket_stub(Reply::ok(fixture()));
+            let fake = Fake::default();
+            fake.claims.borrow_mut().push_back(answer);
+            let _ = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+            let sent = fake.claim_keys.borrow()[0];
+            assert!(sent.is_some());
+            assert_eq!(intent_key(&dir), sent);
+        }
+    }
+
+    #[test]
+    fn each_claim_carries_a_new_key_written_down_before_it_goes_out() {
+        let dir = TempDir::new("intent-keys");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        fake.give(&task(&[1]));
+        fake.give(&task(&[1]));
+        let mut s = settings(&dir);
+        s.once = false;
+        s.max_tasks = Some(2);
+        let (result, _) = run_loop(&fake, &stub, &s, 10, &|| {});
+        assert_eq!(result.unwrap().sent, 2);
+        let keys = fake.claim_keys.borrow().clone();
+        assert!(keys.len() >= 2, "{keys:?}");
+        assert!(keys.iter().all(Option::is_some), "{keys:?}");
+        assert_ne!(keys[0], keys[1]);
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_lost_claim_answer_is_asked_again_with_the_same_key() {
+        let dir = TempDir::new("intent-lost-answer");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        // The site hands out `t`, and its answer never arrives.
+        fake.lose_next_answer.set(true);
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 5, &|| {});
+        let summary = result.unwrap();
+        assert_eq!(summary.sent, 1);
+        let keys = fake.claim_keys.borrow().clone();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert_eq!(keys[0], keys[1]);
+        // The very assignment the site made is the one done and sent.
+        assert_eq!(fake.submissions()[0].0, t.id);
+        assert!(fake.releases().is_empty());
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_crash_between_the_answer_and_the_state_write_is_picked_up_at_the_next_start() {
+        let dir = TempDir::new("intent-crash");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        fake.crash_on_next_answer.set(true);
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_loop(&fake, &stub, &settings(&dir), 5, &|| {})
+        }));
+        assert!(died.is_err());
+        // The site holds `t` for this computer; the program kept nothing of it.
+        let key = fake.claim_keys.borrow()[0];
+        assert!(key.is_some());
+        assert_eq!(intent_key(&dir), key);
+        let saved: State =
+            serde_json::from_slice(&std::fs::read(dir.state().join("state.json")).unwrap())
+                .unwrap();
+        assert!(saved.entries.is_empty());
+        fake.live
+            .borrow_mut()
+            .push(transit_protocol::LiveAssignment {
+                id: t.id,
+                tic: t.tic,
+                campaign: t.campaign.clone(),
+                deadline: t.deadline,
+            });
+
+        // The next start asks again with the same key and does that star.
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 5, &|| {});
+        let summary = result.unwrap();
+        assert_eq!(summary.sent, 1);
+        assert!(!summary.lost_claim);
+        let keys = fake.claim_keys.borrow().clone();
+        assert_eq!(keys, vec![key, key]);
+        assert_eq!(fake.submissions()[0].0, t.id);
+        // Not given back: it is the star the program now works on.
+        assert!(fake.releases().is_empty(), "{:?}", fake.releases());
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_key_the_site_answers_with_no_task_is_forgotten() {
+        let dir = TempDir::new("intent-key-over");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        put_state(&dir.state(), &[]);
+        let key = Uuid::from_u128(0x6f1c_2a4e);
+        put_keyed_intent(&dir, &[], Some(key));
+        let fake = Fake::default();
+        let (result, _) = run_loop(&fake, &stub, &settings(&dir), 1, &|| {});
+        assert!(!result.unwrap().lost_claim);
+        assert_eq!(fake.claim_keys.borrow()[0], Some(key));
+        assert!(!intent_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_live_assignment_this_computer_does_not_hold_is_given_back_at_start() {
+        let dir = TempDir::new("live-unknown");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let held = task(&[1]);
+        let lost = task(&[1]);
+        put_state(&dir.state(), &[entry(&held, Stage::Claimed)]);
+        // The last run stopped around a claim (a record of an older version,
+        // without a key: nothing to ask again).
+        put_intent(&dir, &[held.id]);
+        let fake = Fake::default();
+        for t in [&held, &lost] {
+            fake.live
+                .borrow_mut()
+                .push(transit_protocol::LiveAssignment {
+                    id: t.id,
+                    tic: t.tic,
+                    campaign: t.campaign.clone(),
+                    deadline: t.deadline,
+                });
+        }
+        let summary = run_once(&fake, &stub, &settings(&dir)).unwrap();
+        assert_eq!(fake.releases(), vec![(lost.id, ReleaseReason::Stopped)]);
+        assert_eq!(summary.released, 1);
+        // The star it holds is done as usual.
+        assert_eq!(summary.sent, 1);
+        assert_eq!(fake.submissions()[0].0, held.id);
+        // Without a record of a claim cut short, the list is not even asked for.
+        let dir = TempDir::new("live-unasked");
+        put_state(&dir.state(), &[entry(&held, Stage::Claimed)]);
+        let fake = Fake::default();
+        fake.live
+            .borrow_mut()
+            .push(transit_protocol::LiveAssignment {
+                id: lost.id,
+                tic: lost.tic,
+                campaign: lost.campaign.clone(),
+                deadline: lost.deadline,
+            });
+        run_once(&fake, &stub, &settings(&dir)).unwrap();
+        assert_eq!(fake.me_count(), 0);
+        assert!(fake.releases().is_empty());
+    }
+
+    #[test]
+    fn a_site_without_the_live_list_or_without_an_answer_changes_nothing_at_start() {
+        // `me` failing at start (computing off, the network) is no reason to stop.
+        for answer in [Err(http(404, "{}")), Err(ApiError::Network("down".into()))] {
+            let dir = TempDir::new("live-none");
+            let stub = bucket_stub(Reply::ok(fixture()));
+            put_state(&dir.state(), &[]);
+            put_intent(&dir, &[]);
+            let t = task(&[1]);
+            let fake = Fake::with_task(&t);
+            fake.mes.borrow_mut().push_back(answer);
+            let summary = run_once(&fake, &stub, &settings(&dir)).unwrap();
+            assert_eq!(fake.me_count(), 1);
+            assert_eq!(summary.sent, 1);
+            assert!(fake.releases().is_empty());
+        }
+        // An old site: no `live` at all.
+        let dir = TempDir::new("live-old");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        put_state(&dir.state(), &[]);
+        put_intent(&dir, &[]);
+        let fake = Fake::with_task(&task(&[1]));
+        assert_eq!(run_once(&fake, &stub, &settings(&dir)).unwrap().sent, 1);
+        assert_eq!(fake.me_count(), 1);
+        assert!(fake.releases().is_empty());
     }
 
     #[test]

@@ -572,6 +572,7 @@ mod tests {
     fn claim_request() -> ClaimRequest {
         ClaimRequest {
             client: client_info(),
+            claim_key: None,
         }
     }
 

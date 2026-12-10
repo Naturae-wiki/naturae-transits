@@ -1,0 +1,8 @@
+{
+  "client": {
+    "client": "naturae-transits 0.2.0",
+    "engine": "transit-core 0.4.0",
+    "platform": "macos-aarch64"
+  },
+  "claim_key": "6f1c2a4e-0000-4000-8000-000000000003"
+}

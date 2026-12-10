@@ -124,7 +124,35 @@ fn golden_link_granted() {
 
 #[test]
 fn golden_claim_request() {
-    golden("claim_request", &ClaimRequest { client: client() });
+    // Without a key: the message of programs older than the key, unchanged.
+    golden(
+        "claim_request",
+        &ClaimRequest {
+            client: client(),
+            claim_key: None,
+        },
+    );
+}
+
+#[test]
+fn golden_claim_request_with_key() {
+    golden(
+        "claim_request_with_key",
+        &ClaimRequest {
+            client: client(),
+            claim_key: Some(uuid("6f1c2a4e-0000-4000-8000-000000000003")),
+        },
+    );
+}
+
+#[test]
+fn claim_request_without_key_reads_as_none() {
+    let old = r#"{"client":{"client":"naturae-transits 0.1.0","engine":"transit-core 0.4.0","platform":"linux-x86_64"}}"#;
+    let parsed: ClaimRequest = serde_json::from_str(old).unwrap();
+    assert_eq!(parsed.claim_key, None);
+    // And a request without a key is written without the field.
+    let text = serde_json::to_string(&parsed).unwrap();
+    assert!(!text.contains("claim_key"), "{text}");
 }
 
 #[test]
@@ -198,8 +226,39 @@ fn golden_me() {
                 tasks: 100,
                 done: 40,
             }],
+            live: vec![LiveAssignment {
+                id: uuid("5a1e0000-0000-4000-8000-000000000001"),
+                tic: 261136679,
+                campaign: "known-planets-test-1".into(),
+                deadline: datetime!(2026-12-12 10:00:00 UTC),
+            }],
         },
     );
+}
+
+#[test]
+fn me_without_live_reads_as_empty() {
+    // The answer of a site older than `live`.
+    let mut value = serde_json::to_value(MeResponse {
+        device: MeDevice {
+            id: uuid("0b6f0000-0000-4000-8000-000000000002"),
+            label: "e2e".into(),
+            scope: Scope::Volunteer,
+        },
+        account: MeAccount { name: "A".into() },
+        stars_analysed: 0,
+        results_pending: 0,
+        results_agreed: 0,
+        results_outvoted: 0,
+        signals: 0,
+        experimental: false,
+        campaigns: vec![],
+        live: vec![],
+    })
+    .unwrap();
+    value.as_object_mut().unwrap().remove("live");
+    let parsed: MeResponse = serde_json::from_value(value).unwrap();
+    assert!(parsed.live.is_empty());
 }
 
 fn campaign() -> CampaignFile {

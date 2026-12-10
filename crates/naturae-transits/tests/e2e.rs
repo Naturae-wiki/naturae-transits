@@ -46,6 +46,7 @@ fn test_client() -> ClientInfo {
 fn raw_claim(w: &World, token: &str) -> ClaimResponse {
     let body = serde_json::to_string(&ClaimRequest {
         client: test_client(),
+        claim_key: None,
     })
     .unwrap();
     let answer = http(

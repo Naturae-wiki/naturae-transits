@@ -1,5 +1,14 @@
 # Notes on `work.rs`: a claim whose answer is lost
 
+**Status:** done. Both parts below are in the protocol crate, the site
+(migration `0013_compute_claim_key.sql`) and this program. What the program
+does differs from the plan in one point: it asks for `me.live` only when the
+previous run stopped around a claim (a `claim.json` was left), not at every
+start. At every start it would also give back the stars of a second `work`
+run with the same connection and another `--state-dir`, and a lost work
+folder without a `claim.json` is rare. The text below is the plan as it was
+written.
+
 ## The gap
 
 A claim is one request: the site picks a star, inserts an assignment

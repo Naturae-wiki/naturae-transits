@@ -358,6 +358,28 @@ pub fn status(
             me.campaigns.len() - MAX_CAMPAIGNS_SHOWN
         )?;
     }
+    if !me.live.is_empty() {
+        writeln!(
+            out,
+            "Held by this computer on the site: {} star{}",
+            me.live.len(),
+            if me.live.len() == 1 { "" } else { "s" }
+        )?;
+        for live in me.live.iter().take(MAX_CAMPAIGNS_SHOWN) {
+            let d = live.deadline.to_offset(time::UtcOffset::UTC);
+            writeln!(
+                out,
+                "  TIC {} ({}), until {}-{:02}-{:02} {:02}:{:02} UTC",
+                live.tic,
+                plain(&live.campaign),
+                d.year(),
+                u8::from(d.month()),
+                d.day(),
+                d.hour(),
+                d.minute()
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -385,7 +407,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    use transit_protocol::{CampaignProgress, MeAccount, MeDevice, MeResponse};
+    use transit_protocol::{CampaignProgress, LiveAssignment, MeAccount, MeDevice, MeResponse};
     use uuid::Uuid;
 
     use super::*;
@@ -883,8 +905,46 @@ mod tests {
                 tasks: 100,
                 done: 40,
             }],
+            live: Vec::new(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn status_lists_the_stars_the_site_counts_as_held() {
+        let mut me: MeResponse = serde_json::from_str(&me(true)).unwrap();
+        me.live = vec![LiveAssignment {
+            id: Uuid::nil(),
+            tic: 261136679,
+            campaign: "known-planets-\u{1b}[2J".into(),
+            deadline: time::OffsetDateTime::from_unix_timestamp(1_797_069_600).unwrap(),
+        }];
+        let stub = stub_for(
+            "/api/v1/compute/me",
+            Reply::ok(serde_json::to_string(&me).unwrap()),
+        );
+        let mut out = Vec::new();
+        status(&api_with_token(&stub), None, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("Held by this computer on the site: 1 star"),
+            "{out}"
+        );
+        assert!(
+            out.contains("TIC 261136679 (known-planets-[2J), until 2026-12-12 10:00 UTC"),
+            "{out}"
+        );
+        assert!(!out.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn status_says_nothing_of_held_stars_when_the_site_lists_none() {
+        // A site older than the list, or a computer that holds nothing.
+        let stub = stub_for("/api/v1/compute/me", Reply::ok(me(true)));
+        let mut out = Vec::new();
+        status(&api_with_token(&stub), None, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("Held by this computer"), "{out}");
     }
 
     #[test]

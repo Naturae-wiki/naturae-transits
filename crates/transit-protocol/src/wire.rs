@@ -110,6 +110,13 @@ impl fmt::Debug for LinkGranted {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClaimRequest {
     pub client: ClientInfo,
+    /// Chosen by the program (a random UUID) and written to disk before the
+    /// request is sent. The same key from the same computer gets the same
+    /// assignment back while it is live, and no task once it is over, so a
+    /// claim whose answer was lost can be asked again safely. Absent in the
+    /// requests of older programs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_key: Option<Uuid>,
 }
 
 /// A task, or none and when to ask again.
@@ -205,6 +212,21 @@ pub struct MeResponse {
     pub signals: u64,
     pub experimental: bool,
     pub campaigns: Vec<CampaignProgress>,
+    /// This computer's assignments that are neither submitted nor released
+    /// and whose deadline is ahead. Empty from sites older than the field.
+    #[serde(default)]
+    pub live: Vec<LiveAssignment>,
+}
+
+/// An assignment the site counts as held by the calling computer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveAssignment {
+    /// The assignment's id.
+    pub id: Uuid,
+    pub tic: u64,
+    pub campaign: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub deadline: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
