@@ -1,7 +1,8 @@
 //! The volunteer client of naturae.wiki: connecting a computer (`link`),
 //! keeping its token (`token`), talking to the coordinator (`api`), fetching
-//! light curves (`fetch`, `mast`) and the work loop (`work`). The command
-//! line (`naturae-transits`) uses it; so will the desktop app.
+//! light curves (`fetch`, `mast`) and the work loop (`work`), which reports
+//! what it does as typed events (`events`). The command line
+//! (`naturae-transits`) uses it; so will the desktop app.
 
 pub mod api;
 pub mod events;

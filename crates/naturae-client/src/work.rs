@@ -72,13 +72,16 @@ use serde::{Deserialize, Serialize};
 use transit_core::Params;
 use transit_core::analyze::analyze;
 use transit_protocol::{
-    ClaimRequest, ErrorCode, FileDigest, Refusal, ReleaseReason, ResultSubmission, Task, TaskSpec,
-    check_submission, parse_envelope, sha256_hex, valid_light_curve_key,
+    ClaimRequest, ErrorCode, FileDigest, ReceiptStatus, Refusal, ReleaseReason, ResultSubmission,
+    Task, TaskSpec, check_submission, parse_envelope, sha256_hex, valid_light_curve_key,
 };
 use uuid::Uuid;
 
-use crate::api::{ApiError, Coordinator, UpdateRequired, client_info, plain, user_error};
-use crate::events::Event;
+use crate::api::{ApiError, Coordinator, UpdateRequired, classify_stop, client_info, plain};
+use crate::events::{
+    DropCause, Event, GiveBackCause, LoopError, ReceiptKind, TaskBrief, WaitReason, minutes,
+    plural, star,
+};
 use crate::fetch::{self, Bucket, Limits};
 
 /// Version of `state.json`.
@@ -605,9 +608,7 @@ impl Lock {
             .with_context(|| format!("opening {}", path.display()))?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                bail!("another `naturae-transits work` is running with this state directory")
-            }
+            Err(std::fs::TryLockError::WouldBlock) => Err(LoopError::Busy.into_anyhow()),
             Err(std::fs::TryLockError::Error(e)) => {
                 Err(e).with_context(|| format!("locking {}", path.display()))
             }
@@ -725,7 +726,8 @@ fn downloaded_consistent(e: &Entry) -> bool {
 /// One downloaded light curve, in memory.
 struct Loaded {
     digest: FileDigest,
-    data: Vec<u8>,
+    /// Shared with the `Downloaded` event: the front end gets the very bytes.
+    data: Arc<[u8]>,
 }
 
 /// Why an analysis produced nothing to send.
@@ -757,7 +759,7 @@ pub fn default_engine() -> Engine {
 /// Runs `engine` on `loaded` and builds the submission, checked against
 /// the task the way the server will check it.
 fn analyse(engine: &Engine, task: &Task, missing: &[u16], loaded: &[Loaded]) -> Analysed {
-    let slices: Vec<&[u8]> = loaded.iter().map(|l| l.data.as_slice()).collect();
+    let slices: Vec<&[u8]> = loaded.iter().map(|l| &*l.data).collect();
     let started = Instant::now();
     let json = engine(&slices).map_err(Failure::Engine)?;
     let sub = ResultSubmission {
@@ -871,20 +873,6 @@ fn random_upto(max: u64) -> u64 {
     RandomState::new().build_hasher().finish() % (max + 1)
 }
 
-fn minutes(seconds: u64) -> String {
-    if seconds >= 3600 {
-        format!("{:.1} hours", seconds as f64 / 3600.0)
-    } else if seconds >= 90 {
-        format!("{} minutes", seconds.div_ceil(60))
-    } else {
-        format!("{seconds} seconds")
-    }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 /// Longest one analysis may run before the program stops (the attempt is
 /// recorded first, so the next start counts it).
 pub const ANALYSIS_LIMIT: Duration = Duration::from_secs(2 * 3600);
@@ -935,11 +923,22 @@ pub fn run(
         observer: &print_line,
         thread_start: None,
     };
-    run_with(api, bucket, s, stop, &hooks)
+    run_with(api, bucket, s, stop, &hooks).map_err(LoopError::into_anyhow)
 }
 
-/// [`run`] with the time and the engine chosen by the caller.
+/// [`run`] with the time, the engine and the observer chosen by the caller,
+/// and a typed error.
 pub fn run_with(
+    api: &dyn Coordinator,
+    bucket: &Bucket,
+    s: &Settings,
+    stop: &AtomicBool,
+    hooks: &Hooks<'_>,
+) -> Result<Summary, LoopError> {
+    run_inner(api, bucket, s, stop, hooks).map_err(LoopError::from_anyhow)
+}
+
+fn run_inner(
     api: &dyn Coordinator,
     bucket: &Bucket,
     s: &Settings,
@@ -972,6 +971,11 @@ pub fn run_with(
         check_live: false,
     };
     worker.recover()?;
+    worker.tell(Event::Recovered {
+        held: worker.state.entries.len(),
+        waiting: worker.pending_results().len(),
+        lost_claim: worker.summary.lost_claim,
+    });
     if worker.check_live {
         worker.give_back_unknown()?;
     }
@@ -1004,6 +1008,8 @@ struct Turn {
     answered: bool,
     /// The longest `Retry-After` an error carried.
     retry_after: Option<u32>,
+    /// Why the first failure of this turn happened.
+    why: Option<WaitReason>,
     /// The server said there is nothing to do, and when to ask again.
     idle: Option<u64>,
 }
@@ -1014,9 +1020,10 @@ impl Turn {
         self.worked = true;
     }
 
-    fn fail(&mut self, retry_after: Option<u32>) {
+    fn fail(&mut self, why: WaitReason, retry_after: Option<u32>) {
         self.failed = true;
         self.retry_after = self.retry_after.max(retry_after);
+        self.why.get_or_insert(why);
     }
 }
 
@@ -1150,10 +1157,12 @@ impl Worker<'_> {
                     Refused::Engine(e) => format!("it needs engine {e}"),
                     Refused::Other(w) => w,
                 };
-                self.note(&format!(
-                    "dropping a saved task for TIC {}: {why}",
-                    entry.task.tic
-                ));
+                self.tell(Event::GaveBack {
+                    id,
+                    tic: entry.task.tic,
+                    reason: ReleaseReason::RefusedTask,
+                    why: GiveBackCause::SavedTaskRefused(why),
+                });
                 // Best effort: a server that cannot be reached will take it back at its deadline.
                 let _ = self.give_back(id, ReleaseReason::RefusedTask);
                 continue;
@@ -1310,7 +1319,9 @@ impl Worker<'_> {
         let mut failures = 0u32;
         loop {
             if self.stopping() {
-                self.note("stopping; the work in progress is saved for the next start");
+                self.tell(Event::Stopping {
+                    after_current: false,
+                });
                 self.summary.stopped = Stopped::Interrupted;
                 return Ok(());
             }
@@ -1329,10 +1340,7 @@ impl Worker<'_> {
             {
                 self.not_counted(turn.held)?;
                 if self.s.limit().is_some() || self.s.no_wait {
-                    self.note(
-                        "computing is switched off on naturae.wiki at the moment; nothing more \
-                         is taken and the finished work is kept here. Try again later.",
-                    );
+                    self.tell(Event::ComputeOff { ending: true });
                     self.summary.stopped = Stopped::ComputeOff;
                     return Ok(());
                 }
@@ -1352,24 +1360,29 @@ impl Worker<'_> {
                 let base = (self.hooks.jitter)(backoff_seconds(failures)).max(MIN_WAIT);
                 let asked = u64::from(turn.retry_after.unwrap_or(0)).min(RETRY_MAX);
                 let seconds = base.max(asked);
-                self.note(&format!(
-                    "could not go on just now; trying again in {}",
-                    minutes(seconds)
-                ));
+                // A result kept back (404) with nothing else failing: the
+                // site's answer is the reason.
+                let why = turn.why.unwrap_or(WaitReason::Server(404));
+                self.tell(Event::Waiting { why, seconds });
                 Some(seconds)
             } else {
                 failures = 0;
                 match turn.idle {
-                    Some(_) if !turn.worked && self.s.no_wait && self.state.entries.is_empty() => {
-                        self.note("no star to search right now; ending (--no-wait)");
+                    Some(seconds)
+                        if !turn.worked && self.s.no_wait && self.state.entries.is_empty() =>
+                    {
+                        self.tell(Event::NoStar {
+                            retry_in: Duration::from_secs(seconds),
+                            ending: true,
+                        });
                         self.summary.stopped = Stopped::NoWork;
                         return Ok(());
                     }
                     Some(seconds) if !turn.worked => {
-                        self.note(&format!(
-                            "no star to search right now; asking again in {}",
-                            minutes(seconds)
-                        ));
+                        self.tell(Event::NoStar {
+                            retry_in: Duration::from_secs(seconds),
+                            ending: false,
+                        });
                         Some(seconds)
                     }
                     // Something was done: the next turn sends it and asks again.
@@ -1400,7 +1413,7 @@ impl Worker<'_> {
     /// sent, nothing taken, finished results stay as they are), until the
     /// site answers again or the volunteer stops the program.
     fn wait_while_paused(&mut self) -> Result<()> {
-        self.note("Computing is paused on naturae.wiki; waiting");
+        self.tell(Event::ComputeOff { ending: false });
         let mut asked = 0u32;
         loop {
             asked = asked.saturating_add(1);
@@ -1411,12 +1424,12 @@ impl Worker<'_> {
             }
             match self.api.me() {
                 Ok(_) => {
-                    self.note("Computing is back on naturae.wiki; going on");
+                    self.tell(Event::ComputeBack);
                     return Ok(());
                 }
                 Err(error) => {
                     if let Class::Stop = classify(&error) {
-                        return Err(user_error(error));
+                        return Err(stop_error(&error));
                     }
                     // Still off, or out of reach: keep waiting.
                 }
@@ -1459,10 +1472,11 @@ impl Worker<'_> {
             {
                 Ok(sub) => sub,
                 Err(e) => {
-                    self.note(&format!(
-                        "a saved result cannot be read ({}); keeping it as .refused",
-                        plain(&format!("{e:#}"))
-                    ));
+                    self.tell(Event::Dropped {
+                        id,
+                        tic: self.entry_index(id).map(|i| self.state.entries[i].task.tic),
+                        why: DropCause::Unreadable(plain(&format!("{e:#}"))),
+                    });
                     keep_aside(&path, "refused")?;
                     self.forget(id)?;
                     self.dropped();
@@ -1485,13 +1499,10 @@ impl Worker<'_> {
                 continue;
             };
             let tic = Some(task.tic);
+            let dropped = |why| Event::Dropped { id, tic, why };
             // The file is checked once more against its task before it leaves.
             if let Err(refusal) = self_check(&task, &sub) {
-                self.note(&format!(
-                    "a saved result for {} fails the checks ({}); keeping it as .refused",
-                    star(tic, id),
-                    refusal.code()
-                ));
+                self.tell(dropped(DropCause::FailsChecks(refusal.code().to_string())));
                 keep_aside(&path, "refused")?;
                 self.give_back(id, ReleaseReason::Stopped)?;
                 self.forget(id)?;
@@ -1500,7 +1511,7 @@ impl Worker<'_> {
                 continue;
             }
             match self.api.submit(id, &sub) {
-                Ok(_) => {
+                Ok(receipt) => {
                     let signals = parse_envelope(&sub.report).map_or(0, |e| e.signals());
                     self.forget(id)?;
                     remove_sent(&path)?;
@@ -1508,26 +1519,26 @@ impl Worker<'_> {
                     self.summary.signals += signals as u64;
                     self.barren = 0;
                     turn.progress = true;
-                    self.note(&format!("sent result for {}", star(tic, id)));
+                    self.tell(Event::Sent {
+                        id,
+                        tic: task.tic,
+                        status: match receipt.status {
+                            ReceiptStatus::Accepted => ReceiptKind::Accepted,
+                            ReceiptStatus::Duplicate => ReceiptKind::Duplicate,
+                        },
+                    });
                 }
                 Err(error) => match classify(&error) {
-                    Class::Stop => return Err(user_error(error)),
+                    Class::Stop => return Err(stop_error(&error)),
                     Class::Gone => {
-                        self.note(&format!(
-                            "the site no longer wants the result for {}; dropped it",
-                            star(tic, id)
-                        ));
+                        self.tell(dropped(DropCause::Gone));
                         self.forget(id)?;
                         remove_sent(&path)?;
                         self.dropped();
                         turn.progress = true;
                     }
                     Class::Conflict => {
-                        self.note(&format!(
-                            "the site already has a different result for {}; kept the file \
-                             as .conflict",
-                            star(tic, id)
-                        ));
+                        self.tell(dropped(DropCause::Conflict));
                         self.forget(id)?;
                         keep_aside(&path, "conflict")?;
                         self.dropped();
@@ -1551,21 +1562,14 @@ impl Worker<'_> {
                         break;
                     }
                     Class::TooLarge => {
-                        self.note(&format!(
-                            "the site found the result for {} too large; dropped it",
-                            star(tic, id)
-                        ));
+                        self.tell(dropped(DropCause::TooLarge));
                         self.forget(id)?;
                         remove_sent(&path)?;
                         self.dropped();
                         turn.progress = true;
                     }
                     Class::Refused(reason) => {
-                        self.note(&format!(
-                            "the site refused the result for {} ({reason}); this is a bug in \
-                             this program; kept the file as .refused",
-                            star(tic, id)
-                        ));
+                        self.tell(dropped(DropCause::Refused(reason)));
                         self.forget(id)?;
                         keep_aside(&path, "refused")?;
                         self.dropped();
@@ -1577,7 +1581,7 @@ impl Worker<'_> {
                             star(tic, id),
                             plain(&error.to_string())
                         ));
-                        turn.fail(after);
+                        turn.fail(wait_reason(&error), after);
                         break;
                     }
                 },
@@ -1607,7 +1611,7 @@ impl Worker<'_> {
         match self.api.release(id, reason) {
             Ok(()) => {}
             Err(error) => match classify(&error) {
-                Class::Stop => return Err(user_error(error)),
+                Class::Stop => return Err(stop_error(&error)),
                 Class::Gone | Class::NotFound => {}
                 _ => self.note("could not tell the site; it takes the star back at its deadline"),
             },
@@ -1635,16 +1639,17 @@ impl Worker<'_> {
             if self.entry_index(live.id).is_some() {
                 continue;
             }
-            self.note(&format!(
-                "giving back TIC {}: the site counts it as held by this computer, but this \
-                 computer has no record of it (an earlier run stopped before keeping it)",
-                live.tic
-            ));
+            self.tell(Event::GaveBack {
+                id: live.id,
+                tic: live.tic,
+                reason: ReleaseReason::Stopped,
+                why: GiveBackCause::NotKept,
+            });
             match self.api.release(live.id, ReleaseReason::Stopped) {
                 Ok(()) => self.summary.released += 1,
                 Err(error) => {
                     if matches!(classify(&error), Class::Stop) {
-                        return Err(user_error(error));
+                        return Err(stop_error(&error));
                     }
                 }
             }
@@ -1670,21 +1675,21 @@ impl Worker<'_> {
             }
             if let Err(error) = self.api.me() {
                 match classify(&error) {
-                    Class::Stop => return Err(user_error(error)),
+                    Class::Stop => return Err(stop_error(&error)),
                     Class::NotFound => return Ok(Claimed::Off),
                     Class::Retry(after) => {
                         self.note(&format!(
                             "could not ask the site: {}",
                             plain(&error.to_string())
                         ));
-                        turn.fail(after);
+                        turn.fail(wait_reason(&error), after);
                     }
                     _ => {
                         self.note(&format!(
                             "unexpected answer from the site: {}",
                             plain(&error.to_string())
                         ));
-                        turn.fail(None);
+                        turn.fail(wait_reason(&error), None);
                     }
                 }
                 return Ok(Claimed::Some);
@@ -1696,12 +1701,11 @@ impl Worker<'_> {
         };
         let refusals = self.state.entries[i].not_found;
         if refusals >= NOT_FOUND_DROP {
-            let tic = Some(self.state.entries[i].task.tic);
-            self.note(&format!(
-                "the site does not know the assignment of {} ({refusals} times, while \
-                 computing is on there); dropped the result",
-                star(tic, id)
-            ));
+            self.tell(Event::Dropped {
+                id,
+                tic: Some(self.state.entries[i].task.tic),
+                why: DropCause::NotKnown { times: refusals },
+            });
             let path = self.dirs.result(id);
             self.forget(id)?;
             remove_sent(&path)?;
@@ -1785,7 +1789,7 @@ impl Worker<'_> {
                 }
             },
             Err(error) => match classify(&error) {
-                Class::Stop => return Err(user_error(error)),
+                Class::Stop => return Err(stop_error(&error)),
                 // An unknown path and "assignment not found" are the same
                 // answer: for a claim it means computing is switched off.
                 Class::NotFound => return Ok(Some(Claimed::Off)),
@@ -1794,7 +1798,7 @@ impl Worker<'_> {
                         "could not ask for a star: {}",
                         plain(&error.to_string())
                     ));
-                    turn.fail(after);
+                    turn.fail(wait_reason(&error), after);
                     return Ok(Some(Claimed::Some));
                 }
                 _ => {
@@ -1802,7 +1806,7 @@ impl Worker<'_> {
                         "unexpected answer when asking for a star: {}",
                         plain(&error.to_string())
                     ));
-                    turn.fail(None);
+                    turn.fail(wait_reason(&error), None);
                     return Ok(Some(Claimed::Some));
                 }
             },
@@ -1819,8 +1823,13 @@ impl Worker<'_> {
                     transit_core::ALGORITHM
                 )))),
                 Refused::Other(why) => {
-                    self.note(&format!("gave back TIC {tic}: {why}"));
-                    turn.fail(None);
+                    self.tell(Event::GaveBack {
+                        id,
+                        tic,
+                        reason: ReleaseReason::RefusedTask,
+                        why: GiveBackCause::RefusedTask(why),
+                    });
+                    turn.fail(WaitReason::Unknown, None);
                     Ok(Some(Claimed::Some))
                 }
             };
@@ -1846,16 +1855,17 @@ impl Worker<'_> {
             return Err(error.context("the state could not be saved"));
         }
         let task = &self.state.entries[self.state.entries.len() - 1].task;
-        self.note(&format!(
-            "claimed TIC {} (sectors {}) for {}",
-            task.tic,
-            task.sectors
-                .iter()
-                .map(u16::to_string)
-                .collect::<Vec<_>>()
-                .join(", "),
-            plain(&task.campaign)
-        ));
+        self.tell(Event::Claimed {
+            id,
+            tic: task.tic,
+            task: TaskBrief {
+                campaign: plain(&task.campaign),
+                sectors: task.sectors.clone(),
+                deadline: task.deadline,
+                experimental: task.experimental,
+                role: task.role,
+            },
+        });
         Ok(None)
     }
 
@@ -1893,15 +1903,17 @@ impl Worker<'_> {
                 continue;
             };
             if self.state.entries[i].attempts >= MAX_ATTEMPTS {
-                self.note(&format!(
-                    "the analysis of TIC {} did not finish {}: the program crashed, was \
-                     stopped or the engine failed; giving the star back",
-                    self.state.entries[i].task.tic,
-                    plural(MAX_ATTEMPTS as usize, "time", "times")
-                ));
+                self.tell(Event::GaveBack {
+                    id,
+                    tic: self.state.entries[i].task.tic,
+                    reason: ReleaseReason::BadFile,
+                    why: GiveBackCause::Unfinished {
+                        times: MAX_ATTEMPTS,
+                    },
+                });
                 self.give_back(id, ReleaseReason::BadFile)?;
                 self.forget(id)?;
-                turn.fail(None);
+                turn.fail(WaitReason::Unknown, None);
                 continue;
             }
             match self.held.remove(&id) {
@@ -1937,6 +1949,15 @@ impl Worker<'_> {
         // crash, a kill, the wall-clock limit) still counts at the next start.
         let ids: Vec<Uuid> = inputs.iter().map(|(id, ..)| *id).collect();
         self.count_attempts(&ids, true)?;
+        for (id, task, ..) in &inputs {
+            if let Some(i) = self.entry_index(*id) {
+                self.tell(Event::Searching {
+                    id: *id,
+                    tic: task.tic,
+                    attempt: self.state.entries[i].attempts,
+                });
+            }
+        }
         let outcomes = self.analyse_all(inputs)?;
         for (id, outcome) in outcomes {
             let Some(i) = self.entry_index(id) else {
@@ -1952,39 +1973,35 @@ impl Worker<'_> {
                     self.save()?;
                     self.summary.analysed += 1;
                     remove_dir(&self.dirs.cache_of(id));
-                    self.note(&format!(
-                        "analysed TIC {} in {:.1} s: {}{}",
-                        task.tic,
-                        sub.wall_seconds,
-                        match signals {
-                            0 => "no signal".to_string(),
-                            n => plural(n, "signal", "signals"),
-                        },
-                        if task.experimental {
-                            " (experimental engine, not candidates)"
-                        } else {
-                            " (not reviewed yet)"
-                        }
-                    ));
+                    self.tell(Event::Analysed {
+                        id,
+                        tic: task.tic,
+                        wall_seconds: sub.wall_seconds,
+                        signals,
+                        report: Arc::from(sub.report.as_str()),
+                        experimental: task.experimental,
+                    });
                 }
                 Err(Failure::Engine(why)) => {
-                    self.note(&format!(
-                        "the engine could not read the files of TIC {}: {}",
-                        task.tic,
-                        plain(&why)
-                    ));
+                    self.tell(Event::GaveBack {
+                        id,
+                        tic: task.tic,
+                        reason: ReleaseReason::BadFile,
+                        why: GiveBackCause::EngineFailed(plain(&why)),
+                    });
                     self.give_back(id, ReleaseReason::BadFile)?;
                     self.forget(id)?;
-                    turn.fail(None);
+                    turn.fail(WaitReason::Unknown, None);
                 }
                 Err(Failure::Panic) => {
                     let attempts = self.state.entries[i].attempts;
                     if attempts >= MAX_ATTEMPTS {
-                        self.note(&format!(
-                            "the analysis of TIC {} failed {}; giving the star back",
-                            task.tic,
-                            plural(attempts as usize, "time", "times")
-                        ));
+                        self.tell(Event::GaveBack {
+                            id,
+                            tic: task.tic,
+                            reason: ReleaseReason::BadFile,
+                            why: GiveBackCause::AnalysisFailed { times: attempts },
+                        });
                         self.give_back(id, ReleaseReason::BadFile)?;
                         self.forget(id)?;
                     } else {
@@ -1994,7 +2011,7 @@ impl Worker<'_> {
                             task.tic
                         ));
                     }
-                    turn.fail(None);
+                    turn.fail(WaitReason::Unknown, None);
                 }
                 Err(Failure::Check(code, sub)) => {
                     // A bug: keep what was made, give the star back, stop loudly.
@@ -2061,7 +2078,9 @@ impl Worker<'_> {
                 Ok(outcome) => outcomes.push(outcome),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if self.stopping() && !told {
-                        self.note("stopping after the current analysis (Ctrl-C again to stop now)");
+                        self.tell(Event::Stopping {
+                            after_current: true,
+                        });
                         told = true;
                         // A stop the volunteer asked for is not a failed
                         // attempt: if a second Ctrl-C ends the process now,
@@ -2111,7 +2130,7 @@ impl Worker<'_> {
             }
             loaded.push(Loaded {
                 digest: digest.clone(),
-                data,
+                data: Arc::from(data),
             });
         }
         Ok(loaded)
@@ -2131,17 +2150,24 @@ impl Worker<'_> {
         for _ in 0..DOWNLOAD_ATTEMPTS {
             remove_dir(&dir);
             private_dir(&dir)?;
+            self.tell(Event::Downloading {
+                id,
+                tic: task.tic,
+                sectors: task.sectors.clone(),
+            });
             match fetch::light_curves(self.bucket, task.tic, &task.sectors, &dir, &self.s.limits) {
                 Ok(found) if found.found.is_empty() => {
-                    self.note(&format!(
-                        "TIC {} has no 2-minute light curve in any of its sectors; giving it back",
-                        task.tic
-                    ));
+                    self.tell(Event::GaveBack {
+                        id,
+                        tic: task.tic,
+                        reason: ReleaseReason::BadFile,
+                        why: GiveBackCause::NoLightCurve,
+                    });
                     self.give_back(id, ReleaseReason::BadFile)?;
                     self.forget(id)?;
                     // Not a reason to ask again at once: a coordinator that
                     // only hands out such stars would make the loop spin.
-                    turn.fail(None);
+                    turn.fail(WaitReason::Unknown, None);
                     return Ok(());
                 }
                 Ok(found) => {
@@ -2156,20 +2182,25 @@ impl Worker<'_> {
                         })
                         .collect();
                     let total: u64 = files.iter().map(|f| f.bytes).sum();
-                    self.note(&format!(
-                        "downloaded {}, {:.1} MB",
-                        plural(files.len(), "file", "files"),
-                        total as f64 / 1e6
-                    ));
-                    let loaded = found
+                    let loaded: Vec<Loaded> = found
                         .found
                         .into_iter()
                         .zip(&files)
                         .map(|(f, digest)| Loaded {
                             digest: digest.clone(),
-                            data: f.data,
+                            data: Arc::from(f.data),
                         })
                         .collect();
+                    self.tell(Event::Downloaded {
+                        id,
+                        tic: task.tic,
+                        files: loaded
+                            .iter()
+                            .map(|l| (l.digest.sector, Arc::clone(&l.data)))
+                            .collect(),
+                        bytes: total,
+                        missing: found.missing.clone(),
+                    });
                     let e = &mut self.state.entries[i];
                     e.files = files;
                     e.missing = found.missing;
@@ -2183,10 +2214,12 @@ impl Worker<'_> {
                     remove_dir(&dir);
                     let why = plain(&format!("{e:#}"));
                     if task.deadline.unix_timestamp() < unix_now() {
-                        self.note(&format!(
-                            "could not download TIC {} before its deadline ({why}); giving it back",
-                            task.tic
-                        ));
+                        self.tell(Event::GaveBack {
+                            id,
+                            tic: task.tic,
+                            reason: ReleaseReason::Stopped,
+                            why: GiveBackCause::Deadline(why),
+                        });
                         self.give_back(id, ReleaseReason::Stopped)?;
                         self.forget(id)?;
                     } else {
@@ -2197,21 +2230,39 @@ impl Worker<'_> {
                             task.tic
                         ));
                     }
-                    turn.fail(None);
+                    turn.fail(WaitReason::Network, None);
                     return Ok(());
                 }
                 Err(e) => last = plain(&format!("{e:#}")),
             }
         }
-        self.note(&format!(
-            "could not get a valid light curve for TIC {}: {last}; giving it back",
-            task.tic
-        ));
+        self.tell(Event::GaveBack {
+            id,
+            tic: task.tic,
+            reason: ReleaseReason::BadFile,
+            why: GiveBackCause::BadFile(last),
+        });
         self.give_back(id, ReleaseReason::BadFile)?;
         self.forget(id)?;
         // Not a reason to ask again at once.
-        turn.fail(None);
+        turn.fail(WaitReason::Unknown, None);
         Ok(())
+    }
+}
+
+/// The error that ends the loop for an answer that needs the volunteer,
+/// typed (see [`LoopError::from_anyhow`]).
+fn stop_error(error: &ApiError) -> anyhow::Error {
+    classify_stop(error).into_anyhow()
+}
+
+/// Why the loop waits after a failed request.
+fn wait_reason(error: &ApiError) -> WaitReason {
+    match error {
+        ApiError::Network(_) => WaitReason::Network,
+        ApiError::Http { status: 429, .. } => WaitReason::RateLimited,
+        ApiError::Http { status, .. } => WaitReason::Server(*status),
+        ApiError::Protocol(_) => WaitReason::Unknown,
     }
 }
 
@@ -2220,14 +2271,6 @@ impl Worker<'_> {
 enum Claimed {
     Some,
     Off,
-}
-
-/// `TIC 261136679`, or the assignment id when the star is unknown.
-fn star(tic: Option<u64>, id: Uuid) -> String {
-    match tic {
-        Some(tic) => format!("TIC {tic}"),
-        None => format!("assignment {id}"),
-    }
 }
 
 /// Deletes a result file the site took or no longer wants. A failure stops
@@ -2774,7 +2817,8 @@ mod tests {
             observer: &print_line,
             thread_start: None,
         };
-        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
+        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks)
+            .map_err(LoopError::into_anyhow);
         (result, waits.into_inner())
     }
 
@@ -3780,7 +3824,8 @@ mod tests {
             observer: &print_line,
             thread_start: None,
         };
-        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
+        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks)
+            .map_err(LoopError::into_anyhow);
         (result, waits.into_inner())
     }
 
@@ -5181,5 +5226,434 @@ mod tests {
         assert_eq!(waits, vec![secs(PAUSE_FIRST)]);
         assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
         assert_eq!(site.seen().len(), 4, "{:?}", site.seen());
+    }
+
+    // -- events ---------------------------------------------------------------
+
+    /// Runs the loop as `run_loop` does, with an observer that records every
+    /// event, and gives the typed result.
+    fn record(
+        api: &dyn Coordinator,
+        bucket: &Stub,
+        s: &Settings,
+        stop_after: usize,
+    ) -> (Result<Summary, LoopError>, Vec<Event>, Vec<Duration>) {
+        let stop = AtomicBool::new(false);
+        let waits = RefCell::new(Vec::new());
+        let events = RefCell::new(Vec::new());
+        let clock = Clock::new();
+        let sleeper = |d: Duration| {
+            clock.advance(d);
+            waits.borrow_mut().push(d);
+            if waits.borrow().len() >= stop_after {
+                stop.store(true, Ordering::SeqCst);
+            }
+        };
+        let now = || clock.now();
+        let observer = |e: &Event| events.borrow_mut().push(e.clone());
+        let hooks = Hooks {
+            now: &now,
+            observer: &observer,
+            ..plain_hooks(&sleeper, &|d| d)
+        };
+        let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
+        (result, events.into_inner(), waits.into_inner())
+    }
+
+    /// The name of each event, to compare orders.
+    fn kinds(events: &[Event]) -> Vec<&'static str> {
+        events
+            .iter()
+            .map(|e| match e {
+                Event::Recovered { .. } => "recovered",
+                Event::Claimed { .. } => "claimed",
+                Event::NoStar { .. } => "no star",
+                Event::Downloading { .. } => "downloading",
+                Event::Downloaded { .. } => "downloaded",
+                Event::Searching { .. } => "searching",
+                Event::Analysed { .. } => "analysed",
+                Event::Sent { .. } => "sent",
+                Event::GaveBack { .. } => "gave back",
+                Event::Dropped { .. } => "dropped",
+                Event::Waiting { .. } => "waiting",
+                Event::ComputeOff { .. } => "compute off",
+                Event::ComputeBack => "compute back",
+                Event::Stopping { .. } => "stopping",
+                Event::Note(_) => "note",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn events_of_one_star_in_order() {
+        let dir = TempDir::new("events-order");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let (result, events, _) = record(&fake, &stub, &settings(&dir), 1);
+        assert_eq!(result.unwrap().sent, 1);
+        assert_eq!(
+            kinds(&events),
+            [
+                "recovered",
+                "claimed",
+                "downloading",
+                "downloaded",
+                "searching",
+                "analysed",
+                "sent"
+            ]
+        );
+        assert_eq!(
+            events[0],
+            Event::Recovered {
+                held: 0,
+                waiting: 0,
+                lost_claim: false
+            }
+        );
+        assert_eq!(
+            events[1],
+            Event::Claimed {
+                id: t.id,
+                tic: TIC,
+                task: TaskBrief {
+                    campaign: t.campaign.clone(),
+                    sectors: vec![1],
+                    deadline: t.deadline,
+                    experimental: t.experimental,
+                    role: t.role,
+                },
+            }
+        );
+        assert_eq!(
+            events[2],
+            Event::Downloading {
+                id: t.id,
+                tic: TIC,
+                sectors: vec![1]
+            }
+        );
+        assert_eq!(
+            events[4],
+            Event::Searching {
+                id: t.id,
+                tic: TIC,
+                attempt: 1
+            }
+        );
+        let Event::Analysed {
+            id,
+            tic,
+            signals,
+            experimental,
+            ..
+        } = &events[5]
+        else {
+            panic!("{:?}", events[5]);
+        };
+        assert_eq!((*id, *tic, *experimental), (t.id, TIC, t.experimental));
+        let sub = &fake.submissions()[0].1;
+        assert_eq!(*signals, parse_envelope(&sub.report).unwrap().signals());
+        assert_eq!(
+            events[6],
+            Event::Sent {
+                id: t.id,
+                tic: TIC,
+                status: ReceiptKind::Accepted
+            }
+        );
+    }
+
+    #[test]
+    fn downloaded_event_holds_the_hashed_bytes() {
+        let dir = TempDir::new("events-bytes");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let fake = Fake::with_task(&t);
+        let (result, events, _) = record(&fake, &stub, &settings(&dir), 1);
+        assert_eq!(result.unwrap().sent, 1);
+        let sub = &fake.submissions()[0].1;
+        let Some(Event::Downloaded {
+            files,
+            bytes,
+            missing,
+            ..
+        }) = events
+            .iter()
+            .find(|e| matches!(e, Event::Downloaded { .. }))
+        else {
+            panic!("{events:?}");
+        };
+        assert!(missing.is_empty());
+        assert_eq!(files.len(), 1);
+        let (sector, data) = &files[0];
+        // The very bytes the engine read and the result names.
+        assert_eq!(*sector, sub.files[0].sector);
+        assert_eq!(sha256_hex(data), sub.files[0].sha256);
+        assert_eq!(data.len() as u64, *bytes);
+        assert_eq!(*bytes, sub.files[0].bytes);
+        // The report is the one that was sent, byte for byte.
+        let Some(Event::Analysed { report, .. }) =
+            events.iter().find(|e| matches!(e, Event::Analysed { .. }))
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(&**report, sub.report);
+        assert_eq!(sha256_hex(report.as_bytes()), sub.report_sha256);
+    }
+
+    #[test]
+    fn stop_during_analysis_says_stopping_and_uncounts() {
+        let dir = TempDir::new("events-stop");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let dirs = put_state(&dir.state(), &[entry(&t, Stage::Downloaded)]);
+        put_cache(&dirs, t.id, &fixture());
+        let fake = Fake::default();
+        let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine: Engine = {
+            let seen = Arc::clone(&seen);
+            let path = dir.state().join("state.json");
+            Arc::new(move |files: &[&[u8]]| {
+                let on_disk = || {
+                    let state: State =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    state.entries[0].attempts
+                };
+                seen.lock().unwrap().push(on_disk());
+                stop.store(true, Ordering::SeqCst);
+                // The loop looks at the flag every half second.
+                let end = Instant::now() + Duration::from_secs(3);
+                while on_disk() != 0 && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                seen.lock().unwrap().push(on_disk());
+                default_engine()(files)
+            })
+        };
+        let events = RefCell::new(Vec::new());
+        let observer = |e: &Event| events.borrow_mut().push(e.clone());
+        let hooks = Hooks {
+            engine,
+            observer: &observer,
+            ..plain_hooks(&|_| {}, &|d| d)
+        };
+        let summary = run_with(
+            &fake,
+            &Bucket::local(&stub.base()),
+            &settings(&dir),
+            stop,
+            &hooks,
+        )
+        .unwrap();
+        // Counted before it started, uncounted once the stop was seen.
+        assert_eq!(*seen.lock().unwrap(), vec![1, 0]);
+        let events = events.into_inner();
+        assert_eq!(
+            kinds(&events),
+            ["recovered", "searching", "stopping", "analysed", "stopping"]
+        );
+        assert_eq!(
+            events[2],
+            Event::Stopping {
+                after_current: true
+            }
+        );
+        assert_eq!(
+            events[4],
+            Event::Stopping {
+                after_current: false
+            }
+        );
+        // The analysis that did finish is kept, to be sent at the next start.
+        assert_eq!((summary.analysed, summary.waiting), (1, 1));
+        assert_eq!(summary.stopped, Stopped::Interrupted);
+    }
+
+    #[test]
+    fn no_star_event_carries_the_wait() {
+        let dir = TempDir::new("events-nostar");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Ok(ClaimResponse {
+            task: None,
+            retry_after: Some(1200),
+        }));
+        let (result, events, waits) = record(&fake, &stub, &settings(&dir), 1);
+        assert_eq!(result.unwrap().stopped, Stopped::Interrupted);
+        assert_eq!(waits, vec![secs(1200)]);
+        assert_eq!(kinds(&events), ["recovered", "no star", "stopping"]);
+        assert_eq!(
+            events[1],
+            Event::NoStar {
+                retry_in: secs(1200),
+                ending: false
+            }
+        );
+        // With --no-wait the run ends instead.
+        let dir = TempDir::new("events-nostar-end");
+        let mut s = settings(&dir);
+        s.no_wait = true;
+        let (result, events, waits) = record(&Fake::default(), &stub, &s, 1);
+        assert_eq!(result.unwrap().stopped, Stopped::NoWork);
+        assert!(waits.is_empty());
+        assert_eq!(
+            events[1..],
+            [Event::NoStar {
+                retry_in: secs(900),
+                ending: true
+            }]
+        );
+    }
+
+    #[test]
+    fn compute_off_and_back() {
+        let dir = TempDir::new("events-off");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+        fake.mes.borrow_mut().push_back(Err(http(404, "{}")));
+        let mut s = settings(&dir);
+        s.once = false;
+        let (result, events, waits) = record(&fake, &stub, &s, 3);
+        assert_eq!(result.unwrap().stopped, Stopped::Interrupted);
+        assert_eq!(waits, vec![secs(300), secs(600), secs(900)]);
+        assert_eq!(
+            kinds(&events),
+            [
+                "recovered",
+                "compute off",
+                "compute back",
+                "no star",
+                "stopping"
+            ]
+        );
+        assert_eq!(events[1], Event::ComputeOff { ending: false });
+        // A run with a limit ends instead of waiting.
+        let dir = TempDir::new("events-off-end");
+        let fake = Fake::default();
+        fake.claims.borrow_mut().push_back(Err(http(404, "{}")));
+        let (result, events, _) = record(&fake, &stub, &settings(&dir), 1);
+        assert_eq!(result.unwrap().stopped, Stopped::ComputeOff);
+        assert_eq!(events[1..], [Event::ComputeOff { ending: true }]);
+    }
+
+    #[test]
+    fn network_failure_is_waiting_network() {
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let cases = [
+            (ApiError::Network("down".into()), WaitReason::Network),
+            (
+                http(503, r#"{"error":"unavailable"}"#),
+                WaitReason::Server(503),
+            ),
+            (
+                http(429, r#"{"error":"rate_limited"}"#),
+                WaitReason::RateLimited,
+            ),
+            (ApiError::Protocol("not JSON".into()), WaitReason::Unknown),
+        ];
+        for (error, why) in cases {
+            let dir = TempDir::new("events-wait");
+            let fake = Fake::default();
+            fake.claims.borrow_mut().push_back(Err(error));
+            let (result, events, waits) = record(&fake, &stub, &settings(&dir), 1);
+            assert_eq!(result.unwrap().stopped, Stopped::Interrupted);
+            assert_eq!(waits, vec![secs(30)]);
+            assert_eq!(kinds(&events), ["recovered", "note", "waiting", "stopping"]);
+            assert_eq!(events[2], Event::Waiting { why, seconds: 30 }, "{why:?}");
+        }
+        // The bucket out of reach is the network too.
+        let dir = TempDir::new("events-wait-bucket");
+        let bucket = bucket_stub(Reply::new(503, ""));
+        let fake = Fake::with_task(&task(&[1]));
+        let (_, events, _) = record(&fake, &bucket, &settings(&dir), 1);
+        assert!(
+            events.contains(&Event::Waiting {
+                why: WaitReason::Network,
+                seconds: 30
+            }),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn thread_start_runs_on_each_pool_thread() {
+        let dir = TempDir::new("events-threads");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let mut s = settings(&dir);
+        s.jobs = max_jobs(cores).min(2);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let on_start: Arc<dyn Fn() + Send + Sync> = {
+            let started = Arc::clone(&started);
+            Arc::new(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let fake = Fake::with_task(&task(&[1]));
+        let stop = AtomicBool::new(false);
+        let hooks = Hooks {
+            thread_start: Some(on_start),
+            ..plain_hooks(&|_| {}, &|d| d)
+        };
+        let summary = run_with(&fake, &Bucket::local(&stub.base()), &s, &stop, &hooks).unwrap();
+        assert_eq!(summary.sent, 1);
+        // Threads start on their own; give the last one a moment.
+        let end = Instant::now() + Duration::from_secs(5);
+        while started.load(Ordering::SeqCst) < s.jobs && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(started.load(Ordering::SeqCst), s.jobs);
+    }
+
+    #[test]
+    fn loop_errors_are_typed() {
+        let (dir, stub, _, _) = saved_result("typed-401");
+        let fake = Fake::default();
+        fake.submits
+            .borrow_mut()
+            .push_back(Err(http(401, r#"{"error":"invalid_token"}"#)));
+        let (result, ..) = record(&fake, &stub, &settings(&dir), 1);
+        assert!(matches!(result, Err(LoopError::Disconnected)));
+        drop(dir);
+        for (status, body, kind) in [
+            (403, r#"{"error":"not_in_test"}"#, "not in test"),
+            (403, r#"{"error":"blocked"}"#, "blocked"),
+            (409, r#"{"error":"too_many_devices"}"#, "too many devices"),
+            (426, r#"{"error":"upgrade_required"}"#, "update"),
+            (403, r#"{"error":"forbidden"}"#, "other"),
+        ] {
+            let dir = TempDir::new("typed");
+            let fake = Fake::default();
+            fake.claims.borrow_mut().push_back(Err(http(status, body)));
+            let (result, ..) = record(&fake, &stub, &settings(&dir), 1);
+            let got = match result {
+                Err(LoopError::NotInTest) => "not in test",
+                Err(LoopError::Blocked) => "blocked",
+                Err(LoopError::TooManyDevices(_)) => "too many devices",
+                Err(LoopError::UpdateRequired(_)) => "update",
+                Err(LoopError::Other(_)) => "other",
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(got, kind, "{status} {body}");
+        }
+        // A task for another engine.
+        let dir = TempDir::new("typed-engine");
+        let mut t = task(&[1]);
+        t.engine = "transit-core 9.9.9".into();
+        let (result, ..) = record(&Fake::with_task(&t), &stub, &settings(&dir), 1);
+        let Err(LoopError::UpdateRequired(text)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(text.contains("Update naturae-transits"), "{text}");
+        // Another loop holds the folder.
+        let dir = TempDir::new("typed-busy");
+        let dirs = Dirs::prepare(&dir.state()).unwrap();
+        let _held = Lock::acquire(&dirs.root).unwrap();
+        let (result, ..) = record(&Fake::default(), &stub, &settings(&dir), 1);
+        assert!(matches!(result, Err(LoopError::Busy)), "{result:?}");
     }
 }

@@ -6,6 +6,14 @@ fetching light curves from the TESS bucket (`fetch`, `mast`) and the work
 loop (`work`). The command line `naturae-transits` uses it; the desktop app
 will too.
 
+The work loop prints nothing itself: it tells an observer what it does, as
+typed events (`events::Event`), and ends with a typed error
+(`events::LoopError`). The command line's observer prints each event's
+`line()`, which is the line the program has always printed; the end-to-end
+scenarios grep these lines, and `events::tests::lines_are_unchanged` holds
+every one of them. A front end names itself to the site with
+`api::set_client_name` (the default is `naturae-transits`).
+
 Features:
 
 - `keychain` (default): keep the token in the OS keychain. Without it only
