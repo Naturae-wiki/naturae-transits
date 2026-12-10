@@ -1,14 +1,14 @@
 //! "This computer": how much of the computer the work may use, the
 //! network limits, the palette, the account, the folders and the versions
-//! (plan, Task 9). The rules of when to work and the start at login come
-//! with their own tasks and are not here yet.
+//! (plan, Task 9), and the rules of when to work (Task 10). The start at
+//! login comes with its own task and is not here yet.
 
 use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Background, Fill};
 
-use crate::app::{App, Disconnect, Message};
+use crate::app::{App, Disconnect, Message, RuleChange};
 use crate::brand::PRODUCT_NAME;
 use crate::screens::signals::rule;
 use crate::screens::stars::{clear, quiet_button};
@@ -26,6 +26,13 @@ const WIDTH: f32 = 784.0;
 pub const RATES: [f64; 4] = [5.0, 10.0, 20.0, 50.0];
 /// The daily limits offered, megabytes.
 pub const DAILY: [u64; 5] = [100, 250, 500, 1000, 2000];
+
+/// The minutes without a key or the mouse offered.
+pub const IDLE: [u32; 4] = [2, 5, 10, 30];
+/// The hours first offered when "Only between" is switched on: the night.
+pub const NIGHT: (u16, u16) = (22 * 60, 7 * 60);
+/// One press of an hour's arrows, in minutes.
+const HOUR_STEP: u16 = 30;
 
 /// The cores a picture of this screen says the computer has.
 pub const PICTURE_CORES: usize = 8;
@@ -193,6 +200,110 @@ fn work<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         state = state.push(quiet_button(action.into(), false, Message::TogglePause, t));
     }
     group(c::WORK, vec![stars.into(), state.into()], t)
+}
+
+/// "On" and "Off", the one in use marked.
+fn on_off<'a>(on: bool, change: fn(bool) -> RuleChange, t: &'static Tokens) -> Vec<El<'a>> {
+    vec![
+        quiet_button(c::ON.into(), on, Message::SetRule(change(true)), t),
+        quiet_button(c::OFF.into(), !on, Message::SetRule(change(false)), t),
+    ]
+}
+
+/// An hour with its two arrows: half an hour earlier, half an hour later.
+fn hour<'a>(
+    name: &'a str,
+    minutes: u16,
+    with: impl Fn(u16) -> (u16, u16),
+    t: &'static Tokens,
+) -> El<'a> {
+    let day = 24 * 60;
+    let set = |to: u16| Message::SetRule(RuleChange::Between(Some(with(to % day))));
+    row![
+        note(name, t),
+        quiet_button("\u{2212}".into(), false, set(minutes + day - HOUR_STEP), t),
+        text(settings::clock(minutes))
+            .size(13.5)
+            .font(MONO)
+            .color(t.strong),
+        quiet_button("+".into(), false, set(minutes + HOUR_STEP), t),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn when<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    let rules = app.settings().rules;
+    let machine = app.machine();
+    let battery = column![
+        choice(
+            c::BATTERY,
+            on_off(rules.pause_on_battery, RuleChange::Battery, t),
+            t
+        ),
+        note(c::battery_now(machine.on_battery), t)
+    ]
+    .spacing(8);
+    let warm = column![
+        choice(
+            c::WARM,
+            on_off(rules.pause_when_warm, RuleChange::Warm, t),
+            t
+        ),
+        note(c::warm_now(machine.thermal), t)
+    ]
+    .spacing(8);
+    let idle_now = rules.only_when_idle_minutes;
+    let mut idle_chips: Vec<El<'a>> = vec![quiet_button(
+        c::OFF.into(),
+        idle_now.is_none(),
+        Message::SetRule(RuleChange::Idle(None)),
+        t,
+    )];
+    idle_chips.extend(with_current(&IDLE, idle_now).into_iter().map(|m| {
+        quiet_button(
+            c::idle_choice(m),
+            idle_now == Some(m),
+            Message::SetRule(RuleChange::Idle(Some(m))),
+            t,
+        )
+    }));
+    let idle = column![
+        choice(c::IDLE, idle_chips, t),
+        note(c::idle_now(machine.idle_seconds), t)
+    ]
+    .spacing(8);
+    let between = rules.only_between;
+    let mut hours_chips: Vec<El<'a>> = Vec::new();
+    if let Some((from, to)) = between {
+        hours_chips.push(hour(c::HOURS_FROM, from, move |from| (from, to), t));
+        hours_chips.push(hour(c::HOURS_TO, to, move |to| (from, to), t));
+    }
+    hours_chips.push(quiet_button(
+        c::ON.into(),
+        between.is_some(),
+        Message::SetRule(RuleChange::Between(Some(between.unwrap_or(NIGHT)))),
+        t,
+    ));
+    hours_chips.push(quiet_button(
+        c::OFF.into(),
+        between.is_none(),
+        Message::SetRule(RuleChange::Between(None)),
+        t,
+    ));
+    let hours = column![choice(c::HOURS, hours_chips, t), note(c::HOURS_NOTE, t)].spacing(8);
+    group(
+        c::WHEN,
+        vec![
+            battery.into(),
+            warm.into(),
+            idle.into(),
+            hours.into(),
+            note(c::WHEN_NOTE, t),
+        ],
+        t,
+    )
 }
 
 fn network<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
@@ -404,6 +515,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         text(c::ABOUT).size(15).line_height(1.5).color(t.strong),
         space().height(22),
         work(app, t),
+        when(app, t),
         network(app, t),
         appearance(app, t),
         account(app, t),

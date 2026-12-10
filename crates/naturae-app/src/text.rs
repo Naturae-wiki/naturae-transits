@@ -9,6 +9,7 @@ use transit_core::Flag;
 use transit_protocol::{CampaignProgress, MeResponse};
 
 use crate::model::{Count, Link, Model, Source, Status, Step};
+use crate::rules::PauseReason;
 use crate::wiki::Place;
 
 /// The sentence that goes with every star and signal (plan, global
@@ -88,6 +89,10 @@ pub fn pill(status: &Status) -> &'static str {
         Status::Working => "Working",
         Status::Pausing => "Pausing",
         Status::Paused | Status::DailyLimit { .. } => "Paused",
+        Status::Rule(PauseReason::OnBattery) => "Paused: on battery",
+        Status::Rule(PauseReason::TooWarm) => "Paused: too warm",
+        Status::Rule(PauseReason::NotIdle) => "Paused: not idle",
+        Status::Rule(PauseReason::OutsideHours) => "Paused: outside hours",
         Status::WaitingForStar { .. } => "Waiting for a star",
         Status::Offline { .. } => "Offline",
         Status::Held { .. } => "Waiting",
@@ -111,6 +116,18 @@ pub fn status_line(model: &Model) -> String {
         Status::Working => format!("Asking {site} for the next star."),
         Status::Pausing => "Pausing after this star.".into(),
         Status::Paused => "Paused. Your computer is free.".into(),
+        Status::Rule(PauseReason::OnBattery) => {
+            "This computer is on battery. The work goes on when it is plugged in.".into()
+        }
+        Status::Rule(PauseReason::TooWarm) => {
+            "This computer is warm. The work goes on when it has cooled.".into()
+        }
+        Status::Rule(PauseReason::NotIdle) => {
+            "This computer is in use. The work goes on when it has been left alone.".into()
+        }
+        Status::Rule(PauseReason::OutsideHours) => {
+            "Outside the hours you chose. The work goes on when they begin.".into()
+        }
         Status::DailyLimit { cap_mb } => format!(
             "Today's download limit is reached ({}). The work goes on after midnight.",
             megabytes(cap_mb.saturating_mul(1_000_000))
@@ -162,6 +179,9 @@ pub fn status_detail(model: &Model) -> Option<String> {
         )),
         Status::Error(text) => Some(text.clone()),
         Status::DailyLimit { .. } => Some("The limit is yours to change, in This computer.".into()),
+        Status::Rule(_) => Some(
+            "Resume works now all the same. The rule is yours to change, in This computer.".into(),
+        ),
         s if opens_account_page(s) => model
             .account_page_unopened
             .as_ref()
@@ -237,7 +257,7 @@ pub fn action(status: &Status) -> Option<&'static str> {
         Status::DailyLimit { .. } => Some(OPEN_COMPUTER),
         Status::Disconnected => Some("Connect again"),
         s if opens_account_page(s) => Some("Open account page"),
-        Status::Paused => Some("Resume"),
+        Status::Paused | Status::Rule(_) => Some("Resume"),
         s if s.is_running() => Some("Pause"),
         _ => Some("Try again"),
     }
@@ -495,7 +515,7 @@ pub mod first_run {
         "One star at a time, unless you choose more.",
         "The search runs at the lowest priority, behind everything else you do.",
         "About 2 MB downloaded for each star and sector, up to 500 MB a day.",
-        "You can pause it whenever you want.",
+        "It pauses while this computer is on battery, and whenever you want.",
     ];
 
     /// Under the button of the welcome.
@@ -633,6 +653,7 @@ pub fn day_time(at: OffsetDateTime, offset: UtcOffset) -> String {
 /// "This computer".
 pub mod computer {
     use super::{megabytes, plural};
+    use crate::rules::Thermal;
     use crate::settings::Appearance;
 
     pub const ABOUT: &str = "How much of this computer the work may use. Every choice here \
@@ -640,6 +661,60 @@ pub mod computer {
 
     pub const WORK: &str = "Work";
     pub const NETWORK: &str = "Network";
+    pub const WHEN: &str = "When to work";
+
+    pub const ON: &str = "On";
+    pub const OFF: &str = "Off";
+    pub const BATTERY: &str = "Pause on battery";
+    pub const WARM: &str = "Pause when warm";
+    pub const IDLE: &str = "Only when not in use";
+    pub const HOURS: &str = "Only between";
+    pub const HOURS_FROM: &str = "from";
+    pub const HOURS_TO: &str = "to";
+    pub const HOURS_NOTE: &str = "The hours of this computer's clock. Any hour when off.";
+    pub const WHEN_NOTE: &str = "A rule pauses after the star in hand, and the work goes on \
+                                 by itself. Checked every half minute.";
+
+    /// Under "Pause on battery": what the system says now.
+    pub fn battery_now(on_battery: Option<bool>) -> &'static str {
+        match on_battery {
+            Some(true) => "This computer is on battery now.",
+            Some(false) => "This computer is plugged in now.",
+            None => {
+                "This system does not tell whether it is on battery: the rule does nothing here."
+            }
+        }
+    }
+
+    /// Under "Pause when warm".
+    pub fn warm_now(thermal: Option<Thermal>) -> &'static str {
+        match thermal {
+            Some(Thermal::Nominal) => {
+                "Pauses when the system says it is under serious heat. Now: normal."
+            }
+            Some(Thermal::Fair) => {
+                "Pauses when the system says it is under serious heat. Now: a little warm."
+            }
+            Some(Thermal::Serious | Thermal::Critical) => {
+                "Pauses when the system says it is under serious heat. Now: warm."
+            }
+            None => "This system does not tell how warm it is: the rule does nothing here.",
+        }
+    }
+
+    /// "5 min": a choice of "Only when not in use".
+    pub fn idle_choice(minutes: u32) -> String {
+        format!("{minutes} min")
+    }
+
+    /// Under "Only when not in use".
+    pub fn idle_now(idle_seconds: Option<u64>) -> &'static str {
+        match idle_seconds {
+            Some(_) => "Works only after this long without a key or the mouse.",
+            None => "This system does not tell when it was last used: the rule cannot work here.",
+        }
+    }
+
     pub const APPEARANCE: &str = "Appearance";
     pub const ACCOUNT: &str = "Account";
     pub const DATA: &str = "Data";

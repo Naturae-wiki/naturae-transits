@@ -141,6 +141,7 @@ impl Run {
                 *passed.lock().unwrap() += wait;
             }),
             now: Arc::new(move || start + *clock.lock().unwrap()),
+            machine: Arc::new(naturae_app::rules::Machine::default),
         };
         let options = Options {
             start: Start::Live(Setup {

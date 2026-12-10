@@ -877,6 +877,31 @@ fn random_upto(max: u64) -> u64 {
 /// recorded first, so the next start counts it).
 pub const ANALYSIS_LIMIT: Duration = Duration::from_secs(2 * 3600);
 
+/// The error of an analysis that ran past [`ANALYSIS_LIMIT`]: its own
+/// type, so that a program around the loop can tell it from the others
+/// (a clock that counted a sleep can cause it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisOverrun {
+    /// The stars in hand, as "1, TIC 2".
+    pub tics: String,
+    pub limit: Duration,
+}
+
+impl std::fmt::Display for AnalysisOverrun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the analysis of TIC {} has run for more than {}: stopping the program. \
+             The attempt is recorded; a star whose analysis does not finish twice is \
+             given back at the next start.",
+            self.tics,
+            minutes(self.limit.as_secs())
+        )
+    }
+}
+
+impl std::error::Error for AnalysisOverrun {}
+
 /// What the loop needs from the outside, so that tests choose the time.
 pub struct Hooks<'a> {
     /// Pauses; should return early when `stop` is set.
@@ -2066,13 +2091,10 @@ impl Worker<'_> {
                 if told {
                     self.count_attempts(&ids, true)?;
                 }
-                bail!(
-                    "the analysis of TIC {} has run for more than {}: stopping the program. \
-                     The attempt is recorded; a star whose analysis does not finish twice is \
-                     given back at the next start.",
-                    tics.join(", TIC "),
-                    minutes(self.hooks.analysis_limit.as_secs())
-                );
+                return Err(anyhow::Error::new(AnalysisOverrun {
+                    tics: tics.join(", TIC "),
+                    limit: self.hooks.analysis_limit,
+                }));
             }
             match rx.recv_timeout(left.min(Duration::from_millis(500))) {
                 Ok(outcome) => outcomes.push(outcome),

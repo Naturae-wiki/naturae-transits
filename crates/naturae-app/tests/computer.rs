@@ -16,17 +16,18 @@ use std::time::{Duration, Instant};
 
 use http_stub::{Reply, Stub};
 use iced::futures::StreamExt;
-use naturae_app::app::{App, Disconnect, Message, Options, Start};
+use naturae_app::app::{App, Disconnect, Message, Options, RuleChange, Start};
 use naturae_app::fixtures::Recording;
 use naturae_app::history::History;
 use naturae_app::model::{CapAction, Count, FirstRun, Model, Source, Status};
 use naturae_app::platform::{self, Priority};
+use naturae_app::rules::{Machine, PauseReason, Thermal};
 use naturae_app::runner::{FromLoop, Outside, Setup, Share};
 use naturae_app::settings::{self, Appearance, Layout, Rules, Settings};
 use naturae_app::text;
-use naturae_client::events::{Event, ReceiptKind};
+use naturae_client::events::{Event, LoopError, ReceiptKind};
 use naturae_client::token::{Slot, TokenStore};
-use naturae_client::work::Summary;
+use naturae_client::work::{AnalysisOverrun, Summary};
 use time::macros::{datetime, offset};
 use time::{OffsetDateTime, UtcOffset};
 
@@ -395,6 +396,8 @@ struct Run {
     stub: Stub,
     store: Arc<MemoryStore>,
     opened: Arc<Mutex<Vec<String>>>,
+    /// What the app reads of the computer: made up, and changed by the test.
+    machine: Arc<Mutex<Machine>>,
     dir: PathBuf,
 }
 
@@ -418,6 +421,8 @@ impl Run {
         let opened = Arc::new(Mutex::new(Vec::new()));
         let pages = Arc::clone(&opened);
         let start = Instant::now();
+        let machine = Arc::new(Mutex::new(Machine::default()));
+        let reads = Arc::clone(&machine);
         let options = Options {
             start: Start::Live(Setup {
                 server: stub.base(),
@@ -438,6 +443,7 @@ impl Run {
                 }),
                 pace: Arc::new(|_: Duration, _: &AtomicBool| {}),
                 now: Arc::new(move || start),
+                machine: Arc::new(move || *reads.lock().unwrap()),
             },
             computer_name: Some("Test laptop".into()),
             background: naturae_app::app::Background::Off,
@@ -455,6 +461,7 @@ impl Run {
             stub,
             store,
             opened,
+            machine,
             dir,
         };
         run.spawn(task);
@@ -701,6 +708,162 @@ fn a_site_that_does_not_confirm_keeps_this_computer_connected() {
     run.waiting_after(2);
 }
 
+// ------------------------------------------------------------- the rules
+
+impl Run {
+    fn machine(&self, change: impl FnOnce(&mut Machine)) {
+        change(&mut self.machine.lock().unwrap());
+    }
+
+    #[track_caller]
+    fn paused_by(&mut self, reason: PauseReason) {
+        self.until("paused by the rule", |r| {
+            r.app.model.status == Status::Rule(reason)
+        });
+        assert!(!self.app.is_working());
+    }
+}
+
+#[test]
+fn on_battery_the_app_pauses_and_goes_on_when_plugged_in() {
+    let mut run = Run::boot("battery", Reply::new(204, ""));
+    run.waiting_after(1);
+    // Nothing known of the computer: no rule pauses.
+    run.send(Message::Tick);
+    assert!(run.app.is_working());
+
+    // The charger is pulled: at the next check the loop is stopped as
+    // Pause stops it, and no star is asked for.
+    run.machine(|m| m.on_battery = Some(true));
+    run.send(Message::Tick);
+    run.paused_by(PauseReason::OnBattery);
+    run.send(Message::Tick);
+    assert_eq!(run.seen(CLAIM), 1);
+    assert_eq!(text::pill(&run.app.model.status), "Paused: on battery");
+
+    // Warm as well: battery is still the reason said. Plugged in, warm
+    // is; cooled, the work goes on by itself.
+    run.machine(|m| m.thermal = Some(Thermal::Serious));
+    run.send(Message::Tick);
+    assert_eq!(run.app.model.status, Status::Rule(PauseReason::OnBattery));
+    run.machine(|m| m.on_battery = Some(false));
+    run.send(Message::Tick);
+    assert_eq!(run.app.model.status, Status::Rule(PauseReason::TooWarm));
+    assert_eq!(run.seen(CLAIM), 1);
+    run.machine(|m| m.thermal = Some(Thermal::Nominal));
+    run.send(Message::Tick);
+    run.waiting_after(2);
+}
+
+#[test]
+fn resume_sets_a_rule_aside_until_its_state_changes() {
+    let mut run = Run::boot("battery-resume", Reply::new(204, ""));
+    run.waiting_after(1);
+    run.machine(|m| m.on_battery = Some(true));
+    run.send(Message::Tick);
+    run.paused_by(PauseReason::OnBattery);
+
+    // Resume: the work goes on, on battery, check after check.
+    run.send(Message::TogglePause);
+    run.waiting_after(2);
+    run.send(Message::Tick);
+    run.send(Message::Tick);
+    assert!(run.app.is_working());
+
+    // Plugged in and pulled again: the rule counts again.
+    run.machine(|m| m.on_battery = Some(false));
+    run.send(Message::Tick);
+    assert!(run.app.is_working());
+    run.machine(|m| m.on_battery = Some(true));
+    run.send(Message::Tick);
+    run.paused_by(PauseReason::OnBattery);
+
+    // Switching the rule off lets the work go on too, and is kept.
+    run.send(Message::SetRule(RuleChange::Battery(false)));
+    run.waiting_after(3);
+    run.until("the rule kept", |r| !r.kept().rules.pause_on_battery);
+
+    // The person's own pause is not undone by a rule that ends.
+    run.send(Message::SetRule(RuleChange::Battery(true)));
+    run.paused_by(PauseReason::OnBattery);
+    run.send(Message::TogglePause);
+    run.waiting_after(4);
+    run.send(Message::TogglePause);
+    run.until("paused", |r| r.app.model.status == Status::Paused);
+    run.machine(|m| m.on_battery = Some(false));
+    run.send(Message::Tick);
+    assert_eq!(run.app.model.status, Status::Paused);
+    assert_eq!(run.seen(CLAIM), 4);
+}
+
+#[test]
+fn resume_sets_aside_only_the_rules_that_hold_then() {
+    let mut run = Run::boot("battery-idle", Reply::new(204, ""));
+    run.waiting_after(1);
+    run.send(Message::TogglePause);
+    run.until("paused", |r| r.app.model.status == Status::Paused);
+    run.machine(|m| m.on_battery = Some(true));
+    // Resume on battery: the start checks the rules before any claim,
+    // and battery is set aside. A rule that starts to hold later is not.
+    run.send(Message::TogglePause);
+    run.waiting_after(2);
+    run.send(Message::SetRule(RuleChange::Idle(Some(5))));
+    assert!(run.app.is_working(), "the idle time is not known here");
+    run.machine(|m| m.idle_seconds = Some(0));
+    run.send(Message::Tick);
+    run.paused_by(PauseReason::NotIdle);
+    run.machine(|m| m.idle_seconds = Some(300));
+    run.send(Message::Tick);
+    run.waiting_after(3);
+    // The choices are kept as chosen.
+    run.send(Message::SetRule(RuleChange::Between(Some((
+        22 * 60,
+        7 * 60,
+    )))));
+    run.until("the hours kept", |r| {
+        r.kept().rules.only_between == Some((22 * 60, 7 * 60))
+    });
+    assert_eq!(run.kept().rules.only_when_idle_minutes, Some(5));
+}
+
+#[test]
+fn analysis_limit_after_sleep_restarts_once() {
+    let overrun = || {
+        let error = anyhow::Error::new(AnalysisOverrun {
+            tics: "261136679".into(),
+            limit: Duration::from_secs(2 * 3600),
+        });
+        Message::Loop(0, FromLoop::Ended(Err(Arc::new(LoopError::Other(error)))))
+    };
+    let with_run = |message: Message, n: u64| match message {
+        Message::Loop(_, item) => Message::Loop(n, item),
+        other => other,
+    };
+    let mut run = Run::boot("overrun", Reply::new(204, ""));
+    run.waiting_after(1);
+    // The loop of this test is stopped first, so that the end told below
+    // is the only one of its run.
+    run.send(Message::TogglePause);
+    run.until("paused", |r| r.app.model.status == Status::Paused);
+
+    // An analysis past its limit ended the run (a clock that counted a
+    // sleep can do that): the loop is started again, by itself.
+    run.send(with_run(overrun(), 1));
+    run.waiting_after(2);
+
+    // A second time, with no star through in between: said, not retried.
+    run.send(Message::TogglePause);
+    run.until("paused", |r| r.app.model.status == Status::Paused);
+    run.send(with_run(overrun(), 2));
+    assert!(
+        matches!(&run.app.model.status, Status::Error(text) if text.contains("more than")),
+        "{:?}",
+        run.app.model.status
+    );
+    assert!(!run.app.is_working());
+    assert_eq!(run.seen(CLAIM), 2);
+}
+
 // ------------------------------------------------------------- the words
 
 #[test]
@@ -708,8 +871,9 @@ fn the_welcome_says_what_this_version_does() {
     let uses = text::first_run::WHAT_IT_USES.join(" ");
     assert!(uses.contains("lowest priority"));
     assert!(uses.contains("500 MB a day"));
-    // Not yet: the rules of when to work.
-    assert!(!uses.to_lowercase().contains("battery"));
+    // On by default (D17), so it is said.
+    assert!(Settings::default().rules.pause_on_battery);
+    assert!(uses.contains("pauses while this computer is on battery"));
     assert_eq!(text::megabytes(0), "0 MB");
     assert_eq!(text::megabytes(38_400_000), "38 MB");
     assert_eq!(text::megabytes(500_000_000), "500 MB");

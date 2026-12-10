@@ -45,7 +45,7 @@ pub fn repo_file(from_crate: &str) -> std::path::PathBuf {
 }
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 37] = [
+pub const STATES: [(&str, &str); 38] = [
     (
         "not-connected",
         "no token on this computer: the first run's welcome",
@@ -112,6 +112,10 @@ pub const STATES: [(&str, &str); 37] = [
     (
         "daily-limit",
         "paused by the app: today's downloads reached the daily limit",
+    ),
+    (
+        "on-battery",
+        "paused by the app: the computer is on battery (a rule of when to work)",
     ),
     ("compute-off", "computing is switched off on the site"),
     ("offline", "the site cannot be reached"),
@@ -785,6 +789,13 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
             model.me_arrived(me());
             later(&mut model, end);
             model.limit_asked(crate::settings::DEFAULT_DAILY_CAP_MB);
+            model.loop_ended(&Ok(Summary::default()));
+        }
+        "on-battery" => {
+            replay(&mut model, whole);
+            model.me_arrived(me());
+            later(&mut model, end);
+            model.rule_asked(crate::rules::PauseReason::OnBattery);
             model.loop_ended(&Ok(Summary::default()));
         }
         "compute-off" => {

@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::preview::StarCurves;
 use crate::report_view;
+use crate::rules::PauseReason;
 
 /// The shortest time a finished star stays on screen before a newer one
 /// takes its place (D3): one star takes seconds, and a screen that changed
@@ -40,6 +41,10 @@ pub enum Status {
     /// "This computer" (`cap_mb` megabytes). The work goes on by itself
     /// after midnight, or when the limit is raised.
     DailyLimit { cap_mb: u64 },
+    /// Paused by the app, by a rule of when to work (on battery, warm,
+    /// in use, outside the hours). The work goes on by itself when the
+    /// rule no longer holds, or at once with Resume.
+    Rule(PauseReason),
     /// The site had no star to give; the loop asks again at `next`.
     WaitingForStar { next: OffsetDateTime },
     /// The site or the bucket cannot be reached; trying again at `next`.
@@ -94,6 +99,20 @@ pub enum CapAction {
     Stop,
     /// The limit paused the work and no longer holds: the work goes on.
     Start,
+}
+
+/// What the rules of when to work ask of the work (see
+/// [`Model::rule_action`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleAction {
+    /// Nothing to change.
+    None,
+    /// A rule holds: the loop is to stop, as for a pause.
+    Stop(PauseReason),
+    /// The rule that paused the work no longer holds: the work goes on.
+    Start,
+    /// Still paused by a rule, but now by this one.
+    Say(PauseReason),
 }
 
 /// Where the star in hand is.
@@ -282,6 +301,8 @@ pub struct Model {
     /// The loop was asked to stop because today's downloads reached the
     /// daily limit, of this many megabytes.
     pub limit_asked: Option<u64>,
+    /// The loop was asked to stop by a rule of when to work.
+    pub rule_asked: Option<PauseReason>,
     pub in_hand: Vec<InHand>,
     pub shown: Option<Shown>,
     /// A newer finished star, waiting for [`HOLD`] to pass.
@@ -320,6 +341,7 @@ impl Model {
             status: Status::Starting,
             pause_asked: false,
             limit_asked: None,
+            rule_asked: None,
             in_hand: Vec::new(),
             shown: None,
             next: None,
@@ -359,6 +381,7 @@ impl Model {
         self.status = Status::Starting;
         self.pause_asked = false;
         self.limit_asked = None;
+        self.rule_asked = None;
         self.connecting = None;
         if self.link == Link::NotConnected {
             self.link = Link::Unknown;
@@ -390,6 +413,35 @@ impl Model {
             status if over && status.is_running() => CapAction::Stop,
             _ => CapAction::None,
         }
+    }
+
+    /// What the rules ask, `reason` being the one that holds now (none:
+    /// `None`).
+    pub fn rule_action(&self, reason: Option<PauseReason>) -> RuleAction {
+        match (&self.status, reason) {
+            (Status::Rule(_), None) => RuleAction::Start,
+            (Status::Rule(old), Some(new)) if *old != new => RuleAction::Say(new),
+            // Pausing: the loop is ending already, whoever asked.
+            (Status::Pausing, _) => RuleAction::None,
+            (status, Some(reason)) if status.is_running() => RuleAction::Stop(reason),
+            _ => RuleAction::None,
+        }
+    }
+
+    /// The loop was asked to stop by a rule: it ends after the star in
+    /// hand.
+    pub fn rule_asked(&mut self, reason: PauseReason) {
+        self.rule_asked = Some(reason);
+        if self.status.is_running() {
+            self.status = Status::Pausing;
+        }
+    }
+
+    /// A rule holds and no loop runs.
+    pub fn rule_holds(&mut self, reason: PauseReason) {
+        self.status = Status::Rule(reason);
+        self.rule_asked = None;
+        self.in_hand.clear();
     }
 
     /// The loop was asked to stop for the daily limit of `cap_mb`
@@ -686,9 +738,11 @@ impl Model {
     /// needs them.
     pub fn loop_ended(&mut self, result: &Result<Summary, std::sync::Arc<LoopError>>) {
         self.status = match result {
-            // The person's pause is the one that stays.
-            Ok(_) => match self.limit_asked {
-                Some(cap_mb) if !self.pause_asked => Status::DailyLimit { cap_mb },
+            // The person's pause is the one that stays; then a rule's;
+            // then the daily limit's.
+            Ok(_) => match (self.pause_asked, self.rule_asked, self.limit_asked) {
+                (false, Some(reason), _) => Status::Rule(reason),
+                (false, None, Some(cap_mb)) => Status::DailyLimit { cap_mb },
                 _ => Status::Paused,
             },
             Err(error) => match &**error {
@@ -709,6 +763,7 @@ impl Model {
         self.in_hand.clear();
         self.pause_asked = false;
         self.limit_asked = None;
+        self.rule_asked = None;
     }
 
     /// The account's counts arrived from the site.

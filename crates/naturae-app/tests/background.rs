@@ -98,6 +98,7 @@ impl Run {
                 opener: Arc::new(|_: &str| Ok(())),
                 pace: Arc::new(|_: Duration, _: &AtomicBool| {}),
                 now: Arc::new(move || start),
+                machine: Arc::new(naturae_app::rules::Machine::default),
             },
             computer_name: Some("Test laptop".into()),
             background,

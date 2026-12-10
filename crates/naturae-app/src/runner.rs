@@ -37,6 +37,7 @@ use transit_protocol::{
 use uuid::Uuid;
 
 use crate::model::LinkFailure;
+use crate::rules::Machine;
 
 /// What the loop thread tells the window.
 #[derive(Debug, Clone)]
@@ -93,6 +94,9 @@ pub struct Outside {
     pub opener: Arc<Opener>,
     pub pace: Arc<Pace>,
     pub now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    /// The battery, the warmth and the idle time of this computer, for
+    /// the rules of when to work.
+    pub machine: Arc<dyn Fn() -> Machine + Send + Sync>,
 }
 
 impl Outside {
@@ -102,6 +106,7 @@ impl Outside {
             opener: Arc::new(link::open_in_browser),
             pace: Arc::new(work::sleep_unless),
             now: Arc::new(Instant::now),
+            machine: Arc::new(crate::platform::machine::read),
         }
     }
 }

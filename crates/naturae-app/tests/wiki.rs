@@ -114,6 +114,7 @@ impl Run {
                 *waited.lock().unwrap() += wait;
             }),
             now: Arc::new(move || start + *clock.lock().unwrap()),
+            machine: Arc::new(naturae_app::rules::Machine::default),
         };
         let options = Options {
             start: Start::Live(Setup {
@@ -553,7 +554,10 @@ fn computing_screens_unchanged() {
             launched: Instant::now(),
             offset: UtcOffset::UTC,
             demo: false,
-            outside: Outside::real(),
+            outside: Outside {
+                machine: Arc::new(naturae_app::rules::Machine::default),
+                ..Outside::real()
+            },
             computer_name: None,
             background: naturae_app::app::Background::Off,
             rehearsal: Vec::new(),
@@ -1097,7 +1101,10 @@ fn now_of(state: &str, recording: &Recording) -> App {
         launched: Instant::now(),
         offset: UtcOffset::UTC,
         demo: false,
-        outside: Outside::real(),
+        outside: Outside {
+            machine: Arc::new(naturae_app::rules::Machine::default),
+            ..Outside::real()
+        },
         computer_name: None,
         background: naturae_app::app::Background::Off,
         rehearsal: Vec::new(),

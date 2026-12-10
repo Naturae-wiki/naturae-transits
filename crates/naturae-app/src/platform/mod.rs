@@ -1,6 +1,7 @@
 //! What differs from one system to the other: the priority of the threads
 //! that search a star (plan, "Resource use and trust"), and, in
-//! [`background`], what reaches an app that lives in the menu bar.
+//! [`background`], what reaches an app that lives in the menu bar, and, in
+//! [`machine`], what the rules of when to work read of the computer.
 //!
 //! [`lower_priority`] is run at the start of each analysis thread, and
 //! puts that thread, and only it, in the system's lowest class: on macOS
@@ -9,6 +10,7 @@
 //! window's thread and the loop's are left as they are.
 
 pub mod background;
+pub mod machine;
 
 /// The priority of the calling thread, as the system tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

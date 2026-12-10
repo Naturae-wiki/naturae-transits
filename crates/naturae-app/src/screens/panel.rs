@@ -66,6 +66,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let dot = match model.status {
         Status::Working => crate::style::LIVE,
         Status::Paused
+        | Status::Rule(_)
         | Status::DailyLimit { .. }
         | Status::WaitingForStar { .. }
         | Status::Offline { .. }

@@ -18,17 +18,19 @@ use std::time::{Duration, Instant};
 
 use iced::window::{self, Screenshot};
 use iced::{Size, Subscription, Task, keyboard, system, theme};
-use naturae_client::events::Event;
+use naturae_client::events::{Event, LoopError};
+use naturae_client::work::AnalysisOverrun;
 use time::{OffsetDateTime, UtcOffset};
 use transit_protocol::MeResponse;
 
 use crate::brand::PRODUCT_NAME;
 use crate::history::{self, History};
 use crate::mark;
-use crate::model::CapAction;
+use crate::model::{CapAction, RuleAction};
 use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
 use crate::platform::background::{self, Wake};
 use crate::preview::{self, SectorCurve, StarCurves};
+use crate::rules::{self, Machine, Overrides, PauseReason};
 use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, Outside, Setup};
 use crate::screens::computer::{self, Folder};
 use crate::settings::{self, Appearance, Settings};
@@ -259,6 +261,13 @@ pub struct App {
     control: Option<Control>,
     /// The cores of this computer (a picture says eight).
     pub cores: usize,
+    /// The battery, the warmth and the idle time, as last read.
+    machine: Machine,
+    /// The rules Resume set aside, each until its state changes.
+    set_aside: Overrides,
+    /// The loop was started again after an analysis past its time limit,
+    /// and no star went through since.
+    overrun_restarted: bool,
     /// The loop was stopped to start again under other settings.
     restart: bool,
     /// "Disconnect this computer", while it is asked or under way.
@@ -403,6 +412,8 @@ pub enum Message {
     SetRate(f64),
     /// the daily download limit in megabytes (`None`: no limit),
     SetDailyCap(Option<u64>),
+    /// a rule of when to work,
+    SetRule(RuleChange),
     /// and the palette.
     SetAppearance(Appearance),
     /// "Disconnect this computer": asks first.
@@ -456,6 +467,17 @@ fn panel_settings(position: window::Position, notice: bool) -> window::Settings 
         exit_on_close_request: false,
         ..window::Settings::default()
     }
+}
+
+/// A change of one rule of when to work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleChange {
+    Battery(bool),
+    Warm(bool),
+    /// Minutes without a key or the mouse; `None`: at any time.
+    Idle(Option<u32>),
+    /// The hours, in minutes after midnight; `None`: any hour.
+    Between(Option<(u16, u16)>),
 }
 
 fn now() -> OffsetDateTime {
@@ -570,6 +592,15 @@ impl App {
             // "Today" counts on from what was sent earlier today.
             model.sent_before(history.sent_on(model.today, model.offset));
         }
+        // A picture shows a computer plugged in, cool and left alone.
+        let machine = match &setup {
+            Some(_) => (options.outside.machine)(),
+            None => Machine {
+                on_battery: Some(false),
+                thermal: Some(rules::Thermal::Nominal),
+                idle_seconds: Some(600),
+            },
+        };
         let (cores, folders) = match &setup {
             Some(setup) => (
                 crate::platform::cores(),
@@ -687,6 +718,9 @@ impl App {
             token: None,
             control: None,
             cores,
+            machine,
+            set_aside: Overrides::default(),
+            overrun_restarted: false,
             restart: false,
             disconnect: None,
             folders,
@@ -743,6 +777,11 @@ impl App {
         self.disconnect.as_ref()
     }
 
+    /// The battery, the warmth and the idle time, as last read.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
     /// The bytes downloaded today (local time), from the history.
     pub fn downloaded_today(&self) -> u64 {
         self.history
@@ -780,6 +819,36 @@ impl App {
             control.stop();
             self.restart = true;
         }
+    }
+
+    /// The rules of when to work that hold now, on a fresh reading of
+    /// the computer.
+    fn rules_holding(&mut self) -> Vec<PauseReason> {
+        self.machine = (self.outside.machine)();
+        let local = now().to_offset(self.model.offset);
+        rules::holding(&self.settings, &self.machine, local)
+    }
+
+    /// Follows the rules of when to work (every tick, at most half a
+    /// minute apart, and when a rule is changed): a rule that holds stops
+    /// the loop as Pause does, so no new star is claimed; when none holds
+    /// any more, the work it paused goes on.
+    fn check_rules(&mut self) -> Task<Message> {
+        let holding = self.rules_holding();
+        let reason = self.set_aside.first(&holding);
+        match self.model.rule_action(reason) {
+            RuleAction::Stop(reason) => {
+                if let Some(control) = &self.control {
+                    control.stop();
+                    self.restart = false;
+                    self.model.rule_asked(reason);
+                }
+            }
+            RuleAction::Start => return self.start_loop(),
+            RuleAction::Say(reason) => self.model.status = Status::Rule(reason),
+            RuleAction::None => {}
+        }
+        Task::none()
     }
 
     /// Follows the daily download limit: at the limit the loop is asked to
@@ -1255,6 +1324,13 @@ impl App {
         self.linking = None;
         self.model.account_page_unopened = None;
         self.model.started(now());
+        // A rule of when to work that holds: no star is asked for until
+        // it no longer does (so too at start-up and after a sleep).
+        let holding = self.rules_holding();
+        if let Some(reason) = self.set_aside.first(&holding) {
+            self.model.rule_holds(reason);
+            return Task::batch([self.ask_me(), self.load_explain()]);
+        }
         // At today's download limit no star is asked for: the work waits
         // for midnight, or for another limit.
         if let (Some(cap), Some(cap_mb)) =
@@ -1808,6 +1884,8 @@ impl App {
                 match item {
                     FromLoop::Event(event) => {
                         let sent = matches!(event, Event::Sent { .. });
+                        // A star went through: the next overrun is a new one.
+                        self.overrun_restarted &= !sent;
                         let no_star = matches!(event, Event::NoStar { ending: false, .. });
                         let at = now();
                         self.history.note(&event, at);
@@ -1832,6 +1910,13 @@ impl App {
                         self.control = None;
                         self.shutdown.watch(None);
                         let stopped = result.is_ok();
+                        // An analysis past its time limit: a clock that
+                        // counted a sleep can cause it, so the loop is
+                        // started again, once (plan, "Sleep").
+                        let overran = result.as_ref().is_err_and(|error| {
+                            matches!(&**error, LoopError::Other(error)
+                                if error.downcast_ref::<AnalysisOverrun>().is_some())
+                        });
                         self.model.loop_ended(&result);
                         if self.quitting {
                             return iced::exit();
@@ -1843,6 +1928,13 @@ impl App {
                         // Stopped only to work under other settings.
                         if restart && stopped {
                             return self.start_loop();
+                        }
+                        if overran && !std::mem::replace(&mut self.overrun_restarted, true) {
+                            return self.start_loop();
+                        }
+                        // The rule that asked may be over already.
+                        if matches!(self.model.status, Status::Rule(_)) {
+                            return self.check_rules();
                         }
                     }
                 }
@@ -1866,7 +1958,7 @@ impl App {
             Message::Tick => {
                 self.model.tick(now());
                 // After midnight the daily limit starts again.
-                let mut tasks = vec![self.load_explain(), self.check_cap()];
+                let mut tasks = vec![self.load_explain(), self.check_cap(), self.check_rules()];
                 if self.me_due() {
                     tasks.push(self.ask_me());
                 }
@@ -1880,6 +1972,10 @@ impl App {
                         self.model.pause_asked();
                     }
                 } else if self.control.is_none() {
+                    // Resume sets aside the rules that hold now, each
+                    // until its own state changes.
+                    let holding = self.rules_holding();
+                    self.set_aside.resume(&holding);
                     return self.start_loop();
                 }
             }
@@ -1960,6 +2056,24 @@ impl App {
                 if self.settings.daily_cap_mb != cap {
                     self.settings.daily_cap_mb = cap.map(|mb| mb.max(1));
                     return Task::batch([self.save_settings(), self.check_cap()]);
+                }
+            }
+            Message::SetRule(change) => {
+                let mut rules = self.settings.rules;
+                match change {
+                    RuleChange::Battery(on) => rules.pause_on_battery = on,
+                    RuleChange::Warm(on) => rules.pause_when_warm = on,
+                    RuleChange::Idle(minutes) => {
+                        rules.only_when_idle_minutes = minutes.map(|m| m.clamp(1, 24 * 60));
+                    }
+                    RuleChange::Between(hours) => {
+                        rules.only_between =
+                            hours.map(|(from, to)| (from % (24 * 60), to % (24 * 60)));
+                    }
+                }
+                if rules != self.settings.rules {
+                    self.settings.rules = rules;
+                    return Task::batch([self.save_settings(), self.check_rules()]);
                 }
             }
             Message::Disconnect => {

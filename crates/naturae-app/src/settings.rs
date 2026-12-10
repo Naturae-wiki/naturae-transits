@@ -90,7 +90,7 @@ impl Layout {
     }
 }
 
-/// When to work (D17). Kept here; nothing follows them yet.
+/// When to work (D17); followed by `rules`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     pub pause_on_battery: bool,
@@ -172,7 +172,7 @@ impl Settings {
 }
 
 /// "22:30" for 1350 minutes after midnight.
-fn clock(minutes: u16) -> String {
+pub fn clock(minutes: u16) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 

@@ -216,6 +216,7 @@ fn history_never_written_inside_the_state_folder() {
             opener: Arc::new(|_: &str| Ok(())),
             pace: Arc::new(|_: Duration, _: &AtomicBool| {}),
             now: Arc::new(move || start),
+            machine: Arc::new(naturae_app::rules::Machine::default),
         },
         computer_name: Some("Test laptop".into()),
         background: naturae_app::app::Background::Off,

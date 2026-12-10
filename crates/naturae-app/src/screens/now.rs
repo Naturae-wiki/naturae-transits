@@ -136,9 +136,10 @@ fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
     let (dot, ring) = match status {
         Status::Working => (LIVE, LIVE_RING),
         Status::Starting | Status::Pausing => (t.accent, NOW_RING),
-        Status::Paused | Status::DailyLimit { .. } | Status::WaitingForStar { .. } => {
-            (t.faint, Color::TRANSPARENT)
-        }
+        Status::Paused
+        | Status::Rule(_)
+        | Status::DailyLimit { .. }
+        | Status::WaitingForStar { .. } => (t.faint, Color::TRANSPARENT),
         Status::Offline { .. } | Status::Held { .. } | Status::ComputeOff => {
             (t.faint, Color::TRANSPARENT)
         }

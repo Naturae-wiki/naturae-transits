@@ -18,6 +18,7 @@ pub mod model;
 pub mod platform;
 pub mod preview;
 pub mod report_view;
+pub mod rules;
 pub mod runner;
 pub mod screens;
 pub mod settings;

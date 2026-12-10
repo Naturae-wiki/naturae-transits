@@ -85,7 +85,7 @@ pub enum Look {
 /// The icon of a state. The pulse is for the two states in which this
 /// computer is searching: working, and finishing the star in hand before
 /// a pause. Starting, waiting for a star, offline, held, paused by the
-/// site, paused by the person or by a limit: all still, because no star
+/// site, paused by the person, by a rule or by a limit: all still, because no star
 /// is known to be searched. The dot is for the two states the plan names:
 /// an update is needed, or the site no longer knows this computer.
 pub fn look(status: &Status) -> Look {
