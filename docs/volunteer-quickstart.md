@@ -105,7 +105,10 @@ the computer's name. No file from your disk, no path, no user name.
 Press Ctrl-C. It finishes the step it is in (a search in progress can
 take up to a few minutes; press Ctrl-C again to stop at once) and saves.
 Nothing is lost either way: the next `work` goes on from where it was,
-without downloading or searching again what is already done. A star you
+without downloading or searching again what is already done. On macOS and
+Linux a search you stop this way is not counted as a failed try. On
+Windows Ctrl-C stops at once and the search is counted: a star whose
+search is cut short twice is given back as a file that could not be read. A star you
 hold and never finish goes to another volunteer after its deadline
 (usually two days).
 

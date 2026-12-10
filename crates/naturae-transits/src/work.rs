@@ -1903,13 +1903,8 @@ impl Worker<'_> {
         }
         // Each attempt is on disk before it starts: one that never ends (a
         // crash, a kill, the wall-clock limit) still counts at the next start.
-        for (id, ..) in &inputs {
-            if let Some(i) = self.entry_index(*id) {
-                let e = &mut self.state.entries[i];
-                e.attempts = e.attempts.saturating_add(1);
-            }
-        }
-        self.save()?;
+        let ids: Vec<Uuid> = inputs.iter().map(|(id, ..)| *id).collect();
+        self.count_attempts(&ids, true)?;
         let outcomes = self.analyse_all(inputs)?;
         for (id, outcome) in outcomes {
             let Some(i) = self.entry_index(id) else {
@@ -1993,10 +1988,11 @@ impl Worker<'_> {
     /// `analysis_limit` (wall-clock): past it the program must stop, since
     /// the engine cannot be interrupted. A panic is an outcome, not a crash.
     fn analyse_all(
-        &self,
+        &mut self,
         inputs: Vec<(Uuid, Task, Vec<u16>, Vec<Loaded>)>,
     ) -> Result<Vec<(Uuid, Analysed)>> {
         let count = inputs.len();
+        let ids: Vec<Uuid> = inputs.iter().map(|(id, ..)| *id).collect();
         let tics: Vec<String> = inputs.iter().map(|(_, t, ..)| t.tic.to_string()).collect();
         let (tx, rx) = std::sync::mpsc::channel();
         for (id, task, missing, loaded) in inputs {
@@ -2018,6 +2014,9 @@ impl Worker<'_> {
         while outcomes.len() < count {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                if told {
+                    self.count_attempts(&ids, true)?;
+                }
                 bail!(
                     "the analysis of TIC {} has run for more than {}: stopping the program. \
                      The attempt is recorded; a star whose analysis does not finish twice is \
@@ -2032,12 +2031,35 @@ impl Worker<'_> {
                     if self.stopping() && !told {
                         say("stopping after the current analysis (Ctrl-C again to stop now)");
                         told = true;
+                        // A stop the volunteer asked for is not a failed
+                        // attempt: if a second Ctrl-C ends the process now,
+                        // the next start must not count it.
+                        self.count_attempts(&ids, false)?;
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        if told {
+            // The analysis ended by itself: its attempt counts after all.
+            self.count_attempts(&ids, true)?;
+        }
         Ok(outcomes)
+    }
+
+    /// Adds one attempt to each of `ids` (or takes it back) and saves.
+    fn count_attempts(&mut self, ids: &[Uuid], add: bool) -> Result<()> {
+        for id in ids {
+            if let Some(i) = self.entry_index(*id) {
+                let e = &mut self.state.entries[i];
+                e.attempts = if add {
+                    e.attempts.saturating_add(1)
+                } else {
+                    e.attempts.saturating_sub(1)
+                };
+            }
+        }
+        self.save()
     }
 
     /// Reads the cached light curves of entry `i` and checks them against
@@ -3824,6 +3846,59 @@ mod tests {
         let (result, _) = run_engine(&fake, &stub, &settings(&dir), 1, &|| {}, engine);
         assert_eq!(result.unwrap().sent, 1);
         assert_eq!(*seen.lock().unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn an_analysis_the_volunteer_stops_is_not_counted_as_an_attempt() {
+        // Ctrl-C during the analysis: from then on the attempt is not on
+        // disk, so a second Ctrl-C (which ends the process at once) on two
+        // runs does not give the star back as a bad file.
+        let dir = TempDir::new("stop-uncounted");
+        let stub = bucket_stub(Reply::ok(fixture()));
+        let t = task(&[1]);
+        let mut e = entry(&t, Stage::Downloaded);
+        e.attempts = MAX_ATTEMPTS - 1;
+        let dirs = put_state(&dir.state(), &[e]);
+        put_cache(&dirs, t.id, &fixture());
+        let fake = Fake::default();
+        let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine: Engine = {
+            let seen = Arc::clone(&seen);
+            let path = dir.state().join("state.json");
+            Arc::new(move |files: &[&[u8]]| {
+                let on_disk = || {
+                    let state: State =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    state.entries[0].attempts
+                };
+                seen.lock().unwrap().push(on_disk());
+                stop.store(true, Ordering::SeqCst);
+                // The program looks at the flag every half second.
+                let end = Instant::now() + Duration::from_secs(3);
+                while on_disk() != MAX_ATTEMPTS - 1 && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                seen.lock().unwrap().push(on_disk());
+                default_engine()(files)
+            })
+        };
+        let hooks = Hooks {
+            engine,
+            ..plain_hooks(&|_| {}, &|d| d)
+        };
+        let summary = run_with(
+            &fake,
+            &Bucket::local(&stub.base()),
+            &settings(&dir),
+            stop,
+            &hooks,
+        )
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![MAX_ATTEMPTS, MAX_ATTEMPTS - 1]);
+        // The analysis that did finish is kept as usual.
+        assert_eq!(summary.analysed, 1);
+        assert!(fake.releases().is_empty(), "{:?}", fake.releases());
     }
 
     #[test]
