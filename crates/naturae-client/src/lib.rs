@@ -4,6 +4,7 @@
 //! line (`naturae-transits`) uses it; so will the desktop app.
 
 pub mod api;
+pub mod events;
 pub mod fetch;
 #[cfg(test)]
 #[path = "../tests/support/http_stub.rs"]

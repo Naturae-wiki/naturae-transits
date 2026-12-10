@@ -78,6 +78,7 @@ use transit_protocol::{
 use uuid::Uuid;
 
 use crate::api::{ApiError, Coordinator, UpdateRequired, client_info, plain, user_error};
+use crate::events::Event;
 use crate::fetch::{self, Bucket, Limits};
 
 /// Version of `state.json`.
@@ -427,10 +428,6 @@ pub fn accept_task(task: &Task) -> Result<(), String> {
 
 // ---------------------------------------------------------------------------
 // Local files
-
-fn say(line: &str) {
-    eprintln!("{line}");
-}
 
 /// Writes `bytes` as `dir/name` through a fresh temporary file (never
 /// through a link, private on Unix), flushed and renamed over the target.
@@ -903,6 +900,19 @@ pub struct Hooks<'a> {
     pub engine: Engine,
     /// See [`ANALYSIS_LIMIT`].
     pub analysis_limit: Duration,
+    /// Told everything the loop does, on the loop's own thread, in order.
+    /// It must not block: the loop waits for it.
+    pub observer: &'a dyn Fn(&Event),
+    /// Run at the start of each analysis thread (for example to lower its
+    /// priority).
+    pub thread_start: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// The observer of the command line: each event's line on standard error.
+pub fn print_line(event: &Event) {
+    if let Some(line) = event.line() {
+        eprintln!("{line}");
+    }
 }
 
 /// Runs the loop until a limit is reached, the volunteer interrupts it, the
@@ -922,6 +932,8 @@ pub fn run(
         now: &Instant::now,
         engine: default_engine(),
         analysis_limit: ANALYSIS_LIMIT,
+        observer: &print_line,
+        thread_start: None,
     };
     run_with(api, bucket, s, stop, &hooks)
 }
@@ -937,10 +949,12 @@ pub fn run_with(
     s.check()?;
     let dirs = Dirs::prepare(&s.state_dir)?;
     let _lock = Lock::acquire(&dirs.root)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(s.jobs)
-        .build()
-        .context("starting the analysis threads")?;
+    let mut pool = rayon::ThreadPoolBuilder::new().num_threads(s.jobs);
+    if let Some(start) = &hooks.thread_start {
+        let start = Arc::clone(start);
+        pool = pool.start_handler(move |_| start());
+    }
+    let pool = pool.build().context("starting the analysis threads")?;
     let mut worker = Worker {
         api,
         bucket,
@@ -1034,6 +1048,16 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
+    /// Tells the observer.
+    fn tell(&self, event: Event) {
+        (self.hooks.observer)(&event);
+    }
+
+    /// Tells the observer a line that has no event of its own.
+    fn note(&self, line: &str) {
+        self.tell(Event::Note(line.to_string()));
+    }
+
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -1102,7 +1126,7 @@ impl Worker<'_> {
         if let (Some(mine), Some(theirs)) = (&self.s.owner, &loaded.owner)
             && mine != theirs
         {
-            say(&format!(
+            self.note(&format!(
                 "the work in {} was taken with another connection (another account or an \
                  earlier link of this computer); its results are kept aside as .foreign and \
                  not sent with this one",
@@ -1126,7 +1150,7 @@ impl Worker<'_> {
                     Refused::Engine(e) => format!("it needs engine {e}"),
                     Refused::Other(w) => w,
                 };
-                say(&format!(
+                self.note(&format!(
                     "dropping a saved task for TIC {}: {why}",
                     entry.task.tic
                 ));
@@ -1188,7 +1212,7 @@ impl Worker<'_> {
                 // The site keeps the claim under its key: asking again with
                 // it brings back the star it handed out, if any. The record
                 // stays until that answer comes.
-                say(&format!(
+                self.note(&format!(
                     "The last run stopped while it was asking naturae.wiki for a star{when}; \
                      asking again with the same request, so a star the site handed out then \
                      comes back to this computer."
@@ -1199,7 +1223,7 @@ impl Worker<'_> {
             // A record without a key (an older version): the star cannot be
             // asked for again, so the stars the site lists are checked.
             self.check_live = true;
-            say(&format!(
+            self.note(&format!(
                 "The last run stopped while it was asking naturae.wiki for a star{when}. If \
                  the site handed one out and lists it, it is given back now; a site that does \
                  not list it keeps it reserved for this computer until its deadline (usually \
@@ -1247,7 +1271,7 @@ impl Worker<'_> {
                 state.version
             ),
             _ => {
-                say(&format!(
+                self.note(&format!(
                     "the state file {} is damaged; keeping it as state.json.corrupt and \
                      starting again (results waiting to be sent are not affected)",
                     path.display()
@@ -1286,7 +1310,7 @@ impl Worker<'_> {
         let mut failures = 0u32;
         loop {
             if self.stopping() {
-                say("stopping; the work in progress is saved for the next start");
+                self.note("stopping; the work in progress is saved for the next start");
                 self.summary.stopped = Stopped::Interrupted;
                 return Ok(());
             }
@@ -1305,7 +1329,7 @@ impl Worker<'_> {
             {
                 self.not_counted(turn.held)?;
                 if self.s.limit().is_some() || self.s.no_wait {
-                    say(
+                    self.note(
                         "computing is switched off on naturae.wiki at the moment; nothing more \
                          is taken and the finished work is kept here. Try again later.",
                     );
@@ -1328,7 +1352,7 @@ impl Worker<'_> {
                 let base = (self.hooks.jitter)(backoff_seconds(failures)).max(MIN_WAIT);
                 let asked = u64::from(turn.retry_after.unwrap_or(0)).min(RETRY_MAX);
                 let seconds = base.max(asked);
-                say(&format!(
+                self.note(&format!(
                     "could not go on just now; trying again in {}",
                     minutes(seconds)
                 ));
@@ -1337,12 +1361,12 @@ impl Worker<'_> {
                 failures = 0;
                 match turn.idle {
                     Some(_) if !turn.worked && self.s.no_wait && self.state.entries.is_empty() => {
-                        say("no star to search right now; ending (--no-wait)");
+                        self.note("no star to search right now; ending (--no-wait)");
                         self.summary.stopped = Stopped::NoWork;
                         return Ok(());
                     }
                     Some(seconds) if !turn.worked => {
-                        say(&format!(
+                        self.note(&format!(
                             "no star to search right now; asking again in {}",
                             minutes(seconds)
                         ));
@@ -1376,7 +1400,7 @@ impl Worker<'_> {
     /// sent, nothing taken, finished results stay as they are), until the
     /// site answers again or the volunteer stops the program.
     fn wait_while_paused(&mut self) -> Result<()> {
-        say("Computing is paused on naturae.wiki; waiting");
+        self.note("Computing is paused on naturae.wiki; waiting");
         let mut asked = 0u32;
         loop {
             asked = asked.saturating_add(1);
@@ -1387,7 +1411,7 @@ impl Worker<'_> {
             }
             match self.api.me() {
                 Ok(_) => {
-                    say("Computing is back on naturae.wiki; going on");
+                    self.note("Computing is back on naturae.wiki; going on");
                     return Ok(());
                 }
                 Err(error) => {
@@ -1435,7 +1459,7 @@ impl Worker<'_> {
             {
                 Ok(sub) => sub,
                 Err(e) => {
-                    say(&format!(
+                    self.note(&format!(
                         "a saved result cannot be read ({}); keeping it as .refused",
                         plain(&format!("{e:#}"))
                     ));
@@ -1452,7 +1476,7 @@ impl Worker<'_> {
                 .entry_index(id)
                 .map(|i| self.state.entries[i].task.clone())
             else {
-                say(&format!(
+                self.note(&format!(
                     "a saved result for assignment {id} has no entry in the state; keeping it \
                      as .orphan, not sending it"
                 ));
@@ -1463,7 +1487,7 @@ impl Worker<'_> {
             let tic = Some(task.tic);
             // The file is checked once more against its task before it leaves.
             if let Err(refusal) = self_check(&task, &sub) {
-                say(&format!(
+                self.note(&format!(
                     "a saved result for {} fails the checks ({}); keeping it as .refused",
                     star(tic, id),
                     refusal.code()
@@ -1484,12 +1508,12 @@ impl Worker<'_> {
                     self.summary.signals += signals as u64;
                     self.barren = 0;
                     turn.progress = true;
-                    say(&format!("sent result for {}", star(tic, id)));
+                    self.note(&format!("sent result for {}", star(tic, id)));
                 }
                 Err(error) => match classify(&error) {
                     Class::Stop => return Err(user_error(error)),
                     Class::Gone => {
-                        say(&format!(
+                        self.note(&format!(
                             "the site no longer wants the result for {}; dropped it",
                             star(tic, id)
                         ));
@@ -1499,7 +1523,7 @@ impl Worker<'_> {
                         turn.progress = true;
                     }
                     Class::Conflict => {
-                        say(&format!(
+                        self.note(&format!(
                             "the site already has a different result for {}; kept the file \
                              as .conflict",
                             star(tic, id)
@@ -1518,7 +1542,7 @@ impl Worker<'_> {
                             e.not_found = e.not_found.saturating_add(1);
                             self.save()?;
                         }
-                        say(&format!(
+                        self.note(&format!(
                             "the site does not know the result for {} just now (computing \
                              may be switched off there); keeping it for later",
                             star(tic, id)
@@ -1527,7 +1551,7 @@ impl Worker<'_> {
                         break;
                     }
                     Class::TooLarge => {
-                        say(&format!(
+                        self.note(&format!(
                             "the site found the result for {} too large; dropped it",
                             star(tic, id)
                         ));
@@ -1537,7 +1561,7 @@ impl Worker<'_> {
                         turn.progress = true;
                     }
                     Class::Refused(reason) => {
-                        say(&format!(
+                        self.note(&format!(
                             "the site refused the result for {} ({reason}); this is a bug in \
                              this program; kept the file as .refused",
                             star(tic, id)
@@ -1548,7 +1572,7 @@ impl Worker<'_> {
                         turn.progress = true;
                     }
                     Class::Retry(after) => {
-                        say(&format!(
+                        self.note(&format!(
                             "could not send the result for {}: {}",
                             star(tic, id),
                             plain(&error.to_string())
@@ -1585,7 +1609,7 @@ impl Worker<'_> {
             Err(error) => match classify(&error) {
                 Class::Stop => return Err(user_error(error)),
                 Class::Gone | Class::NotFound => {}
-                _ => say("could not tell the site; it takes the star back at its deadline"),
+                _ => self.note("could not tell the site; it takes the star back at its deadline"),
             },
         }
         self.summary.released += 1;
@@ -1611,7 +1635,7 @@ impl Worker<'_> {
             if self.entry_index(live.id).is_some() {
                 continue;
             }
-            say(&format!(
+            self.note(&format!(
                 "giving back TIC {}: the site counts it as held by this computer, but this \
                  computer has no record of it (an earlier run stopped before keeping it)",
                 live.tic
@@ -1649,14 +1673,14 @@ impl Worker<'_> {
                     Class::Stop => return Err(user_error(error)),
                     Class::NotFound => return Ok(Claimed::Off),
                     Class::Retry(after) => {
-                        say(&format!(
+                        self.note(&format!(
                             "could not ask the site: {}",
                             plain(&error.to_string())
                         ));
                         turn.fail(after);
                     }
                     _ => {
-                        say(&format!(
+                        self.note(&format!(
                             "unexpected answer from the site: {}",
                             plain(&error.to_string())
                         ));
@@ -1673,7 +1697,7 @@ impl Worker<'_> {
         let refusals = self.state.entries[i].not_found;
         if refusals >= NOT_FOUND_DROP {
             let tic = Some(self.state.entries[i].task.tic);
-            say(&format!(
+            self.note(&format!(
                 "the site does not know the assignment of {} ({refusals} times, while \
                  computing is on there); dropped the result",
                 star(tic, id)
@@ -1766,7 +1790,7 @@ impl Worker<'_> {
                 // answer: for a claim it means computing is switched off.
                 Class::NotFound => return Ok(Some(Claimed::Off)),
                 Class::Retry(after) => {
-                    say(&format!(
+                    self.note(&format!(
                         "could not ask for a star: {}",
                         plain(&error.to_string())
                     ));
@@ -1774,7 +1798,7 @@ impl Worker<'_> {
                     return Ok(Some(Claimed::Some));
                 }
                 _ => {
-                    say(&format!(
+                    self.note(&format!(
                         "unexpected answer when asking for a star: {}",
                         plain(&error.to_string())
                     ));
@@ -1795,7 +1819,7 @@ impl Worker<'_> {
                     transit_core::ALGORITHM
                 )))),
                 Refused::Other(why) => {
-                    say(&format!("gave back TIC {tic}: {why}"));
+                    self.note(&format!("gave back TIC {tic}: {why}"));
                     turn.fail(None);
                     Ok(Some(Claimed::Some))
                 }
@@ -1822,7 +1846,7 @@ impl Worker<'_> {
             return Err(error.context("the state could not be saved"));
         }
         let task = &self.state.entries[self.state.entries.len() - 1].task;
-        say(&format!(
+        self.note(&format!(
             "claimed TIC {} (sectors {}) for {}",
             task.tic,
             task.sectors
@@ -1869,7 +1893,7 @@ impl Worker<'_> {
                 continue;
             };
             if self.state.entries[i].attempts >= MAX_ATTEMPTS {
-                say(&format!(
+                self.note(&format!(
                     "the analysis of TIC {} did not finish {}: the program crashed, was \
                      stopped or the engine failed; giving the star back",
                     self.state.entries[i].task.tic,
@@ -1891,7 +1915,7 @@ impl Worker<'_> {
                         inputs.push((id, e.task.clone(), e.missing.clone(), loaded));
                     }
                     Err(why) => {
-                        say(&format!(
+                        self.note(&format!(
                             "the saved download for TIC {} cannot be used ({why}); downloading \
                              it again",
                             self.state.entries[i].task.tic
@@ -1928,7 +1952,7 @@ impl Worker<'_> {
                     self.save()?;
                     self.summary.analysed += 1;
                     remove_dir(&self.dirs.cache_of(id));
-                    say(&format!(
+                    self.note(&format!(
                         "analysed TIC {} in {:.1} s: {}{}",
                         task.tic,
                         sub.wall_seconds,
@@ -1944,7 +1968,7 @@ impl Worker<'_> {
                     ));
                 }
                 Err(Failure::Engine(why)) => {
-                    say(&format!(
+                    self.note(&format!(
                         "the engine could not read the files of TIC {}: {}",
                         task.tic,
                         plain(&why)
@@ -1956,7 +1980,7 @@ impl Worker<'_> {
                 Err(Failure::Panic) => {
                     let attempts = self.state.entries[i].attempts;
                     if attempts >= MAX_ATTEMPTS {
-                        say(&format!(
+                        self.note(&format!(
                             "the analysis of TIC {} failed {}; giving the star back",
                             task.tic,
                             plural(attempts as usize, "time", "times")
@@ -1964,7 +1988,7 @@ impl Worker<'_> {
                         self.give_back(id, ReleaseReason::BadFile)?;
                         self.forget(id)?;
                     } else {
-                        say(&format!(
+                        self.note(&format!(
                             "the analysis of TIC {} failed (a bug in the engine); it is tried \
                              once more later",
                             task.tic
@@ -2037,7 +2061,7 @@ impl Worker<'_> {
                 Ok(outcome) => outcomes.push(outcome),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if self.stopping() && !told {
-                        say("stopping after the current analysis (Ctrl-C again to stop now)");
+                        self.note("stopping after the current analysis (Ctrl-C again to stop now)");
                         told = true;
                         // A stop the volunteer asked for is not a failed
                         // attempt: if a second Ctrl-C ends the process now,
@@ -2109,7 +2133,7 @@ impl Worker<'_> {
             private_dir(&dir)?;
             match fetch::light_curves(self.bucket, task.tic, &task.sectors, &dir, &self.s.limits) {
                 Ok(found) if found.found.is_empty() => {
-                    say(&format!(
+                    self.note(&format!(
                         "TIC {} has no 2-minute light curve in any of its sectors; giving it back",
                         task.tic
                     ));
@@ -2132,7 +2156,7 @@ impl Worker<'_> {
                         })
                         .collect();
                     let total: u64 = files.iter().map(|f| f.bytes).sum();
-                    say(&format!(
+                    self.note(&format!(
                         "downloaded {}, {:.1} MB",
                         plural(files.len(), "file", "files"),
                         total as f64 / 1e6
@@ -2159,7 +2183,7 @@ impl Worker<'_> {
                     remove_dir(&dir);
                     let why = plain(&format!("{e:#}"));
                     if task.deadline.unix_timestamp() < unix_now() {
-                        say(&format!(
+                        self.note(&format!(
                             "could not download TIC {} before its deadline ({why}); giving it back",
                             task.tic
                         ));
@@ -2168,7 +2192,7 @@ impl Worker<'_> {
                     } else {
                         // The bucket or the network is down: keep the star
                         // and try again after the back-off.
-                        say(&format!(
+                        self.note(&format!(
                             "could not download TIC {} just now ({why}); trying again later",
                             task.tic
                         ));
@@ -2179,7 +2203,7 @@ impl Worker<'_> {
                 Err(e) => last = plain(&format!("{e:#}")),
             }
         }
-        say(&format!(
+        self.note(&format!(
             "could not get a valid light curve for TIC {}: {last}; giving it back",
             task.tic
         ));
@@ -2747,6 +2771,8 @@ mod tests {
             now: &now,
             engine,
             analysis_limit,
+            observer: &print_line,
+            thread_start: None,
         };
         let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
         (result, waits.into_inner())
@@ -2770,6 +2796,8 @@ mod tests {
             now: &Instant::now,
             engine: default_engine(),
             analysis_limit: ANALYSIS_LIMIT,
+            observer: &print_line,
+            thread_start: None,
         }
     }
 
@@ -3749,6 +3777,8 @@ mod tests {
             now: &now,
             engine,
             analysis_limit: ANALYSIS_LIMIT,
+            observer: &print_line,
+            thread_start: None,
         };
         let result = run_with(api, &Bucket::local(&bucket.base()), s, &stop, &hooks);
         (result, waits.into_inner())
