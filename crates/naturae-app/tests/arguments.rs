@@ -31,6 +31,7 @@ fn plain_build_refuses_test_switches() {
         "--token-file",
         "--state-dir",
         "--read",
+        "--tour",
     ] {
         let output = app(&[option, "http://127.0.0.1:9/"]);
         assert_eq!(output.status.code(), Some(2), "{option}");

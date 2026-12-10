@@ -338,7 +338,7 @@ fn signals_screen_always_has_the_paragraph() {
 #[test]
 fn my_stars_empty_text() {
     let recording = Recording::repository().unwrap();
-    let content = stars::content(&History::memory(), None, UtcOffset::UTC, false);
+    let content = stars::content(&History::memory(), None, None, UtcOffset::UTC, false);
     assert_eq!(content.rows, Vec::new());
     assert_eq!(
         content.empty,
@@ -350,6 +350,7 @@ fn my_stars_empty_text() {
     let content = stars::content(
         &History::memory(),
         Some(&recording.me),
+        Some(recording.me.stars_analysed),
         UtcOffset::UTC,
         false,
     );
@@ -364,8 +365,32 @@ fn my_stars_empty_text() {
     // Not empty once a star is searched: newest first, no empty text.
     let mut history = History::memory();
     tell(&mut history, &recording.events());
-    let content = stars::content(&history, Some(&recording.me), UtcOffset::UTC, false);
+    let content = stars::content(
+        &history,
+        Some(&recording.me),
+        Some(3),
+        UtcOffset::UTC,
+        false,
+    );
     assert_eq!(content.empty, None);
+    assert!(
+        content
+            .header
+            .ends_with("Your account has searched 3 in all.")
+    );
     assert_eq!(content.rows.len(), 3);
     assert_eq!(content.rows.last().unwrap().tic, 261136679);
+}
+
+#[test]
+fn my_stars_counts_the_account_as_now_does() {
+    // The site said 0 as the app opened; one star was sent since. The
+    // header must not say 0 over a list of one star.
+    let recording = Recording::repository().unwrap();
+    let model = naturae_app::fixtures::model("signals", &recording).unwrap();
+    assert_eq!(model.me.as_ref().map(|me| me.stars_analysed), Some(0));
+    assert_eq!(model.account_stars(), Some(1));
+    // Without an answer of the site there is no count of the account.
+    let model = naturae_app::fixtures::model("not-connected", &recording).unwrap();
+    assert_eq!(model.account_stars(), None);
 }

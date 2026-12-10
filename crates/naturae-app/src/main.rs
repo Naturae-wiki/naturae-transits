@@ -20,6 +20,10 @@
 //! with what the test site answers, and quit, without starting the work:
 //!   naturae-app --screenshot OUT.png --server http://127.0.0.1:PORT/
 //!               --read home|subject:SLUG|search:WORDS [--theme …] [--size …]
+//! With `--tour PREFIX` beside the four, it works with no window on the
+//! screen until a few stars are sent, saves pictures of Now, My stars,
+//! Signals and a star opened as `PREFIX-<screen>.png`, and quits: the
+//! screens as real work fills them, for the demo's checks.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -57,6 +61,8 @@ struct Args {
     state_dir: Option<PathBuf>,
     #[cfg(feature = "e2e")]
     read: Option<String>,
+    #[cfg(feature = "e2e")]
+    tour: Option<PathBuf>,
 }
 
 fn states() -> String {
@@ -111,6 +117,8 @@ fn parse_args() -> Result<Args, String> {
             "--state-dir" => args.state_dir = Some(value("a folder")?.into()),
             #[cfg(feature = "e2e")]
             "--read" => args.read = Some(value("home, subject:SLUG or search:WORDS")?),
+            #[cfg(feature = "e2e")]
+            "--tour" => args.tour = Some(value("the start of the pictures' names")?.into()),
             "-h" | "--help" => return Err(format!("{USAGE}\n\nstates:\n{}", states())),
             other => return Err(format!("unexpected argument '{other}'\n{USAGE}")),
         }
@@ -276,6 +284,10 @@ fn main() -> iced::Result {
         }
     } else {
         match live_setup(&args) {
+            #[cfg(feature = "e2e")]
+            Ok(setup) if args.tour.is_some() => {
+                Start::Tour(setup, args.tour.clone().unwrap_or_default())
+            }
             Ok(setup) => Start::Live(setup),
             Err(e) => {
                 eprintln!("{e}");

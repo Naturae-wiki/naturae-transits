@@ -37,7 +37,7 @@ pub const EVENTS: &str = concat!(
 );
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 32] = [
+pub const STATES: [(&str, &str); 35] = [
     (
         "not-connected",
         "no token on this computer: the first run's welcome",
@@ -85,6 +85,10 @@ pub const STATES: [(&str, &str); 32] = [
     ("signals", "the last finished star has signals"),
     ("no-signal", "the last finished star has none"),
     (
+        "flags",
+        "the last finished star's signal has every flag the engine can give",
+    ),
+    (
         "sectors",
         "a star of two sectors (two recorded stars put together)",
     ),
@@ -101,6 +105,14 @@ pub const STATES: [(&str, &str); 32] = [
     ("offline", "the site cannot be reached"),
     ("update-needed", "the site needs a newer version"),
     ("error", "something else stopped the work"),
+    (
+        "not-in-test",
+        "the account is not in the closed test: the account page is offered",
+    ),
+    (
+        "blocked",
+        "the account is blocked from computing: the account page is offered",
+    ),
     ("demo", "as searching, in the demo build"),
     (
         "my-stars",
@@ -448,6 +460,18 @@ fn retold(record: &Record, id: Uuid, tic: u64, seconds: i64) -> Result<Record, S
     Ok(record)
 }
 
+/// Every flag the engine can put on a repeating signal, as reports
+/// write them.
+const ALL_FLAGS: [&str; 7] = [
+    "OddEvenMismatch",
+    "SecondaryEclipse",
+    "VShaped",
+    "TooDeep",
+    "NearGaps",
+    "FewTransits",
+    "PhaseLocked",
+];
+
 /// The records with `flags` put on every repeating signal of their
 /// reports: what the engine would say of a signal that looks like two
 /// stars eclipsing each other. The recorded run has no flagged signal.
@@ -711,6 +735,13 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
             replay(&mut model, &events[..upto]);
             later(&mut model, events[upto - 1].0);
         }
+        "flags" => {
+            let records = flagged(records, &ALL_FLAGS)?;
+            let events = events_of(&records);
+            let upto = after(&records, "sent", Some(0), 0);
+            replay(&mut model, &events[..upto]);
+            later(&mut model, events[upto - 1].0);
+        }
         "no-signal" => {
             replay(&mut model, whole);
             model.me_arrived(me());
@@ -756,11 +787,15 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
                 at,
             );
         }
-        "update-needed" | "error" => {
+        "update-needed" | "error" | "not-in-test" | "blocked" => {
             replay(&mut model, whole);
             model.me_arrived(me());
             later(&mut model, end);
-            let error = if state == "error" {
+            let error = if state == "not-in-test" {
+                LoopError::NotInTest
+            } else if state == "blocked" {
+                LoopError::Blocked
+            } else if state == "error" {
                 LoopError::Other(anyhow::anyhow!(
                     "writing the state folder: Permission denied (os error 13)"
                 ))

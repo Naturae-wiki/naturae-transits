@@ -158,6 +158,8 @@ fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
             .padding([9, 18])
             .on_press(if *status == Status::Disconnected {
                 Message::ConnectAgain
+            } else if words::opens_account_page(status) {
+                Message::OpenAccountPage
             } else {
                 Message::TogglePause
             })
@@ -188,12 +190,35 @@ fn now_line<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
             if let Some(detail) = words::status_detail(model) {
                 lines = lines.push(text(detail).size(12.5).color(t.faint));
             }
-            row![
+            let mut line = row![
                 container(eyebrow("Now", t.faint)).width(92),
                 lines.spacing(4)
             ]
-            .align_y(Alignment::Center)
-            .into()
+            .align_y(Alignment::Center);
+            // The button beside the status opens the account page; asking
+            // the site again is here.
+            if words::opens_account_page(&model.status) {
+                line = line.push(space().width(Fill)).push(
+                    button(text("Try again").size(13).color(t.strong))
+                        .padding([5, 12])
+                        .on_press(Message::TogglePause)
+                        .style(move |_, status| button::Style {
+                            background: matches!(
+                                status,
+                                button::Status::Hovered | button::Status::Pressed
+                            )
+                            .then(|| Background::from(t.pill)),
+                            text_color: t.strong,
+                            border: Border {
+                                color: t.border,
+                                width: 1.0,
+                                radius: Radius::from(999.0),
+                            },
+                            ..button::Style::default()
+                        }),
+                );
+            }
+            line.into()
         }
     };
     container(content)
@@ -805,15 +830,20 @@ fn signal_card<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
                         ),
                         t,
                     ));
-                let flags = report_view::describe_flags(&signal.flags);
-                if !flags.is_empty() {
-                    left = left.push(small(flags.join(" ")));
+                // One short line for the flags, whatever their number:
+                // each is said in full on My stars and on Signals.
+                let flags = words::flags_line(&signal.flags);
+                let flagged = flags.is_some();
+                if let Some(flags) = flags {
+                    left = left.push(small(flags));
                 }
                 // The fold takes the place of the caveats; then the
-                // experimental sentence goes under the numbers.
+                // experimental sentence goes under the numbers. With
+                // flags there is no room for it there: it stays in the
+                // side bar's campaign card.
                 if let Some(fold) = fold_of(app, star, &signal, t) {
                     right = fold;
-                    if flags.is_empty() {
+                    if !flagged {
                         left = left.push(small(words::not_a_planet(model.experimental()).into()));
                     }
                 }

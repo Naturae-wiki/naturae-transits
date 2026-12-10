@@ -91,14 +91,24 @@ impl Run {
     /// `starts` (in order) and its polls with `polls`; `token` is what the
     /// store holds as the app opens.
     fn boot(starts: Vec<Reply>, polls: Vec<Reply>, token: Option<&str>) -> Self {
+        // Once working: no star to give, and the site knows the token.
+        let claim = vec![Reply::ok(r#"{"task":null,"retry_after":900}"#)];
+        Self::boot_with(starts, polls, token, claim, true)
+    }
+
+    /// As [`Run::boot`], with what the site answers when asked for a star,
+    /// and whether this computer's browser can be opened.
+    fn boot_with(
+        starts: Vec<Reply>,
+        polls: Vec<Reply>,
+        token: Option<&str>,
+        claim: Vec<Reply>,
+        browser: bool,
+    ) -> Self {
         let mut routes = HashMap::new();
         routes.insert("/api/v1/compute/link".to_string(), starts);
         routes.insert("/api/v1/compute/link/poll".to_string(), polls);
-        // Once working: no star to give, and the site knows the token.
-        routes.insert(
-            "/api/v1/compute/tasks/claim".to_string(),
-            vec![Reply::ok(r#"{"task":null,"retry_after":900}"#)],
-        );
+        routes.insert("/api/v1/compute/tasks/claim".to_string(), claim);
         let stub = Stub::start_sequences(routes);
         let store = Arc::new(MemoryStore::default());
         if let Some(token) = token {
@@ -121,7 +131,11 @@ impl Run {
         let outside = Outside {
             opener: Arc::new(move |url: &str| {
                 pages.lock().unwrap().push(url.to_string());
-                Ok(())
+                if browser {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("no browser on this computer"))
+                }
             }),
             pace: Arc::new(move |wait: Duration, _: &AtomicBool| {
                 *passed.lock().unwrap() += wait;
@@ -491,4 +505,76 @@ fn connect_again_forgets_the_old_token_first() {
     assert_eq!(run.token(), None);
     assert_eq!(run.seen(LINK), 1);
     assert!(!run.app.is_working());
+}
+
+#[test]
+fn an_account_that_may_not_compute_points_to_the_account_page() {
+    for (error, status, words) in [
+        (
+            "not_in_test",
+            Status::NotInTest,
+            "This account is not in the closed test of volunteer computing.",
+        ),
+        (
+            "blocked",
+            Status::Blocked,
+            "This account is blocked from volunteer computing.",
+        ),
+    ] {
+        let refusal = Reply::new(403, format!(r#"{{"error":"{error}"}}"#));
+        let mut run = Run::boot_with(vec![], vec![], Some(TOKEN), vec![refusal], true);
+        run.until(error, |r| r.app.model.status == status);
+        assert!(!run.app.is_working(), "{error}");
+        assert_eq!(text::status_line(&run.app.model), words);
+        // One action that helps: the page of the account, on the site the
+        // app works with. Trying again is beside it.
+        assert_eq!(text::action(&status), Some("Open account page"));
+        assert!(text::opens_account_page(&status));
+        assert_eq!(text::status_detail(&run.app.model), None);
+
+        assert_eq!(run.opened(), Vec::<String>::new());
+        run.send(Message::OpenAccountPage);
+        run.until("the account page", |r| r.opened().len() == 1);
+        assert_eq!(run.opened(), [format!("{}account", run.stub.base())]);
+        run.settle(Duration::from_millis(100));
+        assert_eq!(text::status_detail(&run.app.model), None, "it opened");
+        // Nothing else was asked of the site, and the token is kept.
+        assert_eq!(run.seen(CLAIM), 1, "{error}");
+        assert_eq!(run.token().as_deref(), Some(TOKEN));
+
+        // "Try again" asks the site once more.
+        run.send(Message::TogglePause);
+        run.until("asked again", |r| r.seen(CLAIM) == 2);
+        run.until(error, |r| r.app.model.status == status);
+    }
+
+    // A computer whose browser cannot be opened: the address is said.
+    let refusal = Reply::new(403, r#"{"error":"not_in_test"}"#);
+    let mut run = Run::boot_with(vec![], vec![], Some(TOKEN), vec![refusal], false);
+    run.until("not in test", |r| r.app.model.status == Status::NotInTest);
+    run.send(Message::OpenAccountPage);
+    let page = format!("{}account", run.stub.base());
+    run.until("the address is said", |r| {
+        text::status_detail(&r.app.model).is_some()
+    });
+    assert_eq!(
+        text::status_detail(&run.app.model),
+        Some(format!(
+            "The browser could not be opened. Your account page is {page}"
+        ))
+    );
+
+    // The other states keep their own action.
+    assert_eq!(text::action(&Status::Disconnected), Some("Connect again"));
+    assert_eq!(text::action(&Status::Paused), Some("Resume"));
+    assert_eq!(text::action(&Status::Working), Some("Pause"));
+    assert_eq!(
+        text::action(&Status::Error(String::new())),
+        Some("Try again")
+    );
+    assert_eq!(
+        text::action(&Status::TooManyDevices),
+        Some("Open account page")
+    );
+    assert!(!text::opens_account_page(&Status::Error(String::new())));
 }

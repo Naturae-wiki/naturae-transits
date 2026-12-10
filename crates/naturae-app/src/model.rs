@@ -286,6 +286,9 @@ pub struct Model {
     /// The first run (or "Connect again"), while this computer has no
     /// token or has not started working with a new one.
     pub connecting: Option<Connecting>,
+    /// The address of the account page, when the browser could not be
+    /// opened on it from Now: it is said instead.
+    pub account_page_unopened: Option<String>,
 }
 
 impl Model {
@@ -308,6 +311,7 @@ impl Model {
             last_campaign: None,
             sector: None,
             connecting: None,
+            account_page_unopened: None,
         }
     }
 
@@ -721,6 +725,18 @@ impl Model {
         Count::Known {
             value: self.sent_today,
             source: Source::ThisComputer,
+        }
+    }
+
+    /// The stars the account has searched, when the site said so: its
+    /// answer plus what this computer sent after it.
+    pub fn account_stars(&self) -> Option<u64> {
+        match self.all_time() {
+            Count::Known {
+                value,
+                source: Source::Account,
+            } => Some(value),
+            _ => None,
         }
     }
 

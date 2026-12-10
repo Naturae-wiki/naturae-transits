@@ -36,6 +36,8 @@ const SCREENSHOT_AFTER_FRAMES: u32 = 8;
 const SEARCH_CLOCK: Duration = Duration::from_millis(50);
 /// Longest wait for the loop when quitting (plan, "Pause, quit, sleep").
 const QUIT_WAIT: Duration = Duration::from_secs(2);
+/// How long quitting waits for a write to the app's folder.
+const WRITE_WAIT: Duration = Duration::from_secs(2);
 /// The account's counts: asked at most this often after a result was sent,
 /// and at least this often while working.
 const ME_AFTER_SEND: Duration = Duration::from_secs(120);
@@ -80,6 +82,11 @@ impl Screen {
 pub enum Start {
     /// Working: against `setup`.
     Live(Setup),
+    /// The demo build's tour: working against `setup` with no window on
+    /// the screen; once a few stars are sent, pictures of Now, My stars,
+    /// Signals and a star opened are saved as `<prefix>-<screen>.png`,
+    /// then exit. It shows the screens filled by real work.
+    Tour(Setup, PathBuf),
     /// A picture of `model`, saved to `path`, then exit: the computing
     /// screen `screen` over the history `records` (with the star `open`
     /// opened, on My stars), or, with `read`, the Read screen it holds.
@@ -139,6 +146,10 @@ pub struct App {
     /// The wiki's reading API on the site (none in a picture of recorded
     /// states).
     wiki: Option<Arc<naturae_wiki::api::Client>>,
+    /// The demo build's tour, when this run is one.
+    tour: Option<Tour>,
+    /// The writes to the app's folder under way; quitting waits for them.
+    writes: runner::Writes,
     /// "How this works" on Now: the titles of its pages.
     explain: wiki::explain::Explain,
     /// True once the window is there. Nothing is asked of the wiki before:
@@ -180,6 +191,31 @@ pub struct App {
     drawn: Option<(Screen, uuid::Uuid, Option<u16>, bool)>,
 }
 
+/// The tour of [`Start::Tour`]: where it is.
+#[derive(Debug, Clone)]
+struct Tour {
+    prefix: PathBuf,
+    started: Instant,
+    /// The picture being taken; `None` while the work fills the screens.
+    step: Option<usize>,
+    frames: u32,
+}
+
+/// The pictures of a tour: the file's name, the screen, and whether the
+/// newest sent star is opened.
+const TOUR: [(&str, Screen, bool); 4] = [
+    ("now", Screen::Now, false),
+    ("my-stars", Screen::Stars, false),
+    ("signals", Screen::Signals, false),
+    ("my-star", Screen::Stars, true),
+];
+/// A tour takes its pictures once this many stars are sent, one of them
+/// with a signal, and "How this works" is filled.
+const TOUR_STARS: usize = 3;
+/// Without a signal it waits this long, and for the rest this long.
+const TOUR_SIGNAL_WAIT: Duration = Duration::from_secs(75);
+const TOUR_LIMIT: Duration = Duration::from_secs(150);
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Opened(window::Id),
@@ -196,6 +232,9 @@ pub enum Message {
     /// "Open the page again": the code's page, in the browser.
     OpenLinkPage,
     OpenAccountPage,
+    /// The account page was asked of the browser from Now; its address
+    /// when it could not open.
+    AccountPage(Option<String>),
     /// A page was asked of the browser; `false` when it could not open.
     PageOpened(bool),
     StartAtLogin(bool),
@@ -269,9 +308,25 @@ impl App {
         let mut screen = Screen::Now;
         let mut star_open = None;
         let mut history = History::memory();
+        let mut tour = None;
         let (model, setup, screenshot, mark_sheet) = match options.start {
-            Start::Live(setup) => {
-                group = None;
+            start @ (Start::Live(_) | Start::Tour(..)) => {
+                let setup = match start {
+                    Start::Tour(setup, prefix) => {
+                        tour = Some(Tour {
+                            prefix,
+                            started: options.launched,
+                            step: None,
+                            frames: 0,
+                        });
+                        setup
+                    }
+                    Start::Live(setup) => {
+                        group = None;
+                        setup
+                    }
+                    _ => unreachable!("matched above"),
+                };
                 wiki_site = Some(setup.server.clone());
                 (
                     Model::new(now(), options.offset, options.demo),
@@ -349,7 +404,7 @@ impl App {
             size: options.size.unwrap_or(SIZE),
             // A picture needs no window on the screen: it is drawn all the
             // same, and saved.
-            visible: screenshot.is_none(),
+            visible: screenshot.is_none() && tour.is_none(),
             ..window_settings()
         });
         let mut tasks = vec![open.map(Message::Opened)];
@@ -380,6 +435,8 @@ impl App {
             settings,
             app_dir,
             wiki,
+            tour,
+            writes: runner::Writes::default(),
             explain,
             window_open: false,
             screen,
@@ -498,7 +555,8 @@ impl App {
         };
         let settings = self.settings.clone();
         Task::perform(
-            runner::blocking(move || settings::save(&dir, &settings).map_err(|e| e.to_string())),
+            self.writes
+                .run(move || settings::save(&dir, &settings).map_err(|e| e.to_string())),
             Message::SettingsSaved,
         )
     }
@@ -741,12 +799,15 @@ impl App {
         self.linking = None;
         self.run += 1;
         let run = self.run;
+        self.model.account_page_unopened = None;
         self.model.started(now());
         let (control, events) = runner::spawn_loop(move || setup.parts(token));
         self.control = Some(control);
         Task::batch([
             Task::run(events, move |item| Message::Loop(run, item)),
             self.ask_me(),
+            // Now is a connected screen from here on: its card may be asked.
+            self.load_explain(),
         ])
     }
 
@@ -787,7 +848,75 @@ impl App {
         {
             eprintln!("quitting while an analysis runs; it is done again at the next start");
         }
+        // What is being written to the app's folder is written before the
+        // app is gone (a small file: well under the wait).
+        if !self.writes.wait(WRITE_WAIT) {
+            eprintln!("quitting before the app's settings were written");
+        }
         iced::exit()
+    }
+
+    /// A frame of a tour: waits for the work, then counts the frames of
+    /// the screen to draw before its picture.
+    fn tour_frame(&mut self) -> Task<Message> {
+        let sent = self.history.records().filter(|r| r.is_sent()).count();
+        let signal = self.history.sent_signals().next().is_some();
+        let card = !self.explain.links().is_empty();
+        let Some(tour) = &mut self.tour else {
+            return Task::none();
+        };
+        if tour.step.is_none() {
+            let waited = tour.started.elapsed();
+            let filled = sent >= TOUR_STARS && card && (signal || waited >= TOUR_SIGNAL_WAIT);
+            if !filled && waited < TOUR_LIMIT {
+                return Task::none();
+            }
+            tour.step = Some(0);
+            tour.frames = 0;
+            self.group = Group::Compute;
+            self.screen = TOUR[0].1;
+            return Task::none();
+        }
+        tour.frames += 1;
+        if tour.frames == 2 * SCREENSHOT_AFTER_FRAMES {
+            return window::latest()
+                .and_then(window::screenshot)
+                .map(Message::Shot);
+        }
+        Task::none()
+    }
+
+    /// A picture of a tour came: it is saved, and the next screen shown.
+    fn tour_shot(&mut self, shot: &Screenshot) -> Task<Message> {
+        let Some(tour) = &mut self.tour else {
+            return Task::none();
+        };
+        let step = tour.step.unwrap_or(0);
+        let mut name = tour.prefix.clone().into_os_string();
+        name.push(format!("-{}.png", TOUR[step].0));
+        let path = PathBuf::from(name);
+        match save_png(&path, shot) {
+            Ok(()) => eprintln!("saved {}", path.display()),
+            Err(e) => eprintln!("could not save {}: {e}", path.display()),
+        }
+        let Some((_, screen, open)) = TOUR.get(step + 1).copied() else {
+            return self.quit();
+        };
+        tour.step = Some(step + 1);
+        tour.frames = 0;
+        self.screen = screen;
+        // The newest sent star with a signal, or the newest sent one.
+        self.star_open = open
+            .then(|| {
+                let sent = || self.history.records().filter(|r| r.is_sent());
+                sent()
+                    .find(|r| r.periodic().next().is_some())
+                    .or_else(|| sent().next())
+                    .map(|r| r.id)
+            })
+            .flatten();
+        self.star_sector = None;
+        Task::none()
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -914,9 +1043,24 @@ impl App {
             }
             Message::OpenAccountPage => {
                 if let Some(setup) = &self.setup {
-                    return self.open_page(setup.account_page());
+                    let page = setup.account_page();
+                    if self.model.connecting.is_some() {
+                        return self.open_page(page);
+                    }
+                    // From Now: when the browser cannot be opened, the
+                    // address is said there.
+                    self.model.account_page_unopened = None;
+                    let opener = Arc::clone(&self.outside.opener);
+                    return Task::perform(
+                        runner::blocking(move || match opener(&page) {
+                            Ok(()) => None,
+                            Err(_) => Some(page),
+                        }),
+                        Message::AccountPage,
+                    );
                 }
             }
+            Message::AccountPage(unopened) => self.model.account_page_unopened = unopened,
             Message::PageOpened(opened) => {
                 if !opened {
                     self.model.browser_failed();
@@ -1053,7 +1197,7 @@ impl App {
                 if let (Some(pages), Some(dir)) = (wrote, self.app_dir.clone()) {
                     let pages = pages.to_vec();
                     return Task::perform(
-                        runner::blocking(move || {
+                        self.writes.run(move || {
                             wiki::explain::save(&dir, &pages, at).map_err(|e| e.to_string())
                         }),
                         Message::SettingsSaved,
@@ -1084,6 +1228,7 @@ impl App {
                 // window quits.
                 return self.quit();
             }
+            Message::Frame if self.tour.is_some() => return self.tour_frame(),
             Message::Frame => {
                 // A picture of the Read screens waits for the site's
                 // answers (each request has its own time limit).
@@ -1096,6 +1241,7 @@ impl App {
                     }
                 }
             }
+            Message::Shot(shot) if self.tour.is_some() => return self.tour_shot(&shot),
             Message::Shot(shot) => {
                 if let Some(path) = &self.screenshot {
                     match save_png(path, &shot) {
@@ -1117,6 +1263,9 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![window::close_requests().map(Message::CloseRequested)];
+        if self.tour.is_some() {
+            subs.push(window::frames().map(|_| Message::Frame));
+        }
         if self.screenshot.is_some() {
             // Count real frames before taking the picture.
             subs.push(window::frames().map(|_| Message::Frame));

@@ -78,9 +78,13 @@ fn fate(record: &Record) -> String {
         .unwrap_or_default()
 }
 
+/// What the list shows. `account` is the count of stars the account has
+/// searched, as the Now screen's "All time" has it: the site's answer and
+/// what this computer sent since.
 pub fn content(
     history: &History,
     me: Option<&MeResponse>,
+    account: Option<u64>,
     offset: UtcOffset,
     demo: bool,
 ) -> Content {
@@ -95,7 +99,7 @@ pub fn content(
         })
         .collect();
     Content {
-        header: words::history::stars_header(me.map(|me| me.stars_analysed), demo),
+        header: words::history::stars_header(account, demo),
         empty: rows.is_empty().then_some(words::history::STARS_EMPTY),
         rows,
     }
@@ -131,7 +135,13 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         return star(app, record, t);
     }
     let model = &app.model;
-    let content = content(&app.history, model.me.as_ref(), model.offset, model.demo);
+    let content = content(
+        &app.history,
+        model.me.as_ref(),
+        model.account_stars(),
+        model.offset,
+        model.demo,
+    );
     let mut body = column![
         eyebrow("My stars", t.faint),
         space().height(10),

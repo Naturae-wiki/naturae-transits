@@ -140,6 +140,10 @@ pub fn status_detail(model: &Model) -> Option<String> {
             transit_core::ALGORITHM
         )),
         Status::Error(text) => Some(text.clone()),
+        s if opens_account_page(s) => model
+            .account_page_unopened
+            .as_ref()
+            .map(|page| format!("The browser could not be opened. Your account page is {page}")),
         _ => None,
     }
 }
@@ -205,10 +209,20 @@ pub fn action(status: &Status) -> Option<&'static str> {
     match status {
         Status::Pausing | Status::NotConnected | Status::UpdateNeeded(_) => None,
         Status::Disconnected => Some("Connect again"),
+        s if opens_account_page(s) => Some("Open account page"),
         Status::Paused => Some("Resume"),
         s if s.is_running() => Some("Pause"),
         _ => Some("Try again"),
     }
+}
+
+/// Whether what helps in this state is on the account page of the site:
+/// the account may not compute, or has too many computers.
+pub fn opens_account_page(status: &Status) -> bool {
+    matches!(
+        status,
+        Status::NotInTest | Status::Blocked | Status::TooManyDevices
+    )
 }
 
 /// The step strip's words: each step's name, done or under way.
@@ -297,6 +311,31 @@ pub fn flag(f: Flag) -> &'static str {
             "The brightness also changes in step with the period: often two stars close together."
         }
     }
+}
+
+/// A flag in a few words, for a place too small for [`flag`]'s sentence.
+pub fn flag_short(f: Flag) -> &'static str {
+    match f {
+        Flag::OddEvenMismatch => "odd and even dips differ",
+        Flag::SecondaryEclipse => "a second dip in between",
+        Flag::VShaped => "V-shaped dips",
+        Flag::TooDeep => "very deep dips",
+        Flag::NearGaps => "dips near gaps",
+        Flag::FewTransits => "only a few dips",
+        Flag::PhaseLocked => "brightness follows the period",
+    }
+}
+
+/// The flags of a signal on one short line, for the "Strongest signal"
+/// card: the first in a few words and how many more there are. Every flag
+/// is said in full where the star is opened (My stars) and on Signals.
+/// `None` without flags.
+pub fn flags_line(flags: &[Flag]) -> Option<String> {
+    let first = flag_short(*flags.first()?);
+    Some(match flags.len() - 1 {
+        0 => format!("Flag: {first}."),
+        more => format!("Flags: {first}, and {more} more."),
+    })
 }
 
 /// A relative depth as a percentage with three significant digits:
@@ -854,6 +893,39 @@ mod tests {
 
     /// The window's words for a failed link are its own: none sends the
     /// person to the command line, and none has an exclamation mark.
+    #[test]
+    fn flags_fit_one_short_line() {
+        const ALL: [Flag; 7] = [
+            Flag::OddEvenMismatch,
+            Flag::SecondaryEclipse,
+            Flag::VShaped,
+            Flag::TooDeep,
+            Flag::NearGaps,
+            Flag::FewTransits,
+            Flag::PhaseLocked,
+        ];
+        assert_eq!(flags_line(&[]), None);
+        assert_eq!(
+            flags_line(&[Flag::VShaped]).as_deref(),
+            Some("Flag: V-shaped dips.")
+        );
+        assert_eq!(
+            flags_line(&ALL).as_deref(),
+            Some("Flags: odd and even dips differ, and 6 more.")
+        );
+        // Whatever the flags and their order, the line stays short enough
+        // for two lines of the "Strongest signal" card, and is no verdict.
+        for first in ALL {
+            for n in 1..=ALL.len() {
+                let mut flags = vec![first];
+                flags.extend(ALL.iter().filter(|f| **f != first).take(n - 1));
+                let line = flags_line(&flags).unwrap();
+                assert!(line.chars().count() <= 52, "{line}");
+                assert!(!line.to_lowercase().contains("planet"), "{line}");
+            }
+        }
+    }
+
     #[test]
     fn link_failures_speak_the_windows_words() {
         use crate::model::LinkFailure as F;

@@ -285,6 +285,33 @@ fn reading(routes: Vec<(&str, Vec<Reply>)>) -> Run {
     run
 }
 
+// ------------------------------------------------------------- quitting
+
+#[test]
+fn quitting_waits_for_the_settings_to_be_written() {
+    // The choice of a group is written off the window's thread. Quitting
+    // right after it waits for the write: the choice is not lost, and
+    // nothing is written once the app is gone (a test's folder, removed
+    // after the quit, used to come back with the settings in it).
+    for _ in 0..25 {
+        let mut run = Run::boot(vec![], None, |_| {});
+        run.until("the token was looked for", |r| {
+            r.app.model.connecting.is_some()
+        });
+        let dir = run.dir.clone();
+        let task = run.app.update(Message::Nav(Screen::Now));
+        let _ = run.app.update(Message::Quit);
+        assert_eq!(
+            settings::load(&dir.join("app")).last_group,
+            Some(Group::Compute)
+        );
+        drop(task);
+        drop(run);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!dir.exists(), "{} came back", dir.display());
+    }
+}
+
 // --------------------------------------------------------- where it opens
 
 #[test]

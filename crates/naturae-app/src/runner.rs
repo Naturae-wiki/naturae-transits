@@ -307,6 +307,57 @@ where
     async move { rx.await.expect("the helper thread always answers") }
 }
 
+/// The writes to the app's folder that are under way, so that quitting
+/// can wait for them: a write that lands after the window is gone could
+/// leave a half-made folder behind, or lose the last choice.
+#[derive(Debug, Clone, Default)]
+pub struct Writes(Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>);
+
+/// One write under way; it is over when this is dropped.
+pub struct Writing(Writes);
+
+impl Writes {
+    fn begin(&self) -> Writing {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Writing(self.clone())
+    }
+
+    /// Runs the write `f` on a new thread, as [`blocking`] does. It counts
+    /// as under way from this call, not from when the thread starts.
+    pub fn run<T, F>(&self, f: F) -> impl Future<Output = T> + Send + 'static
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let writing = self.begin();
+        blocking(move || {
+            let result = f();
+            drop(writing);
+            result
+        })
+    }
+
+    /// Waits until no write is under way, `at_most` so long. `false` when
+    /// one still is.
+    pub fn wait(&self, at_most: Duration) -> bool {
+        let (count, done) = &*self.0;
+        let guard = count.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = done
+            .wait_timeout_while(guard, at_most, |under_way| *under_way > 0)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard == 0
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        let (count, done) = &*self.0.0;
+        let mut under_way = count.lock().unwrap_or_else(|e| e.into_inner());
+        *under_way = under_way.saturating_sub(1);
+        done.notify_all();
+    }
+}
+
 // ---------------------------------------------------------------- linking
 
 /// What the link thread tells the window.
