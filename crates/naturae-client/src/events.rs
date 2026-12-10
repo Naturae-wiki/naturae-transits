@@ -113,7 +113,8 @@ pub struct TaskBrief {
 }
 
 /// Why the loop waits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WaitReason {
     /// The site or the bucket could not be reached.
     Network,
@@ -127,7 +128,8 @@ pub enum WaitReason {
 }
 
 /// How the site took a result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReceiptKind {
     Accepted,
     /// It already had this very result from this computer.
@@ -135,7 +137,8 @@ pub enum ReceiptKind {
 }
 
 /// Why a star is given back, in the words the command line uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GiveBackCause {
     /// A task saved by an earlier run no longer passes the rules.
     SavedTaskRefused(String),
@@ -158,7 +161,8 @@ pub enum GiveBackCause {
 }
 
 /// Why a finished result is dropped, in the words the command line uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DropCause {
     /// The saved file cannot be read; it is kept as `.refused`.
     Unreadable(String),

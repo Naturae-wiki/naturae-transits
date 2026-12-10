@@ -1,0 +1,136 @@
+#!/bin/sh
+# The demo world: the real site, a throwaway Postgres database and a fake
+# bucket on this machine, with one campaign and a linked computer, and the
+# program working against it until you stop it. Nothing is asked of
+# naturae.wiki or of the real TESS bucket, and the OS keychain is never
+# touched (the computer's token is in a file of the run).
+#
+#   tools/e2e/app-demo.sh <site-checkout>
+#
+# (or E2E_SITE=<site-checkout>). See tools/e2e/README.md.
+#
+# The program is the command line `naturae-transits work`, built with the
+# `e2e` feature. Stop it with Ctrl-C. Then the script stops the site,
+# drops the database and removes its temporary folder, as run.sh does.
+#
+# Environment (as for run.sh):
+#   E2E_ADMIN_URL  where databases are created and dropped
+#                  (default postgres://localhost/postgres, as the OS user)
+#   E2E_DATA_DIR   optional folder of real light curves, <dir>/<tic>/*.fits:
+#                  up to E2E_DEMO_REAL (default 8) of its stars join the
+#                  campaign
+#   E2E_KEEP=1     keep the temporary folder (logs, state) after the run
+set -eu
+
+site=${1:-${E2E_SITE:-}}
+if [ -z "$site" ]; then
+    echo "usage: $0 <site-checkout>" >&2
+    exit 2
+fi
+if [ ! -f "$site/Cargo.toml" ] || [ ! -d "$site/src/compute" ] || [ ! -d "$site/migrations" ]; then
+    echo "error: $site does not look like a site checkout with volunteer computing" >&2
+    exit 1
+fi
+site=$(cd "$site" && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
+admin=${E2E_ADMIN_URL:-postgres://localhost/postgres}
+
+for tool in cargo psql; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: $tool is needed" >&2
+        exit 1
+    fi
+done
+
+run_id=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+db=naturae_e2e_$run_id
+db_url=${admin%/*}/$db
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/naturae-demo.XXXXXX")
+created=0
+world_pid=
+
+cleanup() {
+    status=$?
+    trap - EXIT INT TERM
+    # The world waits for this file; then it stops its site by itself.
+    : >"$tmp/run/app-world/stop" 2>/dev/null || true
+    if [ -n "$world_pid" ]; then
+        # Give it a few seconds, then make sure.
+        n=0
+        while kill -0 "$world_pid" 2>/dev/null && [ "$n" -lt 50 ]; do
+            sleep 0.2
+            n=$((n + 1))
+        done
+        kill "$world_pid" 2>/dev/null || true
+    fi
+    # Children the world left behind (the site), as run.sh does.
+    if [ -d "$tmp/run/pids" ]; then
+        for file in "$tmp"/run/pids/*; do
+            [ -e "$file" ] || continue
+            pid=$(basename "$file")
+            case $(ps -o command= -p "$pid" 2>/dev/null || true) in
+            *naturae*) kill -9 "$pid" 2>/dev/null || true ;;
+            esac
+        done
+    fi
+    if [ "$created" = 1 ]; then
+        psql -X -q -v ON_ERROR_STOP=1 -d "$admin" \
+            -c "drop database if exists $db with (force)" >/dev/null ||
+            echo "warning: could not drop database $db" >&2
+    fi
+    if [ "${E2E_KEEP:-}" = 1 ]; then
+        echo "kept $tmp" >&2
+    else
+        rm -rf "$tmp"
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+echo "== building the site ($site)"
+(cd "$site" && cargo build --locked)
+site_bin=${CARGO_TARGET_DIR:-$site/target}/debug/naturae
+
+echo "== building the program with the e2e feature"
+(cd "$root" && cargo build --release -p naturae-transits --features e2e)
+program=${CARGO_TARGET_DIR:-$root/target}/release/naturae-transits
+
+echo "== building the world (a test of crates/naturae-transits/tests/e2e.rs)"
+(cd "$root" && cargo test --release -p naturae-transits --features e2e --test e2e --no-run)
+
+echo "== creating database $db"
+psql -X -q -v ON_ERROR_STOP=1 -d "$admin" -c "create database $db" >/dev/null
+created=1
+
+echo "== starting the world"
+cd "$root"
+# The plain build is not used here; the harness only wants the variable.
+E2E_APP_WORLD=1 \
+    E2E_SITE_BIN=$site_bin \
+    E2E_SITE_DIR=$site \
+    E2E_DATABASE_URL=$db_url \
+    E2E_PLAIN_BIN=/nonexistent \
+    E2E_TMP=$tmp/run \
+    cargo test --release -p naturae-transits --features e2e --test e2e -- \
+    --ignored --exact --nocapture e2e_app_world >"$tmp/world.log" 2>&1 &
+world_pid=$!
+
+env_file=$tmp/run/app-world/world.env
+while [ ! -f "$env_file" ]; do
+    if ! kill -0 "$world_pid" 2>/dev/null; then
+        echo "error: the world ended before it was ready:" >&2
+        tail -40 "$tmp/world.log" >&2
+        exit 1
+    fi
+    sleep 0.2
+done
+# DEMO_SERVER, DEMO_BUCKET, DEMO_TOKEN_FILE, DEMO_STATE_DIR
+. "$env_file"
+grep '^\[e2e\] demo world ready' "$tmp/world.log" || true
+
+echo "== the program works against the demo world; Ctrl-C stops it"
+"$program" --server "$DEMO_SERVER" --bucket "$DEMO_BUCKET" \
+    work --token-file "$DEMO_TOKEN_FILE" --state-dir "$DEMO_STATE_DIR" || true
+echo "== the program ended; cleaning up"

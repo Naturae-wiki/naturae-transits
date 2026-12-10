@@ -11,7 +11,9 @@ typed events (`events::Event`), and ends with a typed error
 (`events::LoopError`). The command line's observer prints each event's
 `line()`, which is the line the program has always printed; the end-to-end
 scenarios grep these lines, and `events::tests::lines_are_unchanged` holds
-every one of them. A front end names itself to the site with
+every one of them. `record` writes events down, one JSON line each, with the light-curve bytes
+replaced by their SHA-256, and reads them back: the end-to-end harness
+records a real run so the desktop app can be tested on it. A front end names itself to the site with
 `api::set_client_name` (the default is `naturae-transits`).
 
 Features:

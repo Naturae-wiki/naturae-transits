@@ -19,12 +19,21 @@
 #[path = "support/e2e_harness.rs"]
 mod harness;
 
+use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use harness::{
     Call, Computer, Running, Star, World, candidates, copies, env, http, new_secret, new_uuid,
     note, pi_men, quiet_star, real_star, run, sql, sql_count, sql_one, task_row, write_token_file,
 };
+use naturae_client::api::{Coordinator, HttpCoordinator};
+use naturae_client::events::Event;
+use naturae_client::record::Record;
+use naturae_client::{fetch, work};
+use time::OffsetDateTime;
 use transit_core::{ALGORITHM, Params};
 use transit_protocol::{
     ClaimRequest, ClaimResponse, ClientInfo, FileDigest, ResultSubmission, Task, sha256_hex,
@@ -1490,4 +1499,255 @@ fn e2e_engine_mismatch_exits_3() {
         let answer = http("GET", &me, call).expect(401);
         assert_eq!(answer.error(), "invalid_token");
     }
+}
+
+// ---------------------------------------------------------------------------
+// 16. The work loop in this process, and a world for the desktop app
+
+/// The kind of an event, for comparing orders.
+fn kind(event: &Event) -> &'static str {
+    match event {
+        Event::Recovered { .. } => "recovered",
+        Event::Claimed { .. } => "claimed",
+        Event::NoStar { .. } => "no_star",
+        Event::Downloading { .. } => "downloading",
+        Event::Downloaded { .. } => "downloaded",
+        Event::Searching { .. } => "searching",
+        Event::Analysed { .. } => "analysed",
+        Event::Sent { .. } => "sent",
+        Event::GaveBack { .. } => "gave_back",
+        Event::Dropped { .. } => "dropped",
+        Event::Waiting { .. } => "waiting",
+        Event::ComputeOff { .. } => "compute_off",
+        Event::ComputeBack => "compute_back",
+        Event::Stopping { .. } => "stopping",
+        Event::Note(_) => "note",
+    }
+}
+
+/// The assignment an event is about, if it is about one.
+fn assignment(event: &Event) -> Option<uuid::Uuid> {
+    match event {
+        Event::Claimed { id, .. }
+        | Event::Downloading { id, .. }
+        | Event::Downloaded { id, .. }
+        | Event::Searching { id, .. }
+        | Event::Analysed { id, .. }
+        | Event::Sent { id, .. }
+        | Event::GaveBack { id, .. }
+        | Event::Dropped { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+/// Where the desktop app's tests keep recorded events.
+const EVENT_FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../naturae-app/tests/fixtures/events"
+);
+
+/// The work loop run inside this test through the `naturae-client` library,
+/// as the desktop app runs it, against the real site: one campaign of three
+/// stars (pi Mensae and two quiet ones), `--no-wait`. Every star goes
+/// through the same events in the same order; each report is the engine's
+/// own and its digest is the one the site stored. With
+/// `E2E_WRITE_FIXTURES=1` the events (light-curve bytes replaced by their
+/// SHA-256) and the computer's `me` afterwards are written as the app's
+/// test fixtures.
+#[test]
+#[ignore = "needs the site and a database: run tools/e2e/run.sh"]
+fn e2e_library_drives_the_loop() {
+    let w = World::start("library");
+    let stars = [pi_men(), quiet(31), quiet(32)];
+    for star in &stars {
+        w.bucket.put(star);
+    }
+    let verifier = w.verifier();
+    w.upload_campaign_titled(
+        &verifier,
+        "e2e-library",
+        "Known planets, end-to-end test",
+        &stars.iter().collect::<Vec<_>>(),
+        2,
+        0,
+    );
+    let c = w.volunteer();
+    let api = HttpCoordinator::new(&w.server(), Some(c.token.clone())).unwrap();
+    let settings = work::Settings {
+        jobs: 1,
+        limits: fetch::Limits {
+            max_mbps: None,
+            ..fetch::Limits::default()
+        },
+        once: false,
+        max_tasks: None,
+        no_wait: true,
+        pause: work::Pause::default(),
+        state_dir: c.state_dir.clone(),
+        owner: api.fingerprint(),
+    };
+    let stop = AtomicBool::new(false);
+    let seen: RefCell<Vec<(OffsetDateTime, Event)>> = RefCell::new(Vec::new());
+    let observer = |event: &Event| {
+        seen.borrow_mut()
+            .push((OffsetDateTime::now_utc(), event.clone()))
+    };
+    let sleeper = |d| work::sleep_unless(d, &stop);
+    let hooks = work::Hooks {
+        sleeper: &sleeper,
+        jitter: &|d| d / 2,
+        now: &Instant::now,
+        engine: work::default_engine(),
+        analysis_limit: work::ANALYSIS_LIMIT,
+        observer: &observer,
+        thread_start: None,
+    };
+    let bucket = fetch::Bucket::local(&w.bucket.base());
+    let summary = work::run_with(&api, &bucket, &settings, &stop, &hooks).expect("the run");
+    assert_eq!(
+        (
+            summary.sent,
+            summary.released,
+            summary.dropped,
+            summary.stopped
+        ),
+        (3, 0, 0, work::Stopped::NoWork)
+    );
+    let seen = seen.into_inner();
+    let events: Vec<&Event> = seen.iter().map(|(_, e)| e).collect();
+    note(&format!("{} events", events.len()));
+    assert_eq!(kind(events[0]), "recovered");
+    assert!(matches!(
+        events.last(),
+        Some(Event::NoStar { ending: true, .. })
+    ));
+
+    // Each star: the same events, in the same order.
+    let mut ids: Vec<uuid::Uuid> = Vec::new();
+    for event in &events {
+        if let Event::Claimed { id, .. } = event {
+            ids.push(*id);
+        }
+    }
+    assert_eq!(ids.len(), 3);
+    for id in &ids {
+        let order: Vec<&str> = events
+            .iter()
+            .filter(|e| assignment(e) == Some(*id))
+            .map(|e| kind(e))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "claimed",
+                "downloading",
+                "downloaded",
+                "searching",
+                "analysed",
+                "sent"
+            ],
+            "{id}"
+        );
+    }
+    for event in &events {
+        match event {
+            // The bytes the engine got are the bucket's file.
+            Event::Downloaded { tic, files, .. } => {
+                let star = stars.iter().find(|s| s.tic == *tic).expect("a known star");
+                assert_eq!(files.len(), 1);
+                assert_eq!(sha256_hex(&files[0].1), star.sha256());
+            }
+            // The report is the engine's own, and the site stored its digest.
+            Event::Analysed { tic, report, .. } => {
+                let star = stars.iter().find(|s| s.tic == *tic).expect("a known star");
+                let digest = sha256_hex(report.as_bytes());
+                assert_eq!(digest, sha256_hex(honest_report(star).as_bytes()));
+                let rows = copies("e2e-library", *tic);
+                assert_eq!(rows.len(), 1, "{rows:?}");
+                assert_eq!(rows[0].digest.as_deref(), Some(digest.as_str()));
+            }
+            _ => {}
+        }
+    }
+
+    if std::env::var("E2E_WRITE_FIXTURES").as_deref() == Ok("1") {
+        let dir = PathBuf::from(EVENT_FIXTURES);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: String = seen
+            .iter()
+            .map(|(at, event)| Record::new(*at, event).to_line() + "\n")
+            .collect();
+        let me = serde_json::to_string_pretty(&api.me().expect("me")).unwrap() + "\n";
+        for text in [&lines, &me] {
+            assert!(!text.contains(&c.token), "a fixture holds the token");
+            assert!(!text.contains(&verifier.token), "a fixture holds a token");
+        }
+        std::fs::write(dir.join("three-stars.jsonl"), lines).unwrap();
+        std::fs::write(dir.join("three-stars.me.json"), me).unwrap();
+        note(&format!("wrote the fixtures in {}", dir.display()));
+    }
+}
+
+/// A world for the desktop app, kept until the app is done: a site, a
+/// bucket with pi Mensae, five quiet stars and (with `E2E_DATA_DIR`) up to
+/// `E2E_DEMO_REAL` real light curves (default 8), one campaign of them,
+/// and a linked volunteer computer with a token file. It writes the app's
+/// arguments to `world.env` in its folder and waits until a file `stop`
+/// appears there. `tools/e2e/app-demo.sh` starts it (with
+/// `E2E_APP_WORLD=1`) and the app; in a run of every scenario it does
+/// nothing, so `run.sh` never waits on it.
+#[test]
+#[ignore = "needs the site and a database: run tools/e2e/app-demo.sh"]
+fn e2e_app_world() {
+    if std::env::var("E2E_APP_WORLD").as_deref() != Ok("1") {
+        note("e2e_app_world: not asked for (E2E_APP_WORLD=1); nothing to do");
+        return;
+    }
+    let w = World::start("app-world");
+    let real = std::env::var("E2E_DEMO_REAL")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(8);
+    let mut stars = vec![pi_men()];
+    stars.extend((41..46).map(quiet));
+    stars.extend(harness::real_stars(real));
+    for star in &stars {
+        w.bucket.put(star);
+    }
+    let verifier = w.verifier();
+    w.upload_campaign_titled(
+        &verifier,
+        "demo-known-planets",
+        "Demo campaign on this computer",
+        &stars.iter().collect::<Vec<_>>(),
+        2,
+        0,
+    );
+    let c = w.volunteer();
+    let args = w.app_args(&c);
+    // One `NAME='value'` per line, for a POSIX shell to read: the values
+    // are the harness's own loopback addresses and paths.
+    let mut env = String::new();
+    for (name, value) in [
+        ("DEMO_SERVER", &args[1]),
+        ("DEMO_BUCKET", &args[3]),
+        ("DEMO_TOKEN_FILE", &args[5]),
+        ("DEMO_STATE_DIR", &args[7]),
+    ] {
+        assert!(!value.contains('\''), "{value}");
+        env.push_str(&format!("{name}='{value}'\n"));
+    }
+    let file = w.dir.join("world.env");
+    std::fs::write(w.dir.join("world.env.part"), env).unwrap();
+    std::fs::rename(w.dir.join("world.env.part"), &file).unwrap();
+    note(&format!(
+        "demo world ready: {} stars; the app's arguments: {}",
+        stars.len(),
+        args.join(" ")
+    ));
+    let stop = w.dir.join("stop");
+    while !stop.exists() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    note("demo world: stop asked; cleaning up");
 }

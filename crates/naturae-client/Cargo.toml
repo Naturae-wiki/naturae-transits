@@ -13,9 +13,10 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
-uuid = "1.29.3"
-# Already in the dependency tree (the protocol's dates); `status` prints a deadline.
-time = "0.3.55"
+uuid = { version = "1.29.3", features = ["serde"] }
+# Already in the dependency tree (the protocol's dates); `status` prints a
+# deadline, and event records write their times as RFC 3339.
+time = { version = "0.3.55", features = ["serde-well-known"] }
 # rustls only (ureq's default TLS provider and roots): no gzip, nothing asks for it.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 directories = "6.0.0"

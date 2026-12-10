@@ -20,6 +20,8 @@ uuid = "1.29.3"
 [dev-dependencies]
 # The campaign tests list a local bucket.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket"] }
+# The times of recorded events (already in the dependency tree).
+time = "0.3.55"
 # The end-to-end harness's own HTTP client.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 

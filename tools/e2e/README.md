@@ -94,6 +94,27 @@ tests, made of the protocol crate and plain HTTP requests.
 | `e2e_bucket_redirect_and_bad_file` | a redirect from the bucket is not followed; a file that is not the star's light curve is fetched once more, then the star is given back as a bad file; the account that gave it back never gets it again, so another account takes it |
 | `e2e_lost_claim_answer_gets_the_same_star_back` | the relay loses the answer to a claim (the site handed out a star): the next claim, in the same run or at the next start after the program was killed, carries the same key from `claim.json` and gets the same assignment, never a second one; `status` lists the star the site counts as held; a claim record of an older program (no key) leads to the held star being given back as `stopped` at the next start |
 | `e2e_engine_mismatch_exits_3` | a campaign for another engine ends `work` with exit code 3; protocol versions (426) and tokens (401) |
+| `e2e_library_drives_the_loop` | the work loop run inside the test through the `naturae-client` library, as the desktop app runs it: every star goes through the same events in the same order (claimed, downloading, downloaded, searching, analysed, sent), each report is the engine's own and its digest is the one the site stored. With `E2E_WRITE_FIXTURES=1` it writes the events (light-curve bytes replaced by their SHA-256) and the computer's `me` to `crates/naturae-app/tests/fixtures/events/`, for the app's tests |
+| `e2e_app_world` | not a check: the world of `app-demo.sh` (below). It sets up a site, a bucket, a campaign and a linked computer, writes the app's arguments to `world.env` and waits for a file `stop`. It does this only with `E2E_APP_WORLD=1`, which `app-demo.sh` sets; in `run.sh` it ends at once |
+
+## The demo world
+
+```sh
+tools/e2e/app-demo.sh <site-checkout>
+E2E_DATA_DIR=<folder of real light curves> tools/e2e/app-demo.sh <site-checkout>
+```
+
+The same preamble as `run.sh` (site build, a database of its own,
+cleanup), then `e2e_app_world` builds one world and leaves it running: a
+campaign "Demo campaign on this computer" of pi Mensae, five quiet stars
+and, with `E2E_DATA_DIR`, up to `E2E_DEMO_REAL` (default 8) real light
+curves from that folder, and one linked volunteer computer whose token is
+in a file. The script then starts the program on it, built with the `e2e`
+feature, and you watch it take the stars and send the reports. When the
+stars are done the site has none left to give, and the program waits for
+one, as it would on naturae.wiki. Stop it with Ctrl-C (or close it); the
+script then stops the site, drops the database and removes its folder.
+Nothing reaches naturae.wiki, the real bucket or the OS keychain.
 
 ## What it does not exercise
 

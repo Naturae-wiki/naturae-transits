@@ -1052,6 +1052,49 @@ pub fn real_star(tic: u64, sector: u16) -> Option<Star> {
     Some(Star::new(tic, sector, &name, bytes))
 }
 
+/// Up to `limit` real light curves from the optional data folder
+/// (`E2E_DATA_DIR`): the first file of each star folder, in the order of
+/// the folder names. Empty without the folder.
+pub fn real_stars(limit: usize) -> Vec<Star> {
+    let Some(dir) = env().data_dir.as_ref() else {
+        return Vec::new();
+    };
+    let mut tics: Vec<u64> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    tics.sort_unstable();
+    let mut stars = Vec::new();
+    for tic in tics {
+        if stars.len() >= limit {
+            break;
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir.join(tic.to_string()))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with("-s_lc.fits"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        // `tess<date>-s<sector>-<tic>-<n>-s_lc.fits`
+        let sector = names
+            .first()
+            .and_then(|n| n.split('-').nth(1)?.strip_prefix('s')?.parse::<u16>().ok());
+        if let Some(sector) = sector {
+            stars.extend(real_star(tic, sector));
+        }
+    }
+    stars
+}
+
 // ---------------------------------------------------------------------------
 // The site
 
@@ -1511,6 +1554,24 @@ impl World {
         command
     }
 
+    /// The arguments that point the desktop app (built with its `e2e`
+    /// feature) at this world as `computer`: the site, the bucket, the
+    /// token file and the state folder. The app needs all four in that
+    /// build, so it never falls back to the real site, keychain or folder.
+    pub fn app_args(&self, computer: &Computer) -> Vec<String> {
+        let path = |p: &Path| p.to_str().expect("a UTF-8 path").to_string();
+        vec![
+            "--server".into(),
+            self.server(),
+            "--bucket".into(),
+            self.bucket.base(),
+            "--token-file".into(),
+            path(&computer.token_file),
+            "--state-dir".into(),
+            path(&computer.state_dir),
+        ]
+    }
+
     /// `command` (`status`, `unlink`) for `computer`'s connection.
     pub fn connection(&self, command: &str, computer: &Computer) -> Command {
         let mut program = self.program();
@@ -1535,6 +1596,20 @@ impl World {
         copies: u8,
         verify_permille: u16,
     ) {
+        let title = format!("End-to-end {name}");
+        self.upload_campaign_titled(verifier, name, &title, stars, copies, verify_permille);
+    }
+
+    /// The same, with the campaign's title chosen.
+    pub fn upload_campaign_titled(
+        &self,
+        verifier: &Computer,
+        name: &str,
+        title: &str,
+        stars: &[&Star],
+        copies: u8,
+        verify_permille: u16,
+    ) {
         let list = self.dir.join(format!("{name}.csv"));
         let file = self.dir.join(format!("{name}.json"));
         let mut csv = String::from("tic,sector\n");
@@ -1544,8 +1619,7 @@ impl World {
         std::fs::write(&list, csv).expect("writing a star list");
         let mut build = self.program();
         build
-            .args(["campaign", "build", "--name", name, "--title"])
-            .arg(format!("End-to-end {name}"))
+            .args(["campaign", "build", "--name", name, "--title", title])
             .arg("--targets")
             .arg(&list)
             .arg("--copies")
