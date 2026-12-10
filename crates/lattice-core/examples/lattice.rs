@@ -111,6 +111,24 @@ fn run(args: &[String]) -> R {
             }
         }
         "sum" => sum_reports()?,
+        "limits" => {
+            let l = lat(args.get(1).map(String::as_str).unwrap_or(""))?;
+            let n: u32 = num(args.get(2), "n_max")?;
+            let k: u32 = num(args.get(3), "split")?;
+            let params = lattice_core::Params {
+                lattice: l,
+                n_max: n,
+                split: k,
+            };
+            let cap = lattice_core::task::max_count(&params);
+            println!(
+                "{} n_max={n} split={k} max_count={cap} worst_case_bytes(max_count)={} worst_case_bytes(1)={} limit={}",
+                l.name(),
+                lattice_core::task::worst_case_report_bytes(&params, cap),
+                lattice_core::task::worst_case_report_bytes(&params, 1),
+                lattice_core::task::MAX_REPORT_BYTES
+            );
+        }
         "prefixes" => {
             let l = lat(args.get(1).map(String::as_str).unwrap_or(""))?;
             let k: u32 = num(args.get(2), "k")?;

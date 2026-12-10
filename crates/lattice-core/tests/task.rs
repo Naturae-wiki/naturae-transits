@@ -1,8 +1,9 @@
 //! Tasks and reports: parsing limits, canonical JSON, digests, sums, budget, tampering.
 
 use lattice_core::series::next_count;
+use lattice_core::task::{MAX_REPORT_BYTES, max_count, worst_case_report_bytes};
 use lattice_core::{
-    ALGORITHM, Error, Lattice, Report, Status, Task, enumerate, prefix_count, run_task,
+    ALGORITHM, Error, Lattice, Params, Report, Row, Status, Task, enumerate, prefix_count, run_task,
 };
 
 fn task(lattice: &str, n_max: u32, split: u32, first: u64, count: u64, max_nodes: &str) -> Task {
@@ -59,6 +60,109 @@ fn limits_are_enforced() {
     assert!(Task::from_json(&extra).is_err());
 }
 
+/// The largest report a task can produce that still passes `Report::from_json`: every
+/// number at 20 digits (`u64::MAX`), every row full from `t = 0` to its largest perimeter,
+/// status complete, one `prefix_totals` entry per prefix.
+fn maximal_report(t: &Task) -> Report {
+    let big = u64::MAX.to_string();
+    let p = &t.params;
+    let mut input = t.input.clone();
+    input.first = u64::MAX - input.count;
+    input.max_nodes = big.clone();
+    Report {
+        algorithm: ALGORITHM.to_string(),
+        params: p.clone(),
+        input: input.clone(),
+        status: Status::Complete,
+        prefixes_done: input.count,
+        g: (p.split..=p.n_max)
+            .map(|n| Row {
+                n,
+                t_min: 0,
+                counts: vec![big.clone(); p.lattice.max_perimeter(n) as usize + 1],
+            })
+            .collect(),
+        prefix_totals: vec![[big.clone(), big.clone()]; input.count as usize],
+        nodes: big,
+    }
+}
+
+#[test]
+fn worst_case_report_size_is_exact_and_bounded() {
+    for (lat, n_max, split) in [
+        (Lattice::Sc, 20, 10),
+        (Lattice::Sc, 16, 8),
+        (Lattice::Sc, 24, 6),
+        (Lattice::Sq, 20, 6),
+        (Lattice::Hc4, 24, 6),
+        (Lattice::Hc4, 12, 12),
+    ] {
+        let params = Params {
+            lattice: lat,
+            n_max,
+            split,
+        };
+        let cap = max_count(&params);
+        assert!(cap >= 1, "{params:?}");
+        for count in [1, 9, 10, 99, 100, cap - 1, cap] {
+            if count == 0 || count > cap {
+                continue;
+            }
+            let t = task(lat.name(), n_max, split, 0, count, "1");
+            let m = maximal_report(&t);
+            let text = m.canonical_json();
+            assert_eq!(
+                text.len() as u64,
+                worst_case_report_bytes(&params, count),
+                "{params:?} count {count}"
+            );
+            assert!(text.len() as u64 <= MAX_REPORT_BYTES);
+            // The maximal text passes the size and shape checks (its sums are nonsense,
+            // which only `check_internal` sees).
+            Report::from_json(&text).unwrap();
+        }
+        // One more prefix would make the worst case too large: refused.
+        assert!(worst_case_report_bytes(&params, cap + 1) > MAX_REPORT_BYTES);
+        let over = format!(
+            r#"{{"engine":"{ALGORITHM}","params":{{"lattice":"{}","n_max":{n_max},"split":{split}}},"input":{{"first":0,"count":{},"max_nodes":"1"}}}}"#,
+            lat.name(),
+            cap + 1
+        );
+        assert!(Task::from_json(&over).is_err(), "{over}");
+    }
+}
+
+#[test]
+fn oversized_or_misshapen_reports_are_refused() {
+    let t = task("sq", 9, 6, 0, 3, "1000000");
+    let r = run_task(&t).unwrap();
+    let text = r.canonical_json();
+    Report::from_json(&text).unwrap();
+    // A text over the limit is refused before parsing.
+    let long = format!("{text}{}", " ".repeat(MAX_REPORT_BYTES as usize));
+    assert!(Report::from_json(&long).is_err());
+    // More prefix totals than the task's count.
+    let mut extra = r.clone();
+    extra.prefix_totals.push(["0".into(), "0".into()]);
+    assert!(Report::from_json(&extra.canonical_json()).is_err());
+    // A row longer than the largest perimeter of its size.
+    let mut wide = r.clone();
+    wide.g[0].counts = vec!["1".into(); Lattice::Sq.max_perimeter(6) as usize + 2];
+    assert!(Report::from_json(&wide.canonical_json()).is_err());
+    // A count beyond u64.
+    let mut huge = r.clone();
+    huge.nodes = "18446744073709551616".into();
+    assert!(Report::from_json(&huge.canonical_json()).is_err());
+    // A row missing.
+    let mut short = r.clone();
+    short.g.pop();
+    assert!(Report::from_json(&short.canonical_json()).is_err());
+    // An invalid task echo (count above the cap).
+    let mut cnt = r;
+    cnt.input.count = max_count(&cnt.params) + 1;
+    assert!(Report::from_json(&cnt.canonical_json()).is_err());
+}
+
 #[test]
 fn report_is_canonical_and_self_consistent() {
     let t = task("sq", 10, 6, 5, 40, "100000000");
@@ -104,7 +208,7 @@ fn tasks_sum_to_the_unsplit_run() {
     for (lat, name, n_max, k, chunk) in [
         (Lattice::Sq, "sq", 11, 6, 50u64),
         (Lattice::Sc, "sc", 9, 6, 700),
-        (Lattice::Sc, "sc", 9, 7, 9000),
+        (Lattice::Sc, "sc", 9, 7, 1000),
     ] {
         let full = enumerate(lat, n_max).unwrap().to_u128_rows();
         let below = enumerate(lat, k - 1).unwrap().to_u128_rows();
