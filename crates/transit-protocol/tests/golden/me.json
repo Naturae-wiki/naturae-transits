@@ -1,11 +1,11 @@
 {
   "device": {
     "id": "0b6f0000-0000-4000-8000-000000000002",
-    "label": "Giuseppe's MacBook Pro",
+    "label": "Ada's MacBook Pro",
     "scope": "volunteer"
   },
   "account": {
-    "name": "Giuseppe"
+    "name": "Ada"
   },
   "stars_analysed": 12,
   "results_pending": 1,

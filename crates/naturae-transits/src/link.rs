@@ -851,9 +851,7 @@ mod tests {
                 label: "Mac\u{1b}[2J".into(),
                 scope: Scope::Volunteer,
             },
-            account: MeAccount {
-                name: "Giuseppe".into(),
-            },
+            account: MeAccount { name: "Ada".into() },
             stars_analysed: 12,
             results_pending: 1,
             results_agreed: 10,

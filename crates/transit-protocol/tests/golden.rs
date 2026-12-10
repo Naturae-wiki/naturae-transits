@@ -88,7 +88,7 @@ fn golden_link_request() {
     golden(
         "link_request",
         &LinkRequest {
-            device: "Giuseppe's MacBook Pro".into(),
+            device: "Ada's MacBook Pro".into(),
             scope: Scope::Volunteer,
             client: client(),
         },
@@ -181,12 +181,10 @@ fn golden_me() {
         &MeResponse {
             device: MeDevice {
                 id: uuid("0b6f0000-0000-4000-8000-000000000002"),
-                label: "Giuseppe's MacBook Pro".into(),
+                label: "Ada's MacBook Pro".into(),
                 scope: Scope::Volunteer,
             },
-            account: MeAccount {
-                name: "Giuseppe".into(),
-            },
+            account: MeAccount { name: "Ada".into() },
             stars_analysed: 12,
             results_pending: 1,
             results_agreed: 10,
