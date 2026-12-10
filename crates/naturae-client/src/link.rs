@@ -1,5 +1,8 @@
-//! The `link`, `unlink` and `status` commands.
+//! The `link`, `unlink` and `status` commands, and linking as two steps
+//! ([`start`], then [`Pending::poll_once`] until it is done) for a window
+//! that shows the code and waits.
 
+use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -52,43 +55,97 @@ fn plausible_user_code(code: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Links this computer: shows the code, waits for the owner to confirm on
-/// the site and stores the token. `base` is the coordinator's address with
-/// its trailing slash; every URL shown or opened is built from it, never
-/// taken from the response.
-pub fn link(
+/// This computer already has a token in the slot asked for. Its text is the
+/// command line's; a window can tell it apart and skip to "connected".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlreadyLinked {
+    pub verifier: bool,
+}
+
+impl fmt::Display for AlreadyLinked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "This computer is already linked. Run `naturae-transits unlink{}` first.",
+            if self.verifier { " --verifier" } else { "" }
+        )
+    }
+}
+
+impl std::error::Error for AlreadyLinked {}
+
+/// The device code of a link in progress: sent only with the polls. Its
+/// `Debug` is redacted and it has no `Display`.
+struct DeviceCode(String);
+
+impl fmt::Debug for DeviceCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceCode(<redacted>)")
+    }
+}
+
+/// A link started on the site and not yet confirmed: the code to show and
+/// the page to open. Poll it with [`Pending::poll_once`] every
+/// [`Pending::interval`] until it is linked, refused or expired.
+#[derive(Debug)]
+pub struct Pending {
+    /// The code the owner enters on the site.
+    pub user_code: String,
+    /// `<base>link`, built from the coordinator's address, never taken from
+    /// the site's answer.
+    pub page: String,
+    /// `<base>link?code=<user code>`: the page to open in the browser.
+    pub page_with_code: String,
+    expires_at: Instant,
+    interval: u32,
+    device_code: DeviceCode,
+    slot: Slot,
+    scope: Scope,
+    label: String,
+    /// Failed polls in a row (network, busy site).
+    failures: u32,
+}
+
+/// What one poll found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollOutcome {
+    /// Not confirmed yet: poll again after `next_in`.
+    Waiting { next_in: Duration },
+    /// Confirmed: the token is saved. `label` is the computer's name on the
+    /// account.
+    Linked { label: String },
+    /// The owner refused the link on the site.
+    Refused,
+    /// The code expired (its time is over, or the site says so). Nothing is
+    /// asked of the site once its time is over.
+    Expired,
+}
+
+/// Starts a link: asks the site for a code for this computer, named
+/// `label` (cleaned as the site cleans it). `base` is the coordinator's
+/// address with its trailing slash; the pages are built from it, and an
+/// answer naming a page elsewhere is refused. `now` starts the code's time.
+/// A slot that already holds a token gives [`AlreadyLinked`] and asks
+/// nothing of the site.
+pub fn start(
     api: &dyn Coordinator,
     base: &str,
     store: &dyn TokenStore,
-    opts: &LinkOptions,
-    env: &Env<'_>,
-    out: &mut dyn Write,
-) -> Result<()> {
-    let slot = Slot::from_flag(opts.verifier);
+    slot: Slot,
+    label: &str,
+    now: Instant,
+) -> Result<Pending> {
     if store.load(slot)?.is_some() {
-        bail!(
-            "This computer is already linked. Run `naturae-transits unlink{}` first.",
-            if opts.verifier { " --verifier" } else { "" }
-        );
+        return Err(AlreadyLinked {
+            verifier: slot == Slot::Verifier,
+        }
+        .into());
     }
-    let scope = if opts.verifier {
-        Scope::Verifier
-    } else {
-        Scope::Volunteer
+    let scope = match slot {
+        Slot::Volunteer => Scope::Volunteer,
+        Slot::Verifier => Scope::Verifier,
     };
-    let label = clean_label(&opts.label);
-    if opts.named {
-        writeln!(
-            out,
-            "This computer will be listed on your account as \"{label}\"."
-        )?;
-    } else {
-        writeln!(
-            out,
-            "This computer will be listed on your account as \"{label}\" (choose another \
-             name with `naturae-transits link --name <name>`)."
-        )?;
-    }
+    let label = clean_label(label);
     let start = api
         .link_start(&LinkRequest {
             device: label.clone(),
@@ -111,67 +168,89 @@ pub fn link(
         bail!("The server sent a code that is already expired: stopping.");
     }
     let expires = start.expires_in.min(MAX_LINK_SECONDS);
-    let mut interval = start.interval.clamp(MIN_INTERVAL, MAX_INTERVAL);
-
     let page = format!("{base}link");
-    writeln!(out, "Open {page} and enter {}", start.user_code)?;
-    if !opts.no_browser {
-        let url = format!("{page}?code={}", start.user_code);
-        if (env.opener)(&url).is_err() {
-            writeln!(out, "(Could not open a browser: open the page yourself.)")?;
-        }
+    Ok(Pending {
+        page_with_code: format!("{page}?code={}", start.user_code),
+        page,
+        user_code: start.user_code,
+        // Measured on the clock, not by counting polls: a computer that
+        // sleeps through the wait must not poll with an expired code.
+        expires_at: now + Duration::from_secs(u64::from(expires)),
+        interval: start.interval.clamp(MIN_INTERVAL, MAX_INTERVAL),
+        device_code: DeviceCode(start.device_code),
+        slot,
+        scope,
+        label,
+        failures: 0,
+    })
+}
+
+impl Pending {
+    /// How long the code still works at `now`.
+    pub fn expires_in(&self, now: Instant) -> Duration {
+        self.expires_at.saturating_duration_since(now)
     }
 
-    // Measured on the clock, not by counting sleeps: a computer that sleeps
-    // through the wait must not poll with an expired code.
-    let expiry = (env.now)() + Duration::from_secs(u64::from(expires));
-    let mut failures = 0u32;
-    while (env.now)() < expiry {
-        (env.sleeper)(Duration::from_secs(u64::from(interval)));
-        if (env.now)() >= expiry {
-            break;
+    /// How long to wait before the next poll (it grows when the site says
+    /// `slow_down`).
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(u64::from(self.interval))
+    }
+
+    /// Asks the site once whether the link is confirmed, at `now`. A token
+    /// the site grants is checked for its scope and shape and saved in the
+    /// store, and nowhere else. A few failed polls in a row (network, busy
+    /// site) are waited out; more are an error, as is any other refusal.
+    pub fn poll_once(
+        &mut self,
+        api: &dyn Coordinator,
+        store: &dyn TokenStore,
+        now: Instant,
+    ) -> Result<PollOutcome> {
+        if now >= self.expires_at {
+            return Ok(PollOutcome::Expired);
         }
-        match api.link_poll(&start.device_code) {
+        let waiting = |p: &Self| PollOutcome::Waiting {
+            next_in: p.interval(),
+        };
+        match api.link_poll(&self.device_code.0) {
             Ok(granted) => {
-                if granted.scope != scope {
+                if granted.scope != self.scope {
                     bail!(
                         "The server granted a different kind of access than asked: stopping. \
                          {LISTED_HINT}."
                     );
                 }
-                // The token is checked for shape, then handed to the store
-                // and nowhere else.
                 Secret::parse(&granted.token).map_err(|e| {
                     e.context(format!(
                         "The server sent a token in a form this program does not accept. \
                          {LISTED_HINT}."
                     ))
                 })?;
-                store.save(slot, &granted.token).map_err(|e| {
+                store.save(self.slot, &granted.token).map_err(|e| {
                     e.context(format!(
                         "The computer is linked on the site but its token could not be saved. \
                          {LISTED_HINT}."
                     ))
                 })?;
-                writeln!(
-                    out,
-                    "Connected as {label}. Run `naturae-transits work{}` to start.",
-                    if opts.verifier { " --verifier" } else { "" }
-                )?;
-                return Ok(());
+                Ok(PollOutcome::Linked {
+                    label: self.label.clone(),
+                })
             }
             Err(ApiError::Http { body, .. }) if body.error == ErrorCode::AuthorizationPending => {
-                failures = 0;
+                self.failures = 0;
+                Ok(waiting(self))
             }
             Err(ApiError::Http { body, .. }) if body.error == ErrorCode::SlowDown => {
-                failures = 0;
-                interval = (interval + SLOW_DOWN_STEP).min(MAX_INTERVAL);
+                self.failures = 0;
+                self.interval = (self.interval + SLOW_DOWN_STEP).min(MAX_INTERVAL);
+                Ok(waiting(self))
             }
             Err(ApiError::Http { body, .. }) if body.error == ErrorCode::AccessDenied => {
-                bail!("The link was refused on the site.");
+                Ok(PollOutcome::Refused)
             }
             Err(ApiError::Http { body, .. }) if body.error == ErrorCode::ExpiredToken => {
-                bail!("The code expired. Run `naturae-transits link` again.");
+                Ok(PollOutcome::Expired)
             }
             Err(
                 err @ (ApiError::Network(_)
@@ -179,12 +258,76 @@ pub fn link(
                     status: 429 | 503, ..
                 }),
             ) => {
-                failures += 1;
-                if failures >= MAX_POLL_FAILURES {
+                self.failures += 1;
+                if self.failures >= MAX_POLL_FAILURES {
                     return Err(user_error(err));
                 }
+                Ok(waiting(self))
             }
-            Err(err) => return Err(user_error(err)),
+            Err(err) => Err(user_error(err)),
+        }
+    }
+}
+
+/// Links this computer: shows the code, waits for the owner to confirm on
+/// the site and stores the token, through [`start`] and
+/// [`Pending::poll_once`]. `base` is the coordinator's address with its
+/// trailing slash; every URL shown or opened is built from it, never taken
+/// from the response.
+pub fn link(
+    api: &dyn Coordinator,
+    base: &str,
+    store: &dyn TokenStore,
+    opts: &LinkOptions,
+    env: &Env<'_>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let slot = Slot::from_flag(opts.verifier);
+    // Before the name is shown: an already linked computer is told only that.
+    if store.load(slot)?.is_some() {
+        return Err(AlreadyLinked {
+            verifier: opts.verifier,
+        }
+        .into());
+    }
+    let label = clean_label(&opts.label);
+    if opts.named {
+        writeln!(
+            out,
+            "This computer will be listed on your account as \"{label}\"."
+        )?;
+    } else {
+        writeln!(
+            out,
+            "This computer will be listed on your account as \"{label}\" (choose another \
+             name with `naturae-transits link --name <name>`)."
+        )?;
+    }
+    let mut pending = start(api, base, store, slot, &label, (env.now)())?;
+    writeln!(out, "Open {} and enter {}", pending.page, pending.user_code)?;
+    if !opts.no_browser && (env.opener)(&pending.page_with_code).is_err() {
+        writeln!(out, "(Could not open a browser: open the page yourself.)")?;
+    }
+    let mut next = pending.interval();
+    while !pending.expires_in((env.now)()).is_zero() {
+        (env.sleeper)(next);
+        let now = (env.now)();
+        match pending.poll_once(api, store, now)? {
+            PollOutcome::Waiting { next_in } => next = next_in,
+            PollOutcome::Linked { label } => {
+                writeln!(
+                    out,
+                    "Connected as {label}. Run `naturae-transits work{}` to start.",
+                    if opts.verifier { " --verifier" } else { "" }
+                )?;
+                return Ok(());
+            }
+            PollOutcome::Refused => bail!("The link was refused on the site."),
+            // Its time is over: said below.
+            PollOutcome::Expired if pending.expires_in(now).is_zero() => break,
+            PollOutcome::Expired => {
+                bail!("The code expired. Run `naturae-transits link` again.")
+            }
         }
     }
     bail!("The code expired before it was confirmed. Run `naturae-transits link` again.")
@@ -734,6 +877,239 @@ mod tests {
         let (result, _) = Harness::new().run(&api, &MemoryStore::default(), &options());
         let message = format!("{:#}", result.unwrap_err());
         assert!(message.contains("account page"), "{message}");
+    }
+
+    // -- linking in two steps -------------------------------------------------
+
+    fn start_reply_with(code: &str, expires_in: u32) -> Reply {
+        Reply::ok(format!(
+            r#"{{"device_code":"{DEVICE_CODE}","user_code":"{code}",
+               "verification_uri":"{{base}}link",
+               "verification_uri_complete":"{{base}}link?code={code}",
+               "expires_in":{expires_in},"interval":5}}"#
+        ))
+    }
+
+    /// A stub answering the start with `start` and the polls with `polls`.
+    fn linking_with(start: Reply, polls: Vec<Reply>) -> (Stub, HttpCoordinator) {
+        let mut routes = HashMap::new();
+        routes.insert("/api/v1/compute/link".to_string(), vec![start]);
+        routes.insert("/api/v1/compute/link/poll".to_string(), polls);
+        let stub = Stub::start_sequences(routes);
+        let api = HttpCoordinator::new(&stub.base(), None).unwrap();
+        (stub, api)
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn start_validates_like_link() {
+        let t0 = Instant::now();
+        // A page outside the coordinator.
+        let (stub, api) = linking(vec![granted()], "https://evil.example/link");
+        let store = MemoryStore::default();
+        let err = start(&api, api.base(), &store, Slot::Volunteer, "Test laptop", t0).unwrap_err();
+        assert!(err.to_string().contains("outside"), "{err}");
+        assert_eq!(stub.seen(), vec!["POST /api/v1/compute/link".to_string()]);
+        // A code in another form, and a code already expired.
+        for (reply, text) in [
+            (start_reply_with("wdjb-mjht", 600), "code in a form"),
+            (start_reply_with("WDJB-MJHT", 0), "already expired"),
+        ] {
+            let (stub, api) = linking_with(reply, vec![granted()]);
+            let err = start(&api, api.base(), &store, Slot::Volunteer, "x", t0).unwrap_err();
+            assert!(err.to_string().contains(text), "{err}");
+            assert_eq!(stub.seen().len(), 1);
+        }
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+        // Already linked: nothing is asked of the site, and a window can tell.
+        let (stub, api) = linking(vec![granted()], "{base}link");
+        let linked = MemoryStore::with(Slot::Volunteer, TOKEN);
+        let err = start(&api, api.base(), &linked, Slot::Volunteer, "x", t0).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<AlreadyLinked>(),
+            Some(&AlreadyLinked { verifier: false })
+        );
+        assert_eq!(
+            err.to_string(),
+            "This computer is already linked. Run `naturae-transits unlink` first."
+        );
+        assert!(stub.seen().is_empty());
+        // The verifier slot is its own: linking it is allowed.
+        assert!(start(&api, api.base(), &linked, Slot::Verifier, "x", t0).is_ok());
+    }
+
+    #[test]
+    fn poll_once_pending_then_linked() {
+        let (stub, api) = linking(vec![pending(), pending(), granted()], "{base}link");
+        let store = MemoryStore::default();
+        let t0 = Instant::now();
+        let mut p = start(
+            &api,
+            api.base(),
+            &store,
+            Slot::Volunteer,
+            " Test laptop ",
+            t0,
+        )
+        .unwrap();
+        let base = stub.base();
+        assert_eq!(p.user_code, "WDJB-MJHT");
+        assert_eq!(p.page, format!("{base}link"));
+        assert_eq!(p.page_with_code, format!("{base}link?code=WDJB-MJHT"));
+        assert_eq!(p.interval(), secs(5));
+        assert_eq!(p.expires_in(t0), secs(600));
+        assert_eq!(
+            p.poll_once(&api, &store, t0 + secs(5)).unwrap(),
+            PollOutcome::Waiting { next_in: secs(5) }
+        );
+        assert_eq!(
+            p.poll_once(&api, &store, t0 + secs(10)).unwrap(),
+            PollOutcome::Waiting { next_in: secs(5) }
+        );
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+        assert_eq!(
+            p.poll_once(&api, &store, t0 + secs(15)).unwrap(),
+            PollOutcome::Linked {
+                label: "Test laptop".into()
+            }
+        );
+        assert_eq!(store.load(Slot::Volunteer).unwrap().as_deref(), Some(TOKEN));
+        // The cleaned name went to the site; the device code to each poll.
+        let seen = stub.requests();
+        assert!(String::from_utf8_lossy(&seen[0].body).contains("\"Test laptop\""));
+        assert_eq!(seen.len(), 4);
+        assert!(
+            seen[1..]
+                .iter()
+                .all(|r| String::from_utf8_lossy(&r.body).contains(DEVICE_CODE))
+        );
+    }
+
+    #[test]
+    fn poll_once_slow_down_widens() {
+        let slow = Reply::new(400, r#"{"error":"slow_down"}"#);
+        let (_stub, api) = linking(vec![slow.clone(), pending(), slow], "{base}link");
+        let store = MemoryStore::default();
+        let t0 = Instant::now();
+        let mut p = start(&api, api.base(), &store, Slot::Volunteer, "x", t0).unwrap();
+        let mut waits = Vec::new();
+        for i in 1..=3 {
+            match p.poll_once(&api, &store, t0 + secs(i)).unwrap() {
+                PollOutcome::Waiting { next_in } => waits.push(next_in.as_secs()),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(waits, vec![10, 10, 15]);
+        assert_eq!(p.interval(), secs(15));
+    }
+
+    #[test]
+    fn poll_once_after_expiry_is_expired_without_a_request() {
+        let (stub, api) = linking(vec![granted()], "{base}link");
+        let store = MemoryStore::default();
+        let t0 = Instant::now();
+        let mut p = start(&api, api.base(), &store, Slot::Volunteer, "x", t0).unwrap();
+        assert_eq!(p.expires_in(t0 + secs(599)), secs(1));
+        assert_eq!(p.expires_in(t0 + secs(601)), Duration::ZERO);
+        assert_eq!(
+            p.poll_once(&api, &store, t0 + secs(600)).unwrap(),
+            PollOutcome::Expired
+        );
+        // Only the start went out; the token was not asked for.
+        assert_eq!(stub.seen(), vec!["POST /api/v1/compute/link".to_string()]);
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+    }
+
+    #[test]
+    fn poll_once_refused_or_expired_on_the_site() {
+        for (reply, outcome) in [
+            (r#"{"error":"access_denied"}"#, PollOutcome::Refused),
+            (r#"{"error":"expired_token"}"#, PollOutcome::Expired),
+        ] {
+            let (_stub, api) = linking(vec![Reply::new(400, reply)], "{base}link");
+            let store = MemoryStore::default();
+            let t0 = Instant::now();
+            let mut p = start(&api, api.base(), &store, Slot::Volunteer, "x", t0).unwrap();
+            assert_eq!(p.poll_once(&api, &store, t0 + secs(5)).unwrap(), outcome);
+        }
+    }
+
+    #[test]
+    fn poll_once_failures_tolerated_then_error() {
+        let busy = Reply::new(503, r#"{"error":"unavailable"}"#);
+        // A pending answer in between starts the count again.
+        let polls = vec![
+            busy.clone(),
+            busy.clone(),
+            busy.clone(),
+            pending(),
+            busy.clone(),
+            busy.clone(),
+            busy.clone(),
+            busy,
+        ];
+        let (_stub, api) = linking(polls, "{base}link");
+        let store = MemoryStore::default();
+        let t0 = Instant::now();
+        let mut p = start(&api, api.base(), &store, Slot::Volunteer, "x", t0).unwrap();
+        for i in 1..=4 {
+            assert_eq!(
+                p.poll_once(&api, &store, t0 + secs(5 * i)).unwrap(),
+                PollOutcome::Waiting { next_in: secs(5) },
+                "poll {i}"
+            );
+        }
+        // Then MAX_POLL_FAILURES in a row: the last is an error.
+        for i in 5..(4 + u64::from(MAX_POLL_FAILURES)) {
+            assert!(
+                p.poll_once(&api, &store, t0 + secs(5 * i)).is_ok(),
+                "poll {i}"
+            );
+        }
+        let err = p
+            .poll_once(&api, &store, t0 + secs(100))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("busy"), "{err}");
+    }
+
+    #[test]
+    fn poll_once_refuses_a_token_of_another_scope_or_shape() {
+        let verifier = Reply::ok(format!(
+            r#"{{"token":"{TOKEN}","device_id":"{}","scope":"verifier"}}"#,
+            Uuid::nil()
+        ));
+        let (_stub, api) = linking(vec![verifier], "{base}link");
+        let store = MemoryStore::default();
+        let t0 = Instant::now();
+        let mut p = start(&api, api.base(), &store, Slot::Volunteer, "x", t0).unwrap();
+        let err = format!("{:#}", p.poll_once(&api, &store, t0 + secs(5)).unwrap_err());
+        assert!(err.contains("account page"), "{err}");
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+    }
+
+    #[test]
+    fn pending_debug_hides_the_device_code() {
+        let (_stub, api) = linking(vec![granted()], "{base}link");
+        let store = MemoryStore::default();
+        let p = start(
+            &api,
+            api.base(),
+            &store,
+            Slot::Volunteer,
+            "x",
+            Instant::now(),
+        )
+        .unwrap();
+        let shown = format!("{p:?}");
+        assert!(!shown.contains(DEVICE_CODE), "{shown}");
+        assert!(
+            shown.contains("WDJB-MJHT") && shown.contains("redacted"),
+            "{shown}"
+        );
     }
 
     fn api_with_token(stub: &Stub) -> HttpCoordinator {
