@@ -322,6 +322,8 @@ pub enum Disconnect {
     Telling,
     /// The site did not confirm: this computer is still connected.
     Failed,
+    /// The token is being deleted from this computer alone.
+    Forgetting,
 }
 
 /// The tour of [`Start::Tour`]: where it is.
@@ -439,6 +441,10 @@ pub enum Message {
     DisconnectConfirm,
     /// The site was told (or could not be).
     Disconnected(Result<(), String>),
+    /// "Forget on this computer", once the site did not confirm: the token
+    /// is deleted here and the site is not told.
+    ForgetHere,
+    ForgottenHere(Result<(), String>),
     /// The folders of "This computer" were measured.
     Folders(Vec<Folder>),
     /// "Show": a folder, in the system's file manager.
@@ -915,6 +921,22 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    /// This computer is no longer connected (the site forgot it, or the
+    /// token was deleted here): back to the first run, and an app that
+    /// has nothing to work with no longer starts at login.
+    fn disconnected(&mut self) {
+        self.disconnect = None;
+        self.token = None;
+        self.me_asked = None;
+        self.linking = None;
+        self.screen = Screen::Now;
+        self.model.not_connected();
+        self.offer_name();
+        if self.login.can_change() && self.login.enabled() {
+            self.set_login_item(false);
+        }
     }
 
     /// Tells the site to forget this computer, once no loop runs.
@@ -2197,14 +2219,33 @@ impl App {
                     self.disconnect = Some(Disconnect::Stopping);
                 }
             }
-            Message::Disconnected(Ok(())) => {
-                self.disconnect = None;
-                self.token = None;
-                self.me_asked = None;
-                self.linking = None;
-                self.screen = Screen::Now;
-                self.model.not_connected();
-                self.offer_name();
+            Message::Disconnected(Ok(())) => self.disconnected(),
+            Message::ForgetHere => {
+                // Only once the site did not confirm, and with no loop
+                // running: the token is deleted on this computer alone (the
+                // command line's `unlink --local`). The words beside the
+                // button say that the computer stays listed on the account.
+                if self.disconnect == Some(Disconnect::Failed)
+                    && self.control.is_none()
+                    && let Some(setup) = self.setup.clone()
+                {
+                    self.disconnect = Some(Disconnect::Forgetting);
+                    return Task::perform(
+                        runner::blocking(move || setup.forget_token()),
+                        Message::ForgottenHere,
+                    );
+                }
+            }
+            Message::ForgottenHere(Ok(())) => {
+                if self.disconnect == Some(Disconnect::Forgetting) {
+                    self.disconnected();
+                }
+            }
+            Message::ForgottenHere(Err(why)) => {
+                eprintln!("the token could not be deleted from this computer: {why}");
+                if self.disconnect == Some(Disconnect::Forgetting) {
+                    self.disconnect = Some(Disconnect::Failed);
+                }
             }
             Message::Disconnected(Err(why)) => {
                 // The library's words are the command line's; the window

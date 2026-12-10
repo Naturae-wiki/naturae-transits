@@ -463,6 +463,7 @@ fn account<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         .spacing(10)
         .into(),
         Some(Disconnect::Stopping | Disconnect::Telling) => note(c::DISCONNECT_STOPPING, t),
+        Some(Disconnect::Forgetting) => note(c::FORGETTING, t),
         Some(Disconnect::Failed) => column![
             text(c::disconnect_failed(words::site_first(app.model.demo)))
                 .size(13.5)
@@ -470,6 +471,7 @@ fn account<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 .color(t.strong),
             row![
                 quiet_button(c::DISCONNECT.into(), false, Message::Disconnect, t),
+                quiet_button(c::FORGET_HERE.into(), false, Message::ForgetHere, t),
                 quiet_button(
                     "Open account page".into(),
                     false,

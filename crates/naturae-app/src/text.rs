@@ -834,9 +834,14 @@ pub mod computer {
     pub fn disconnect_failed(site: &str) -> String {
         format!(
             "{site} did not confirm, so this computer is still connected, and paused. Try \
-             again when the site can be reached, or remove this computer on your account page."
+             again when the site can be reached, or remove this computer on your account page. \
+             \"{FORGET_HERE}\" deletes its token from this computer only: the site is not \
+             told, and the computer stays listed on your account until you remove it there."
         )
     }
+
+    pub const FORGET_HERE: &str = "Forget on this computer";
+    pub const FORGETTING: &str = "Deleting the token from this computer.";
 
     pub const SHOW: &str = "Show";
     pub const FOLDER_MISSING: &str = "not made yet";

@@ -409,6 +409,12 @@ impl Run {
     }
 
     fn boot_in(dir: PathBuf, unlink: Reply) -> Self {
+        Self::boot_with_login(dir, unlink, naturae_app::login::Login::none())
+    }
+
+    /// As [`Run::boot_in`], with this "start at login" (of a home folder
+    /// of the test).
+    fn boot_with_login(dir: PathBuf, unlink: Reply, login: naturae_app::login::Login) -> Self {
         let mut routes = HashMap::new();
         routes.insert(
             "/api/v1/compute/tasks/claim".to_string(),
@@ -448,7 +454,7 @@ impl Run {
             computer_name: Some("Test laptop".into()),
             background: naturae_app::app::Background::Off,
             rehearsal: Vec::new(),
-            login: naturae_app::login::Login::none(),
+            login,
             hidden: false,
         };
         let (tx, rx) = channel();
@@ -708,6 +714,91 @@ fn a_site_that_does_not_confirm_keeps_this_computer_connected() {
     run.send(Message::DisconnectCancel);
     run.send(Message::TogglePause);
     run.waiting_after(2);
+}
+
+/// The site cannot be reached: the token can still be deleted from this
+/// computer alone, on the person's word, and the words say that the
+/// computer stays listed on the account. Only the store in memory is
+/// touched.
+#[test]
+fn a_site_out_of_reach_leaves_forget_on_this_computer() {
+    let mut run = Run::boot("forget-here", Reply::new(500, "{}"));
+    run.waiting_after(1);
+    // Not offered before the site was asked: nothing happens.
+    run.send(Message::ForgetHere);
+    run.send(Message::Disconnect);
+    run.send(Message::ForgetHere);
+    assert!(matches!(
+        run.app.disconnect(),
+        Some(Disconnect::Asking { .. })
+    ));
+    assert_eq!(
+        run.store.load(Slot::Volunteer).unwrap().as_deref(),
+        Some(TOKEN)
+    );
+
+    run.send(Message::DisconnectConfirm);
+    run.until("the site's refusal", |r| {
+        r.app.disconnect() == Some(&Disconnect::Failed)
+    });
+    let said = text::computer::disconnect_failed("naturae.wiki");
+    assert!(said.contains(text::computer::FORGET_HERE), "{said}");
+    assert!(said.contains("from this computer only"), "{said}");
+    assert!(
+        said.contains("stays listed on your account until you remove it there"),
+        "{said}"
+    );
+    assert!(!said.contains("naturae-transits"));
+
+    let told = run.seen(UNLINK);
+    run.send(Message::ForgetHere);
+    run.until("forgotten here", |r| r.app.disconnect().is_none());
+    assert_eq!(run.store.load(Slot::Volunteer).unwrap(), None);
+    assert_eq!(run.seen(UNLINK), told, "the site was not asked again");
+    assert!(!run.app.is_working());
+    assert_eq!(run.app.model.status, Status::NotConnected);
+    assert_eq!(
+        run.app.model.connecting.as_ref().map(|c| &c.stage),
+        Some(&FirstRun::Welcome)
+    );
+}
+
+/// A computer that is disconnected no longer starts the app at login:
+/// both ways out take the entry away (a home folder of the test).
+#[test]
+fn disconnecting_switches_the_start_at_login_off() {
+    use naturae_app::login::{Kind, Login};
+    for (name, unlink) in [
+        ("login-off-unlink", Reply::new(204, "")),
+        ("login-off-forget", Reply::new(500, "{}")),
+    ] {
+        let dir = folder(name);
+        let program = std::path::Path::new("/Applications/Naturae.app/Contents/MacOS/naturae-app");
+        let login = Login::at(Kind::LaunchAgent, &dir.join("home"), program);
+        let file = login.file().unwrap();
+        let confirms = unlink.status == 204;
+        let mut run = Run::boot_with_login(dir, unlink, login);
+        run.waiting_after(1);
+        run.send(Message::LoginItem(true));
+        assert!(run.app.starts_at_login() && file.is_file());
+
+        run.send(Message::Disconnect);
+        run.send(Message::DisconnectConfirm);
+        if !confirms {
+            run.until("the site's refusal", |r| {
+                r.app.disconnect() == Some(&Disconnect::Failed)
+            });
+            // Still connected: still starting at login.
+            assert!(run.app.starts_at_login() && file.is_file());
+            run.send(Message::ForgetHere);
+        }
+        run.until("disconnected", |r| {
+            r.app.disconnect().is_none() && r.app.model.status == Status::NotConnected
+        });
+        assert!(!run.app.starts_at_login());
+        assert!(!file.exists(), "the entry was taken away");
+        assert!(run.app.login_failure().is_none());
+    }
 }
 
 // ------------------------------------------------------------- the rules
