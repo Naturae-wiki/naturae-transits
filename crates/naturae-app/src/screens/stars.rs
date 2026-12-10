@@ -244,7 +244,12 @@ pub fn marks(record: &Record, preview: &SectorPreview) -> Marks {
     Marks { pattern, single }
 }
 
-fn quiet_button<'a>(label: String, on: bool, message: Message, t: &'static Tokens) -> El<'a> {
+pub(crate) fn quiet_button<'a>(
+    label: String,
+    on: bool,
+    message: Message,
+    t: &'static Tokens,
+) -> El<'a> {
     button(
         text(label)
             .size(12.5)

@@ -14,6 +14,7 @@ pub mod fixtures;
 pub mod history;
 pub mod mark;
 pub mod model;
+pub mod platform;
 pub mod preview;
 pub mod report_view;
 pub mod runner;

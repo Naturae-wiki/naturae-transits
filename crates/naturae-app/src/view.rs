@@ -50,7 +50,7 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
             Screen::Now => crate::screens::now::view(app, t),
             Screen::Stars => crate::screens::stars::view(app, t),
             Screen::Signals => crate::screens::signals::view(app, t),
-            other => later(other, t),
+            Screen::Computer => crate::screens::computer::view(app, t),
         },
     };
     let body: El<'_> = row![
@@ -73,35 +73,6 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
             ..container::Style::default()
         })
         .into()
-}
-
-/// A screen that a later version of the app fills.
-fn later<'a>(screen: Screen, t: &'static Tokens) -> El<'a> {
-    let what = match screen {
-        Screen::Computer => "How much of this computer the work may use, and when.",
-        Screen::Now | Screen::Stars | Screen::Signals => "",
-    };
-    container(
-        column![
-            eyebrow(screen.name(), t.faint),
-            space().height(10),
-            text(what).size(15).color(t.soft),
-            space().height(4),
-            text("This screen comes in a later version of the app.")
-                .size(13)
-                .color(t.faint),
-        ]
-        .max_width(520),
-    )
-    .padding(Padding {
-        top: 24.0,
-        right: 34.0,
-        bottom: 28.0,
-        left: 34.0,
-    })
-    .width(Fill)
-    .height(Fill)
-    .into()
 }
 
 // ---------------------------------------------------------------- sidebar

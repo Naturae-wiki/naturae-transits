@@ -106,8 +106,35 @@ impl Outside {
     }
 }
 
-/// Stars searched at once by default (D13): one.
-pub const DEFAULT_JOBS: usize = 1;
+/// The choices of "This computer" one run of the loop works under.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Share {
+    /// Stars searched at once.
+    pub jobs: usize,
+    /// The download rate cap, megabits per second; `None` for none.
+    pub max_mbps: Option<f64>,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        let settings = crate::settings::Settings::default();
+        Self {
+            jobs: settings.jobs,
+            max_mbps: settings.max_mbps,
+        }
+    }
+}
+
+impl Share {
+    /// What `settings` ask for on a computer of `cores` cores: never more stars at a
+    /// time than half its cores, or than four (D13).
+    pub fn of(settings: &crate::settings::Settings, cores: usize) -> Self {
+        Self {
+            jobs: settings.jobs_on(cores),
+            max_mbps: settings.max_mbps,
+        }
+    }
+}
 
 impl Setup {
     /// Reads this computer's volunteer token. Slow on some systems (the
@@ -140,12 +167,40 @@ impl Setup {
         format!("{}account", self.server)
     }
 
-    /// The parts of one run, for `token`.
-    pub fn parts(&self, token: String) -> Result<Parts, LoopError> {
+    /// Disconnects this computer, as the command line's `unlink`: the
+    /// site forgets it, then the token is deleted here (also when the site
+    /// no longer knew it). Any other failure keeps the token. Slow (the
+    /// network, the keychain): not on the window's thread. The loop must
+    /// have ended before.
+    pub fn disconnect(&self) -> Result<(), String> {
+        let server = self.server.clone();
+        let connect = move |token: String| -> anyhow::Result<Box<dyn Coordinator>> {
+            Ok(Box::new(HttpCoordinator::new(&server, Some(token))?))
+        };
+        let options = link::UnlinkOptions {
+            verifier: false,
+            local: false,
+            state_dir: None,
+        };
+        // The library's sentences are the command line's: not shown.
+        let mut said = Vec::new();
+        link::unlink(&connect, &*self.store, &options, &mut said).map_err(|e| format!("{e:#}"))
+    }
+
+    /// The finished results of the work folder that are not sent yet.
+    pub fn results_waiting(&self) -> usize {
+        link::unsent_results(&self.state_dir)
+    }
+
+    /// The parts of one run, for `token`, under `share`.
+    pub fn parts(&self, token: String, share: Share) -> Result<Parts, LoopError> {
         let api = HttpCoordinator::new(&self.server, Some(token)).map_err(LoopError::Other)?;
         let settings = Settings {
-            jobs: DEFAULT_JOBS,
-            limits: Limits::default(),
+            jobs: share.jobs,
+            limits: Limits {
+                max_mbps: share.max_mbps,
+                ..Limits::default()
+            },
             once: false,
             max_tasks: None,
             no_wait: false,
@@ -158,7 +213,8 @@ impl Setup {
             bucket: self.bucket(),
             settings,
             engine: work::default_engine(),
-            thread_start: None,
+            // Each analysis thread, and only those: the lowest priority.
+            thread_start: Some(Arc::new(crate::platform::lower_priority)),
         })
     }
 

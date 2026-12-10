@@ -21,10 +21,12 @@ use transit_protocol::MeResponse;
 use crate::brand::PRODUCT_NAME;
 use crate::history::{self, History};
 use crate::mark;
+use crate::model::CapAction;
 use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
 use crate::preview::{self, SectorCurve, StarCurves};
 use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, Outside, Setup};
-use crate::settings::{self, Settings};
+use crate::screens::computer::{self, Folder};
+use crate::settings::{self, Appearance, Settings};
 use crate::style::Mode;
 use crate::text;
 use crate::wiki::{self, Failure, Group, Place, Reading, opening_group};
@@ -168,6 +170,14 @@ pub struct App {
     setup: Option<Setup>,
     token: Option<String>,
     control: Option<Control>,
+    /// The cores of this computer (a picture says eight).
+    pub cores: usize,
+    /// The loop was stopped to start again under other settings.
+    restart: bool,
+    /// "Disconnect this computer", while it is asked or under way.
+    disconnect: Option<Disconnect>,
+    /// The folders of "This computer", with their sizes once measured.
+    folders: Vec<Folder>,
     /// Counts the runs, so events of an old run are told apart.
     run: u64,
     outside: Outside,
@@ -189,6 +199,19 @@ pub struct App {
     /// stars), its sector, and whether its curves were read. A change
     /// clears them.
     drawn: Option<(Screen, uuid::Uuid, Option<u16>, bool)>,
+}
+
+/// Disconnecting this computer, from "This computer": where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Disconnect {
+    /// The person is asked; `waiting` finished results are not sent yet.
+    Asking { waiting: usize },
+    /// Confirmed: the loop is ending, after the star in hand.
+    Stopping,
+    /// The site is being told.
+    Telling,
+    /// The site did not confirm: this computer is still connected.
+    Failed,
 }
 
 /// The tour of [`Start::Tour`]: where it is.
@@ -268,6 +291,25 @@ pub enum Message {
     SettingsSaved(Result<(), String>),
     SetMode(Mode),
     SystemMode(theme::Mode),
+    /// "This computer": stars at a time,
+    SetJobs(usize),
+    /// the download speed in megabits per second,
+    SetRate(f64),
+    /// the daily download limit in megabytes (`None`: no limit),
+    SetDailyCap(Option<u64>),
+    /// and the palette.
+    SetAppearance(Appearance),
+    /// "Disconnect this computer": asks first.
+    Disconnect,
+    DisconnectCancel,
+    DisconnectConfirm,
+    /// The site was told (or could not be).
+    Disconnected(Result<(), String>),
+    /// The folders of "This computer" were measured.
+    Folders(Vec<Folder>),
+    /// "Show": a folder, in the system's file manager.
+    ShowFolder(usize),
+    FolderShown(bool),
     CloseRequested(window::Id),
     /// Stop the work and leave.
     Quit,
@@ -309,7 +351,7 @@ impl App {
         let mut star_open = None;
         let mut history = History::memory();
         let mut tour = None;
-        let (model, setup, screenshot, mark_sheet) = match options.start {
+        let (mut model, setup, screenshot, mark_sheet) = match options.start {
             start @ (Start::Live(_) | Start::Tour(..)) => {
                 let setup = match start {
                     Start::Tour(setup, prefix) => {
@@ -377,7 +419,13 @@ impl App {
                 None
             }
         });
-        let settings = app_dir.as_deref().map(settings::load).unwrap_or_default();
+        let (settings, notes) = app_dir
+            .as_deref()
+            .map(settings::load_noted)
+            .unwrap_or_default();
+        for note in notes {
+            eprintln!("{note}");
+        }
         // The history is kept beside the settings. A folder that cannot be
         // used leaves it in memory, and My stars says so.
         if let (Some(dir), Some(setup)) = (&app_dir, &setup) {
@@ -385,7 +433,23 @@ impl App {
                 eprintln!("the history cannot be kept: {why}");
                 History::memory().failed(why.to_string())
             });
+            // "Today" counts on from what was sent earlier today.
+            model.sent_before(history.sent_on(model.today, model.offset));
         }
+        let (cores, folders) = match &setup {
+            Some(setup) => (
+                crate::platform::cores(),
+                computer::folders(&setup.state_dir, app_dir.as_deref()),
+            ),
+            None => (computer::PICTURE_CORES, computer::picture_folders()),
+        };
+        // The palette: the one asked for at start, or the one chosen in
+        // "This computer"; otherwise the system's.
+        let mode = options.mode.or(match settings.appearance {
+            Appearance::Night => Some(Mode::Night),
+            Appearance::Day => Some(Mode::Day),
+            Appearance::System => None,
+        });
         let explain = match (&app_dir, &screenshot) {
             (Some(dir), _) => wiki::explain::Explain::kept(dir, (options.outside.now)(), now()),
             (None, Some(_)) => wiki::explain::Explain::fixed(wiki::explain::fixture()),
@@ -408,7 +472,7 @@ impl App {
             ..window_settings()
         });
         let mut tasks = vec![open.map(Message::Opened)];
-        if options.mode.is_none() && screenshot.is_none() {
+        if mode.is_none() && screenshot.is_none() {
             tasks.push(system::theme().map(Message::SystemMode));
         }
         if let Some(setup) = &setup {
@@ -427,8 +491,8 @@ impl App {
         }
         let app = App {
             model,
-            mode: options.mode.unwrap_or(Mode::Night),
-            mode_chosen: options.mode.is_some() || screenshot.is_some(),
+            mode: mode.unwrap_or(Mode::Night),
+            mode_chosen: mode.is_some() || screenshot.is_some(),
             group: group.unwrap_or(Group::Compute),
             group_decided: group.is_some(),
             reading,
@@ -449,6 +513,10 @@ impl App {
             setup,
             token: None,
             control: None,
+            cores,
+            restart: false,
+            disconnect: None,
+            folders,
             run: 0,
             outside: options.outside,
             linking: None,
@@ -485,6 +553,100 @@ impl App {
     /// Whether the work loop runs.
     pub fn is_working(&self) -> bool {
         self.control.is_some()
+    }
+
+    /// The app's settings: the choices of "This computer".
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The folders of "This computer".
+    pub fn folders(&self) -> &[Folder] {
+        &self.folders
+    }
+
+    /// "Disconnect this computer", while it is asked or under way.
+    pub fn disconnect(&self) -> Option<&Disconnect> {
+        self.disconnect.as_ref()
+    }
+
+    /// The bytes downloaded today (local time), from the history.
+    pub fn downloaded_today(&self) -> u64 {
+        self.history
+            .downloaded_on(self.model.today, self.model.offset)
+    }
+
+    /// Writes the settings, off the window's thread.
+    fn save_settings(&self) -> Task<Message> {
+        let Some(dir) = self.app_dir.clone() else {
+            return Task::none();
+        };
+        let settings = self.settings.clone();
+        Task::perform(
+            self.writes
+                .run(move || settings::save(&dir, &settings).map_err(|e| e.to_string())),
+            Message::SettingsSaved,
+        )
+    }
+
+    /// The loop works under the settings it started with: a change of
+    /// them ends it after the star in hand, and it starts again.
+    fn restart_loop(&mut self) {
+        if let Some(control) = &self.control {
+            control.stop();
+            self.restart = true;
+        }
+    }
+
+    /// Follows the daily download limit: at the limit the loop is asked to
+    /// stop, so no new star is claimed; once the limit no longer holds
+    /// (after midnight, or raised) the work it paused goes on.
+    fn check_cap(&mut self) -> Task<Message> {
+        let cap = self.settings.daily_cap_mb;
+        let action = self
+            .model
+            .cap_action(self.downloaded_today(), self.settings.daily_cap_bytes());
+        match (action, cap) {
+            (CapAction::Stop, Some(cap_mb)) => {
+                if let Some(control) = &self.control {
+                    control.stop();
+                    self.restart = false;
+                    self.model.limit_asked(cap_mb);
+                }
+            }
+            (CapAction::Start, _) => return self.start_loop(),
+            // Still at the limit: the one in force is the one said.
+            (_, Some(cap_mb)) if matches!(self.model.status, Status::DailyLimit { .. }) => {
+                self.model.status = Status::DailyLimit { cap_mb };
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Tells the site to forget this computer, once no loop runs.
+    fn unlink(&mut self) -> Task<Message> {
+        let Some(setup) = self.setup.clone() else {
+            self.disconnect = None;
+            return Task::none();
+        };
+        self.disconnect = Some(Disconnect::Telling);
+        Task::perform(
+            runner::blocking(move || setup.disconnect()),
+            Message::Disconnected,
+        )
+    }
+
+    /// Measures the folders of "This computer", off the window's thread.
+    fn measure(&self) -> Task<Message> {
+        if self.setup.is_none() {
+            return Task::none();
+        }
+        let folders = self.folders.clone();
+        Task::perform(
+            runner::blocking(move || computer::measured(folders)),
+            Message::Folders,
+        )
     }
 
     /// Reading or computing: the group of screens the window is on.
@@ -550,15 +712,7 @@ impl App {
             return Task::none();
         }
         self.settings.last_group = Some(group);
-        let Some(dir) = self.app_dir.clone() else {
-            return Task::none();
-        };
-        let settings = self.settings.clone();
-        Task::perform(
-            self.writes
-                .run(move || settings::save(&dir, &settings).map_err(|e| e.to_string())),
-            Message::SettingsSaved,
-        )
+        self.save_settings()
     }
 
     /// What happens on the Read screens.
@@ -915,11 +1069,21 @@ impl App {
             return Task::none();
         };
         self.linking = None;
-        self.run += 1;
-        let run = self.run;
         self.model.account_page_unopened = None;
         self.model.started(now());
-        let (control, events) = runner::spawn_loop(move || setup.parts(token));
+        // At today's download limit no star is asked for: the work waits
+        // for midnight, or for another limit.
+        if let (Some(cap), Some(cap_mb)) =
+            (self.settings.daily_cap_bytes(), self.settings.daily_cap_mb)
+            && self.downloaded_today() >= cap
+        {
+            self.model.limit_reached(cap_mb);
+            return Task::batch([self.ask_me(), self.load_explain()]);
+        }
+        self.run += 1;
+        let run = self.run;
+        let share = runner::Share::of(&self.settings, self.cores);
+        let (control, events) = runner::spawn_loop(move || setup.parts(token, share));
         self.control = Some(control);
         Task::batch([
             Task::run(events, move |item| Message::Loop(run, item)),
@@ -1238,31 +1402,36 @@ impl App {
                         let at = now();
                         self.history.note(&event, at);
                         self.model.apply(&event, at);
-                        if no_star {
-                            self.no_star_since_me = true;
-                            if self.me_due() {
-                                return self.ask_me();
-                            }
+                        // A download may have reached today's limit.
+                        let mut tasks = vec![self.check_cap()];
+                        self.no_star_since_me |= no_star;
+                        self.sent_since_me |= sent;
+                        if (no_star || sent) && self.me_due() {
+                            tasks.push(self.ask_me());
                         }
                         if let Event::Downloaded { id, files, .. } = event {
                             // Read off the window's thread: tens of
                             // milliseconds per sector.
-                            return Task::perform(read_curves(files), move |curves| {
+                            tasks.push(Task::perform(read_curves(files), move |curves| {
                                 Message::Curves(id, curves)
-                            });
+                            }));
                         }
-                        if sent {
-                            self.sent_since_me = true;
-                            if self.me_due() {
-                                return self.ask_me();
-                            }
-                        }
+                        return Task::batch(tasks);
                     }
                     FromLoop::Ended(result) => {
                         self.control = None;
+                        let stopped = result.is_ok();
                         self.model.loop_ended(&result);
                         if self.quitting {
                             return iced::exit();
+                        }
+                        let restart = std::mem::take(&mut self.restart);
+                        if self.disconnect == Some(Disconnect::Stopping) {
+                            return self.unlink();
+                        }
+                        // Stopped only to work under other settings.
+                        if restart && stopped {
+                            return self.start_loop();
                         }
                     }
                 }
@@ -1285,16 +1454,18 @@ impl App {
             Message::ShowStarSector(sector) => self.star_sector = Some(sector),
             Message::Tick => {
                 self.model.tick(now());
-                let explain = self.load_explain();
+                // After midnight the daily limit starts again.
+                let mut tasks = vec![self.load_explain(), self.check_cap()];
                 if self.me_due() {
-                    return Task::batch([explain, self.ask_me()]);
+                    tasks.push(self.ask_me());
                 }
-                return explain;
+                return Task::batch(tasks);
             }
             Message::TogglePause => {
                 if self.model.status.is_running() {
                     if let Some(control) = &self.control {
                         control.stop();
+                        self.restart = false;
                         self.model.pause_asked();
                     }
                 } else if self.control.is_none() {
@@ -1306,7 +1477,11 @@ impl App {
                 // The entry of the side bar is the list, not a star of it.
                 self.star_open = None;
                 let group = self.choose_group(Group::Compute);
-                return Task::batch([group, self.load_explain()]);
+                let measure = match screen {
+                    Screen::Computer => self.measure(),
+                    _ => Task::none(),
+                };
+                return Task::batch([group, self.load_explain(), measure]);
             }
             Message::Read(msg) => return self.read(msg),
             Message::Explained(result) => {
@@ -1331,6 +1506,113 @@ impl App {
             Message::SetMode(mode) => {
                 self.mode_chosen = true;
                 self.set_mode(mode);
+                // The same choice as the palette of "This computer".
+                let appearance = match mode {
+                    Mode::Night => Appearance::Night,
+                    Mode::Day => Appearance::Day,
+                };
+                if self.settings.appearance != appearance {
+                    self.settings.appearance = appearance;
+                    return self.save_settings();
+                }
+            }
+            Message::SetAppearance(appearance) => {
+                self.settings.appearance = appearance;
+                let save = self.save_settings();
+                match appearance {
+                    Appearance::System => {
+                        self.mode_chosen = false;
+                        return Task::batch([save, system::theme().map(Message::SystemMode)]);
+                    }
+                    Appearance::Night => self.set_mode(Mode::Night),
+                    Appearance::Day => self.set_mode(Mode::Day),
+                }
+                self.mode_chosen = true;
+                return save;
+            }
+            Message::SetJobs(jobs) => {
+                let jobs = jobs.clamp(1, settings::max_jobs(self.cores));
+                if jobs != self.settings.jobs_on(self.cores) {
+                    self.settings.jobs = jobs;
+                    self.restart_loop();
+                    return self.save_settings();
+                }
+            }
+            Message::SetRate(mbps) => {
+                if mbps.is_finite() && mbps >= 0.1 && self.settings.max_mbps != Some(mbps) {
+                    self.settings.max_mbps = Some(mbps);
+                    self.restart_loop();
+                    return self.save_settings();
+                }
+            }
+            Message::SetDailyCap(cap) => {
+                if self.settings.daily_cap_mb != cap {
+                    self.settings.daily_cap_mb = cap.map(|mb| mb.max(1));
+                    return Task::batch([self.save_settings(), self.check_cap()]);
+                }
+            }
+            Message::Disconnect => {
+                let asked = matches!(self.disconnect, None | Some(Disconnect::Failed));
+                if let (true, Some(setup), Some(_)) = (asked, &self.setup, &self.token) {
+                    self.disconnect = Some(Disconnect::Asking {
+                        waiting: setup.results_waiting(),
+                    });
+                }
+            }
+            Message::DisconnectCancel => {
+                if matches!(
+                    self.disconnect,
+                    Some(Disconnect::Asking { .. } | Disconnect::Failed)
+                ) {
+                    self.disconnect = None;
+                }
+            }
+            Message::DisconnectConfirm => {
+                if matches!(self.disconnect, Some(Disconnect::Asking { .. })) {
+                    // The loop first: it holds the work folder and sends
+                    // with the token.
+                    let Some(control) = &self.control else {
+                        return self.unlink();
+                    };
+                    control.stop();
+                    self.restart = false;
+                    self.model.pause_asked();
+                    self.disconnect = Some(Disconnect::Stopping);
+                }
+            }
+            Message::Disconnected(Ok(())) => {
+                self.disconnect = None;
+                self.token = None;
+                self.me_asked = None;
+                self.linking = None;
+                self.screen = Screen::Now;
+                self.model.not_connected();
+                self.offer_name();
+            }
+            Message::Disconnected(Err(why)) => {
+                // The library's words are the command line's; the window
+                // says its own.
+                eprintln!("this computer was not disconnected: {why}");
+                self.disconnect = Some(Disconnect::Failed);
+            }
+            Message::Folders(folders) => self.folders = folders,
+            Message::ShowFolder(folder) => {
+                if let Some(folder) = self.folders.get(folder)
+                    && matches!(folder.size, computer::Size::Bytes(_))
+                    && self.setup.is_some()
+                {
+                    let opener = Arc::clone(&self.outside.opener);
+                    let path = folder.path.to_string_lossy().into_owned();
+                    return Task::perform(
+                        runner::blocking(move || opener(&path).is_ok()),
+                        Message::FolderShown,
+                    );
+                }
+            }
+            Message::FolderShown(shown) => {
+                if !shown {
+                    eprintln!("the folder could not be shown");
+                }
             }
             Message::SystemMode(m) => {
                 if !self.mode_chosen {

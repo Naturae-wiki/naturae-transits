@@ -33,6 +33,10 @@ transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
 uuid = { version = "1.29.3", features = ["serde"] }
 
+# The nice value of an analysis thread (already in the dependency tree).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # The first-run tests run the tasks the app returns, as iced would
 # (already in the dependency tree, under iced).

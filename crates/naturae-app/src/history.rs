@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 use naturae_client::events::{DropCause, Event, GiveBackCause, ReceiptKind};
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime, UtcOffset};
 use transit_core::{Flag, Report};
 use uuid::Uuid;
 
@@ -147,6 +147,16 @@ pub struct Record {
     /// How long the search took on this computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_seconds: Option<f64>,
+    /// The size of the files downloaded for this star, and when: the day
+    /// they count for in the daily download limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub downloaded_at: Option<OffsetDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +182,8 @@ impl Record {
             sent_at: None,
             ended_at: None,
             wall_seconds: None,
+            bytes: None,
+            downloaded_at: None,
             experimental: None,
             outcome: None,
             signals: None,
@@ -195,6 +207,8 @@ impl Record {
         put(&mut self.sent_at, later.sent_at);
         put(&mut self.ended_at, later.ended_at);
         put(&mut self.wall_seconds, later.wall_seconds);
+        put(&mut self.bytes, later.bytes);
+        put(&mut self.downloaded_at, later.downloaded_at);
         put(&mut self.experimental, later.experimental);
         put(&mut self.outcome, later.outcome);
         put(&mut self.signals, later.signals);
@@ -286,6 +300,8 @@ struct Pending {
     campaign: Option<String>,
     sectors: Vec<u16>,
     claimed_at: Option<OffsetDateTime>,
+    bytes: Option<u64>,
+    downloaded_at: Option<OffsetDateTime>,
     preview: Option<Vec<SectorPreview>>,
 }
 
@@ -439,6 +455,37 @@ impl History {
             .flat_map(|r| r.signals.iter().flatten().map(move |s| (r, s)))
     }
 
+    /// The bytes downloaded on the local day `date`: the stars in the
+    /// records and those still in hand. A star downloaded just before the
+    /// app was closed, and not finished, is not counted.
+    pub fn downloaded_on(&self, date: Date, offset: UtcOffset) -> u64 {
+        let on =
+            |at: Option<OffsetDateTime>| at.is_some_and(|at| at.to_offset(offset).date() == date);
+        let done = self
+            .records
+            .iter()
+            .filter(|r| on(r.downloaded_at))
+            .filter_map(|r| r.bytes);
+        let in_hand = self
+            .pending
+            .iter()
+            .filter(|p| on(p.downloaded_at))
+            .filter_map(|p| p.bytes);
+        done.chain(in_hand).sum()
+    }
+
+    /// The reports the site took on the local day `date`.
+    pub fn sent_on(&self, date: Date, offset: UtcOffset) -> u64 {
+        self.records
+            .iter()
+            .filter(|r| r.is_sent())
+            .filter(|r| {
+                r.sent_at
+                    .is_some_and(|at| at.to_offset(offset).date() == date)
+            })
+            .count() as u64
+    }
+
     /// One event of the loop, seen at `at`.
     pub fn note(&mut self, event: &Event, at: OffsetDateTime) {
         match event {
@@ -453,6 +500,11 @@ impl History {
                 if star.sectors.is_empty() {
                     star.sectors = sectors.clone();
                 }
+            }
+            Event::Downloaded { id, bytes, .. } => {
+                let star = self.pending(*id);
+                star.bytes = Some(*bytes);
+                star.downloaded_at = Some(at);
             }
             Event::Analysed {
                 id,
@@ -475,11 +527,13 @@ impl History {
                 line.experimental = Some(*experimental);
                 line.outcome = Some(Outcome::Analysed);
                 line.signals = report.as_ref().map(signals_of);
-                line.preview = self
-                    .pending
-                    .iter_mut()
-                    .find(|p| p.id == *id)
-                    .and_then(|p| p.preview.take());
+                // The record holds them from here on: the star in hand
+                // gives up its curve, and its download is counted once.
+                line.preview = self.pending.iter_mut().find(|p| p.id == *id).and_then(|p| {
+                    p.bytes = None;
+                    p.downloaded_at = None;
+                    p.preview.take()
+                });
                 self.add(line);
             }
             Event::Sent { id, tic, status } => {
@@ -538,6 +592,8 @@ impl History {
             line.campaign = star.campaign.clone();
             line.sectors = star.sectors.clone();
             line.claimed_at = star.claimed_at;
+            line.bytes = star.bytes;
+            line.downloaded_at = star.downloaded_at;
         }
         line
     }
@@ -554,6 +610,8 @@ impl History {
             campaign: None,
             sectors: Vec::new(),
             claimed_at: None,
+            bytes: None,
+            downloaded_at: None,
             preview: None,
         });
         self.pending.last_mut().expect("just pushed")

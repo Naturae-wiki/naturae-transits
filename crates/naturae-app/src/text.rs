@@ -41,6 +41,23 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// `1 star`, `2 stars`.
+/// A size in round words: "0 MB", "38 MB", "500 MB", "1.2 GB".
+pub fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb >= 1000.0 {
+        let gb = (mb / 100.0).round() / 10.0;
+        if gb.fract() == 0.0 {
+            format!("{gb:.0} GB")
+        } else {
+            format!("{gb:.1} GB")
+        }
+    } else if mb > 0.0 && mb < 1.0 {
+        "less than 1 MB".into()
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
 pub fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -56,7 +73,7 @@ pub fn site(demo: bool) -> &'static str {
 }
 
 /// [`site`] at the start of a sentence.
-fn site_first(demo: bool) -> &'static str {
+pub fn site_first(demo: bool) -> &'static str {
     if demo {
         "The test site"
     } else {
@@ -70,7 +87,7 @@ pub fn pill(status: &Status) -> &'static str {
         Status::Starting => "Starting",
         Status::Working => "Working",
         Status::Pausing => "Pausing",
-        Status::Paused => "Paused",
+        Status::Paused | Status::DailyLimit { .. } => "Paused",
         Status::WaitingForStar { .. } => "Waiting for a star",
         Status::Offline { .. } => "Offline",
         Status::Held { .. } => "Waiting",
@@ -94,6 +111,10 @@ pub fn status_line(model: &Model) -> String {
         Status::Working => format!("Asking {site} for the next star."),
         Status::Pausing => "Pausing after this star.".into(),
         Status::Paused => "Paused. Your computer is free.".into(),
+        Status::DailyLimit { cap_mb } => format!(
+            "Today's download limit is reached ({}). The work goes on after midnight.",
+            megabytes(cap_mb.saturating_mul(1_000_000))
+        ),
         Status::WaitingForStar { next } => format!(
             "No star for this computer right now. Asking again at {}.",
             at(*next)
@@ -140,6 +161,7 @@ pub fn status_detail(model: &Model) -> Option<String> {
             transit_core::ALGORITHM
         )),
         Status::Error(text) => Some(text.clone()),
+        Status::DailyLimit { .. } => Some("The limit is yours to change, in This computer.".into()),
         s if opens_account_page(s) => model
             .account_page_unopened
             .as_ref()
@@ -208,6 +230,8 @@ pub fn campaign_progress(c: &CampaignProgress) -> (String, &'static str) {
 pub fn action(status: &Status) -> Option<&'static str> {
     match status {
         Status::Pausing | Status::NotConnected | Status::UpdateNeeded(_) => None,
+        // The limit is changed in "This computer"; nothing to press here.
+        Status::DailyLimit { .. } => None,
         Status::Disconnected => Some("Connect again"),
         s if opens_account_page(s) => Some("Open account page"),
         Status::Paused => Some("Resume"),
@@ -464,9 +488,10 @@ pub mod first_run {
     }
 
     /// What the app uses of the computer: only what this version does.
-    pub const WHAT_IT_USES: [&str; 3] = [
-        "One star at a time.",
-        "About 2 MB downloaded for each star and sector.",
+    pub const WHAT_IT_USES: [&str; 4] = [
+        "One star at a time, unless you choose more.",
+        "The search runs at the lowest priority, behind everything else you do.",
+        "About 2 MB downloaded for each star and sector, up to 500 MB a day.",
         "You can pause it whenever you want.",
     ];
 
@@ -602,6 +627,128 @@ pub fn day_time(at: OffsetDateTime, offset: UtcOffset) -> String {
 
 /// The words of My stars and of Signals: what this computer's history
 /// holds.
+/// "This computer".
+pub mod computer {
+    use super::{megabytes, plural};
+    use crate::settings::Appearance;
+
+    pub const ABOUT: &str = "How much of this computer the work may use. Every choice here \
+                             is kept on this computer only.";
+
+    pub const WORK: &str = "Work";
+    pub const NETWORK: &str = "Network";
+    pub const APPEARANCE: &str = "Appearance";
+    pub const ACCOUNT: &str = "Account";
+    pub const DATA: &str = "Data";
+    pub const ABOUT_APP: &str = "About";
+
+    pub const JOBS: &str = "Stars at a time";
+
+    /// Under "Stars at a time": the cores, and why the choice stops where
+    /// it does.
+    pub fn jobs_note(cores: usize, most: usize) -> String {
+        let cores = plural(cores as u64, "core", "cores");
+        let most = if most == 1 {
+            "one star at a time".to_string()
+        } else {
+            format!("at most {most} stars at a time")
+        };
+        format!(
+            "This computer has {cores}: {most}. Each star uses one core, at the lowest \
+             priority, so what you do comes first."
+        )
+    }
+
+    pub const JOBS_RESTART: &str = "A change takes effect after the star in hand.";
+
+    pub const RATE: &str = "Download speed";
+    pub const RATE_NOTE: &str = "The fastest the light curves are downloaded.";
+
+    pub fn rate(mbps: f64) -> String {
+        if mbps.fract() == 0.0 {
+            format!("{mbps:.0} Mbit/s")
+        } else {
+            format!("{mbps:.1} Mbit/s")
+        }
+    }
+
+    pub const NO_CAP: &str = "No limit";
+    pub const DAILY: &str = "Daily download limit";
+
+    /// "Downloaded today: 38 MB of 500 MB."
+    pub fn downloaded_today(used: u64, cap: Option<u64>) -> String {
+        match cap {
+            Some(cap) => format!(
+                "Downloaded today: {} of {}. At the limit, no new star is taken until \
+                 midnight; the star in hand is finished.",
+                megabytes(used),
+                megabytes(cap)
+            ),
+            None => format!("Downloaded today: {}.", megabytes(used)),
+        }
+    }
+
+    pub const PALETTE: &str = "Colours";
+
+    pub fn appearance(a: Appearance) -> &'static str {
+        match a {
+            Appearance::System => "Follow the system",
+            Appearance::Night => "Night",
+            Appearance::Day => "Day",
+        }
+    }
+
+    pub const ACCOUNT_NAME: &str = "Account";
+    pub const COMPUTER_NAME: &str = "This computer's name";
+    /// In place of a name the site has not told yet.
+    pub const NOT_KNOWN: &str = "not known yet: the site has not answered";
+    pub const DISCONNECT: &str = "Disconnect this computer";
+    pub const DISCONNECT_YES: &str = "Disconnect";
+    pub const DISCONNECT_NO: &str = "Keep it connected";
+
+    /// What disconnecting does, with the results that would stay unsent.
+    pub fn disconnect_ask(waiting: usize, site: &str) -> String {
+        let lost = match waiting {
+            0 => "No finished result is waiting to be sent.".to_string(),
+            n => format!(
+                "{} not sent yet: {} will not be sent after this.",
+                plural(n as u64, "finished result is", "finished results are"),
+                if n == 1 { "it" } else { "they" }
+            ),
+        };
+        format!(
+            "The work stops after the star in hand, and {site} forgets this computer. {lost} \
+             What your account already sent stays."
+        )
+    }
+
+    pub const DISCONNECT_STOPPING: &str = "Stopping the work, then disconnecting.";
+
+    pub fn disconnect_failed(site: &str) -> String {
+        format!(
+            "{site} did not confirm, so this computer is still connected, and paused. Try \
+             again when the site can be reached, or remove this computer on your account page."
+        )
+    }
+
+    pub const SHOW: &str = "Show";
+    pub const FOLDER_MISSING: &str = "not made yet";
+    pub const FOLDER_SIZING: &str = "measuring";
+    pub const WORK_FOLDER: &str = "Work in hand";
+    pub const CACHE_FOLDER: &str = "of which light curves being searched";
+    pub const APP_FOLDER: &str = "Settings and history";
+    pub const DATA_NOTE: &str = "Nothing leaves this computer except the reports, their file \
+                                 digests, the program's version and the platform.";
+
+    pub const VERSION: &str = "Version";
+    pub const ENGINE: &str = "Search engine";
+    pub const PROTOCOL: &str = "Protocol";
+    pub const LICENCE: &str = "Licence";
+    pub const FONTS: &str = "Fonts";
+    pub const FONTS_VALUE: &str = "Newsreader, Hanken Grotesk and JetBrains Mono, each \
+                                   under the SIL Open Font License 1.1";
+}
+
 pub mod history {
     use naturae_client::events::{DropCause, GiveBackCause};
 

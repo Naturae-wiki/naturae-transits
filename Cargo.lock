@@ -2341,6 +2341,7 @@ dependencies = [
  "anyhow",
  "iced",
  "iced_runtime",
+ "libc",
  "naturae-client",
  "naturae-wiki",
  "png 0.18.1",

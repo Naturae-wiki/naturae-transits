@@ -37,7 +37,7 @@ pub const EVENTS: &str = concat!(
 );
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 35] = [
+pub const STATES: [(&str, &str); 37] = [
     (
         "not-connected",
         "no token on this computer: the first run's welcome",
@@ -101,6 +101,10 @@ pub const STATES: [(&str, &str); 35] = [
         "the site has no star to give; the last one stays",
     ),
     ("paused", "paused by the person"),
+    (
+        "daily-limit",
+        "paused by the app: today's downloads reached the daily limit",
+    ),
     ("compute-off", "computing is switched off on the site"),
     ("offline", "the site cannot be reached"),
     ("update-needed", "the site needs a newer version"),
@@ -136,6 +140,10 @@ pub const STATES: [(&str, &str); 35] = [
         "Signals: every signal of the reports sent",
     ),
     ("signals-screen-empty", "Signals: before any signal"),
+    (
+        "this-computer",
+        "This computer: the settings, the account, the folders, the versions",
+    ),
 ];
 
 /// The computer's name in the first-run states.
@@ -603,9 +611,8 @@ fn history_of(recording: &Recording, previews: usize) -> Result<(History, Vec<Uu
 /// The state of [`model`] a picture of My stars or Signals sits on.
 fn base_of(state: &str) -> &str {
     match state {
-        "my-stars" | "my-star" | "my-star-sectors" | "my-star-numbers" | "signals-screen" => {
-            "no-signal"
-        }
+        "my-stars" | "my-star" | "my-star-sectors" | "my-star-numbers" | "signals-screen"
+        | "this-computer" => "no-signal",
         "my-stars-empty" | "signals-screen-empty" => "first-star",
         other => other,
     }
@@ -623,6 +630,7 @@ pub fn scene(state: &str, recording: &Recording) -> Result<Scene, String> {
         "signals-screen" => (Screen::Signals, history::MAX_PREVIEWS, None),
         "my-stars-empty" => (Screen::Stars, 0, None),
         "signals-screen-empty" => (Screen::Signals, 0, None),
+        "this-computer" => (Screen::Computer, 0, None),
         _ => (Screen::Now, 0, None),
     };
     let (records, open) = if base_of(state) == "no-signal" && state != "no-signal" {
@@ -765,6 +773,13 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
             model.me_arrived(me());
             later(&mut model, end);
             model.pause_asked();
+            model.loop_ended(&Ok(Summary::default()));
+        }
+        "daily-limit" => {
+            replay(&mut model, whole);
+            model.me_arrived(me());
+            later(&mut model, end);
+            model.limit_asked(crate::settings::DEFAULT_DAILY_CAP_MB);
             model.loop_ended(&Ok(Summary::default()));
         }
         "compute-off" => {

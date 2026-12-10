@@ -36,6 +36,10 @@ pub enum Status {
     Pausing,
     /// Paused by the person.
     Paused,
+    /// Paused by the app: today's downloads reached the daily limit of
+    /// "This computer" (`cap_mb` megabytes). The work goes on by itself
+    /// after midnight, or when the limit is raised.
+    DailyLimit { cap_mb: u64 },
     /// The site had no star to give; the loop asks again at `next`.
     WaitingForStar { next: OffsetDateTime },
     /// The site or the bucket cannot be reached; trying again at `next`.
@@ -78,6 +82,18 @@ impl Status {
                 | Status::ComputeOff
         )
     }
+}
+
+/// What the daily download limit asks of the work (see
+/// [`Model::cap_action`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapAction {
+    /// Nothing to change.
+    None,
+    /// Today's downloads reached the limit: no new star is to be claimed.
+    Stop,
+    /// The limit paused the work and no longer holds: the work goes on.
+    Start,
 }
 
 /// Where the star in hand is.
@@ -263,14 +279,18 @@ pub struct Model {
     pub status: Status,
     /// Pause was asked for by the person (so the end of the loop is a pause).
     pub pause_asked: bool,
+    /// The loop was asked to stop because today's downloads reached the
+    /// daily limit, of this many megabytes.
+    pub limit_asked: Option<u64>,
     pub in_hand: Vec<InHand>,
     pub shown: Option<Shown>,
     /// A newer finished star, waiting for [`HOLD`] to pass.
     pub next: Option<Finished>,
     pub me: Option<MeResponse>,
     pub link: Link,
-    /// Results sent by this computer on the local date `today`, since the
-    /// app opened.
+    /// Results sent by this computer on the local date `today`: those of
+    /// the app's history as it opened (see [`Model::sent_before`]) and
+    /// those sent since.
     pub sent_today: u64,
     pub today: Date,
     /// Stars analysed by this computer since the app opened.
@@ -299,6 +319,7 @@ impl Model {
             now,
             status: Status::Starting,
             pause_asked: false,
+            limit_asked: None,
             in_hand: Vec::new(),
             shown: None,
             next: None,
@@ -337,6 +358,7 @@ impl Model {
         self.tick(now);
         self.status = Status::Starting;
         self.pause_asked = false;
+        self.limit_asked = None;
         self.connecting = None;
         if self.link == Link::NotConnected {
             self.link = Link::Unknown;
@@ -349,6 +371,41 @@ impl Model {
         if self.status.is_running() {
             self.status = Status::Pausing;
         }
+    }
+
+    /// The results the app's history holds for the local date `today`,
+    /// sent before this run of the app: "Today" counts on from them.
+    pub fn sent_before(&mut self, sent: u64) {
+        self.sent_today = sent;
+    }
+
+    /// What the daily download limit asks: `used` bytes were downloaded
+    /// today, and `cap` is the limit in bytes (`None` for no limit).
+    pub fn cap_action(&self, used: u64, cap: Option<u64>) -> CapAction {
+        let over = cap.is_some_and(|cap| used >= cap);
+        match &self.status {
+            Status::DailyLimit { .. } if !over => CapAction::Start,
+            // Pausing: the loop is ending already, whoever asked.
+            Status::Pausing => CapAction::None,
+            status if over && status.is_running() => CapAction::Stop,
+            _ => CapAction::None,
+        }
+    }
+
+    /// The loop was asked to stop for the daily limit of `cap_mb`
+    /// megabytes: it ends after the star in hand.
+    pub fn limit_asked(&mut self, cap_mb: u64) {
+        self.limit_asked = Some(cap_mb);
+        if self.status.is_running() {
+            self.status = Status::Pausing;
+        }
+    }
+
+    /// The daily limit of `cap_mb` megabytes holds and no loop runs.
+    pub fn limit_reached(&mut self, cap_mb: u64) {
+        self.status = Status::DailyLimit { cap_mb };
+        self.limit_asked = None;
+        self.in_hand.clear();
     }
 
     /// No token on this computer: the first run opens at its welcome,
@@ -629,7 +686,11 @@ impl Model {
     /// needs them.
     pub fn loop_ended(&mut self, result: &Result<Summary, std::sync::Arc<LoopError>>) {
         self.status = match result {
-            Ok(_) => Status::Paused,
+            // The person's pause is the one that stays.
+            Ok(_) => match self.limit_asked {
+                Some(cap_mb) if !self.pause_asked => Status::DailyLimit { cap_mb },
+                _ => Status::Paused,
+            },
             Err(error) => match &**error {
                 LoopError::UpdateRequired(text) => Status::UpdateNeeded(text.clone()),
                 LoopError::Disconnected => {
@@ -647,6 +708,7 @@ impl Model {
         // the strip shows only what is being worked on.
         self.in_hand.clear();
         self.pause_asked = false;
+        self.limit_asked = None;
     }
 
     /// The account's counts arrived from the site.
@@ -720,7 +782,8 @@ impl Model {
         self.shown.as_ref().map(|s| &s.star)
     }
 
-    /// "Today": results this computer sent today, since the app opened.
+    /// "Today": results this computer sent today (local time), from the
+    /// app's history and this run.
     pub fn today(&self) -> Count {
         Count::Known {
             value: self.sent_today,
