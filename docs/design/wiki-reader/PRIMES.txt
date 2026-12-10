@@ -1,0 +1,24 @@
+The prime that goes with a subscript (plan task W8), 2026-12-10.
+
+mathra 1.12.0, STIX Two Math, each formula typeset as written and after
+the rewrite of naturae-wiki's `math::stack_primes`; drawn with resvg. The
+red line is the baseline, the blue box the formula's own box, and the grey
+line under each drawing is the TeX mathra was given and the width it made.
+The formulas are made up for the comparison, not taken from wiki pages.
+
+prime-with-subscript-before-after.png
+  Left as written, right with the rewrite. The rewrite changes only a
+  prime that has a subscript and no exponent after it (x_1', x'_1,
+  x_1^{\prime}, in any depth); the rows without a subscript, with an
+  exponent (x'^2, x_1'^2) and inside \text{…} are the same on both sides.
+
+prime-rewrite-smash-or-mathord.png
+  Top: why the rewrite writes ^{\mathord{'}} and not the ^{\smash{\prime}}
+  of the spike's probe. Both stack the prime, but \smash hides the prime's
+  height: a bar over the formula and a root's bar run through it, and two
+  primes come out as two separate marks.
+  Bottom: what the rewrite leaves alone, and is not right in mathra 1.12
+  either. In small sizes (an exponent, a fraction in a line of text) and
+  before an exponent, mathra sets a prime low, at the height of the
+  letter. The right column shows the same formulas if every prime were
+  written as ^{\mathord{'}}: not done, see the task's report.
