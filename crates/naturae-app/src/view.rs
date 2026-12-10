@@ -163,14 +163,11 @@ fn campaign_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             let title = progress.map_or(name.clone(), |p| p.title.clone());
             body = body.push(text(title).size(14.5).color(t.strong));
             if let Some(p) = progress {
-                body = body.push(space().height(4)).push(note(
-                    format!(
-                        "{} of {} done, all volunteers",
-                        words::thousands(p.done),
-                        words::plural(p.tasks, "star", "stars")
-                    ),
-                    t,
-                ));
+                let (line, about) = words::campaign_progress(p);
+                body = body
+                    .push(space().height(4))
+                    .push(text(line).size(13).color(t.soft))
+                    .push(text(about).size(11.5).line_height(1.35).color(t.faint));
             }
         }
         None => {

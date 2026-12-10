@@ -167,7 +167,7 @@ fn now_line<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
         Some(star) if model.status.is_running() => strip(star, t),
         _ => {
             let mut lines = column![text(words::status_line(model)).size(14).color(t.soft)];
-            if let Some(detail) = words::status_detail(&model.status) {
+            if let Some(detail) = words::status_detail(model) {
                 lines = lines.push(text(detail).size(12.5).color(t.faint));
             }
             row![
@@ -281,18 +281,22 @@ fn star_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 }
                 let head_height = if narrow { 52.0 } else { 26.0 };
                 // Under the chart the facts take about 90 points; when the
-                // chart would be squeezed by them, they go beside it.
-                let body: El<'a> = if size.height - head_height >= 270.0 {
+                // chart would be squeezed by them, they go beside it, and in
+                // a very short card only those not shown elsewhere stay (the
+                // sector's numbers are in the subtitle, the repeating dips
+                // in the strongest signal's card).
+                let room = size.height - head_height;
+                let body: El<'a> = if room >= 270.0 {
                     column![
                         chart_body(app, star, sector, t),
                         space().height(12),
-                        facts(star, sector, site, 3, t),
+                        facts(star, sector, site, 3, t).all(true),
                     ]
                     .into()
                 } else {
                     row![
                         chart_body(app, star, sector, t),
-                        container(facts(star, sector, site, 2, t)).width(320),
+                        container(facts(star, sector, site, 2, t).all(room >= 170.0)).width(320),
                     ]
                     .spacing(20)
                     .into()
@@ -465,13 +469,20 @@ fn sector_switcher<'a>(star: &Finished, shown: Option<u16>, t: &'static Tokens) 
 
 /// What is known of the star shown, in a row under the chart: from its
 /// report (the sector on screen) and from the loop's events.
-fn facts<'a>(
+struct Facts {
+    /// (label, value, shown elsewhere on the screen too)
+    cells: Vec<(String, String, bool)>,
+    per_row: usize,
+    t: &'static Tokens,
+}
+
+fn facts(
     star: &Finished,
     sector: Option<u16>,
     site: &'static str,
     per_row: usize,
     t: &'static Tokens,
-) -> El<'a> {
+) -> Facts {
     let mut cells: Vec<(String, String)> = Vec::new();
     if let Some(report) = &star.report {
         let summary = sector
@@ -533,29 +544,50 @@ fn facts<'a>(
             format!("checked here, being sent to {site}")
         },
     ));
-    // `per_row` to a row, the label over the value.
-    let cell = |(label, value): (String, String)| -> El<'a> {
-        column![
-            eyebrow(&label, t.faint),
-            space().height(4),
-            text(value).size(13).color(t.soft),
-        ]
-        .width(FillPortion(1))
-        .into()
-    };
-    let mut rows = column![].spacing(10);
-    let mut cells = cells.into_iter().peekable();
-    while cells.peek().is_some() {
-        let mut line = row![].spacing(16);
-        for _ in 0..per_row {
-            line = match cells.next() {
-                Some(c) => line.push(cell(c)),
-                None => line.push(space().width(FillPortion(1))),
-            };
+    // The first two (the sector's numbers, the repeating dips) are on the
+    // screen elsewhere as well.
+    let with_report = star.report.is_some();
+    let cells = cells
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, value))| (label, value, with_report && i < 2))
+        .collect();
+    Facts { cells, per_row, t }
+}
+
+impl Facts {
+    /// `per_row` to a row, the label over the value; `all` false leaves
+    /// out the facts shown elsewhere.
+    fn all<'a>(self, all: bool) -> El<'a> {
+        let t = self.t;
+        let cell = |(label, value): (String, String)| -> El<'a> {
+            column![
+                eyebrow(&label, t.faint),
+                space().height(4),
+                text(value).size(13).color(t.soft),
+            ]
+            .width(FillPortion(1))
+            .into()
+        };
+        let mut rows = column![].spacing(10);
+        let mut cells = self
+            .cells
+            .into_iter()
+            .filter(|c| all || !c.2)
+            .map(|(l, v, _)| (l, v))
+            .peekable();
+        while cells.peek().is_some() {
+            let mut line = row![].spacing(16);
+            for _ in 0..self.per_row {
+                line = match cells.next() {
+                    Some(c) => line.push(cell(c)),
+                    None => line.push(space().width(FillPortion(1))),
+                };
+            }
+            rows = rows.push(line);
         }
-        rows = rows.push(line);
+        rows.into()
     }
-    rows.into()
 }
 
 // ---------------------------------------------------------------- counts

@@ -31,6 +31,13 @@ const QUIT_WAIT: Duration = Duration::from_secs(2);
 /// and at least this often while working.
 const ME_AFTER_SEND: Duration = Duration::from_secs(120);
 const ME_EVERY: Duration = Duration::from_secs(15 * 60);
+/// When the site has no star to give, the counts that say why are asked
+/// for again, at most this often.
+const ME_AFTER_NO_STAR: Duration = Duration::from_secs(60);
+/// The demo build asks this often while working, so the counts of a
+/// campaign that other volunteers of the demo world work on can be
+/// watched as they move. The work itself is not paced.
+const ME_EVERY_DEMO: Duration = Duration::from_secs(60);
 
 /// The screens of the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +109,8 @@ pub struct App {
     run: u64,
     me_asked: Option<Instant>,
     sent_since_me: bool,
+    /// The site said "no star" since the counts were last asked for.
+    no_star_since_me: bool,
     quitting: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -208,6 +217,7 @@ impl App {
             run: 0,
             me_asked: None,
             sent_since_me: false,
+            no_star_since_me: false,
             quitting: false,
             screenshot,
             frames: 0,
@@ -255,6 +265,7 @@ impl App {
         };
         self.me_asked = Some(Instant::now());
         self.sent_since_me = false;
+        self.no_star_since_me = false;
         Task::perform(
             runner::fetch_me(setup.server.clone(), token.clone()),
             Message::Me,
@@ -266,8 +277,14 @@ impl App {
             return self.token.is_some();
         };
         let since = asked.elapsed();
+        let every = if self.model.demo {
+            ME_EVERY_DEMO
+        } else {
+            ME_EVERY
+        };
         (self.sent_since_me && since >= ME_AFTER_SEND)
-            || (self.model.status.is_running() && since >= ME_EVERY)
+            || (self.no_star_since_me && since >= ME_AFTER_NO_STAR)
+            || (self.model.status.is_running() && since >= every)
     }
 
     fn quit(&mut self) -> Task<Message> {
@@ -319,7 +336,14 @@ impl App {
                 match item {
                     FromLoop::Event(event) => {
                         let sent = matches!(event, Event::Sent { .. });
+                        let no_star = matches!(event, Event::NoStar { ending: false, .. });
                         self.model.apply(&event, now());
+                        if no_star {
+                            self.no_star_since_me = true;
+                            if self.me_due() {
+                                return self.ask_me();
+                            }
+                        }
                         if let Event::Downloaded { id, files, .. } = event {
                             // Read off the window's thread: tens of
                             // milliseconds per sector.

@@ -6,6 +6,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::brand::PRODUCT_NAME;
 use transit_core::Flag;
+use transit_protocol::{CampaignProgress, MeResponse};
 
 use crate::model::{Count, Link, Model, Source, Status, Step};
 
@@ -93,7 +94,7 @@ pub fn status_line(model: &Model) -> String {
         Status::Pausing => "Pausing after this star.".into(),
         Status::Paused => "Paused. Your computer is free.".into(),
         Status::WaitingForStar { next } => format!(
-            "No star to search right now. Asking again at {}.",
+            "No star for this computer right now. Asking again at {}.",
             at(*next)
         ),
         Status::Offline { next } => format!(
@@ -131,9 +132,11 @@ pub fn status_line(model: &Model) -> String {
     }
 }
 
-/// A second line with the loop's own words, for the states that have them.
-pub fn status_detail(status: &Status) -> Option<String> {
-    match status {
+/// A second line under the status: the loop's own words for the states
+/// that have them, and what the account's counts say while no star comes.
+pub fn status_detail(model: &Model) -> Option<String> {
+    match &model.status {
+        Status::WaitingForStar { .. } => waiting_detail(model.me.as_ref(), model.demo),
         // The loop's text speaks of the command line; the app's own words.
         Status::UpdateNeeded(_) => Some(format!(
             "This version of {PRODUCT_NAME} searches with {}.",
@@ -142,6 +145,62 @@ pub fn status_detail(status: &Status) -> Option<String> {
         Status::Error(text) => Some(text.clone()),
         _ => None,
     }
+}
+
+/// Why no star comes, from the site's last answer about the account
+/// (`me`): what the account sent and what of it waits for another copy.
+/// It never says every star is finished unless every open campaign has
+/// all its stars confirmed: no star for this computer may also mean the
+/// stars left are held by other volunteers.
+pub fn waiting_detail(me: Option<&MeResponse>, demo: bool) -> Option<String> {
+    let me = me?;
+    if me.campaigns.is_empty() {
+        return Some(format!("No campaign is open on {}.", site(demo)));
+    }
+    if me
+        .campaigns
+        .iter()
+        .all(|c| c.tasks > 0 && c.done >= c.tasks)
+    {
+        return Some(
+            "Every star of the open campaigns is confirmed. Nothing is left to search.".into(),
+        );
+    }
+    const REST: &str = "Each star goes to an account only once, so the rest may be with \
+                        other volunteers.";
+    let searched = me.stars_analysed;
+    if searched == 0 {
+        return Some("The stars still open may be with other volunteers for now.".into());
+    }
+    let sent = format!(
+        "Your account has sent results for {}",
+        plural(searched, "star", "stars")
+    );
+    let first = match me.results_pending {
+        0 if searched == 1 => {
+            format!("{sent}, and it has been compared with another volunteer's copy.")
+        }
+        0 => format!("{sent}, and each has been compared with another volunteer's copy."),
+        waiting => format!(
+            "{sent}; {} of them wait for another volunteer's copy before they count.",
+            thousands(waiting)
+        ),
+    };
+    Some(format!("{first} {REST}"))
+}
+
+/// The campaign card's progress: "3 of 46 stars confirmed", and what that
+/// counts (the site's `done`: stars whose copies from different volunteers
+/// agreed, and were checked when they had a signal).
+pub fn campaign_progress(c: &CampaignProgress) -> (String, &'static str) {
+    (
+        format!(
+            "{} of {} confirmed",
+            thousands(c.done),
+            plural(c.tasks, "star", "stars")
+        ),
+        "Confirmed: the copies of different volunteers matched. Counts everyone's work.",
+    )
 }
 
 /// The button next to the pill, if any.

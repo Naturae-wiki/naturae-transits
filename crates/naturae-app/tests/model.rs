@@ -13,6 +13,7 @@ use naturae_app::text;
 use naturae_client::events::{Event, LoopError, WaitReason};
 use naturae_client::work::Summary;
 use time::{Duration, OffsetDateTime, UtcOffset};
+use transit_protocol::{CampaignProgress, MeResponse};
 use uuid::Uuid;
 
 fn recording() -> Recording {
@@ -161,7 +162,7 @@ fn waiting_for_a_star_keeps_the_last_star() {
     assert_eq!(text::action(&model.status), Some("Pause"));
     let line = text::status_line(&model);
     assert!(
-        line.starts_with("No star to search right now. Asking again at "),
+        line.starts_with("No star for this computer right now. Asking again at "),
         "{line}"
     );
 }
@@ -186,7 +187,7 @@ fn update_required_is_a_state() {
     let line = text::status_line(&model);
     assert!(line.contains("needs a newer version"), "{line}");
     assert!(!line.contains("naturae-transits"), "{line}");
-    let detail = text::status_detail(&model.status).unwrap();
+    let detail = text::status_detail(&model).unwrap();
     assert!(detail.contains(transit_core::ALGORITHM), "{detail}");
     assert!(!detail.contains("naturae-transits"), "{detail}");
     // The last star stays.
@@ -216,10 +217,7 @@ fn busy_is_a_state() {
 fn an_error_keeps_its_text() {
     let model = ended(LoopError::Other(anyhow::anyhow!("disk full")));
     assert_eq!(model.status, Status::Error("disk full".into()));
-    assert_eq!(
-        text::status_detail(&model.status).as_deref(),
-        Some("disk full")
-    );
+    assert_eq!(text::status_detail(&model).as_deref(), Some("disk full"));
 }
 
 #[test]
@@ -424,4 +422,115 @@ fn the_demo_never_names_the_real_site() {
     }
     assert_eq!(text::site(true), "the test site");
     assert_eq!(text::site(false), "naturae.wiki");
+}
+
+// ------------------------------------------------- no star for this computer
+
+fn me_with(searched: u64, waiting: u64, agreed: u64, done: &[(u64, u64)]) -> MeResponse {
+    let mut me = recording().me;
+    me.stars_analysed = searched;
+    me.results_pending = waiting;
+    me.results_agreed = agreed;
+    me.results_outvoted = 0;
+    let template = me.campaigns[0].clone();
+    me.campaigns = done
+        .iter()
+        .enumerate()
+        .map(|(i, (done, tasks))| CampaignProgress {
+            name: format!("c{i}"),
+            done: *done,
+            tasks: *tasks,
+            ..template.clone()
+        })
+        .collect();
+    me
+}
+
+#[test]
+fn waiting_says_what_the_account_sent_and_what_waits() {
+    let me = me_with(46, 40, 6, &[(3, 46)]);
+    assert_eq!(
+        text::waiting_detail(Some(&me), false).as_deref(),
+        Some(
+            "Your account has sent results for 46 stars; 40 of them wait for another \
+             volunteer's copy before they count. Each star goes to an account only once, \
+             so the rest may be with other volunteers."
+        )
+    );
+}
+
+#[test]
+fn waiting_with_every_result_compared() {
+    let me = me_with(1, 0, 1, &[(1, 46)]);
+    assert_eq!(
+        text::waiting_detail(Some(&me), false).as_deref(),
+        Some(
+            "Your account has sent results for 1 star, and it has been compared with \
+             another volunteer's copy. Each star goes to an account only once, so the rest \
+             may be with other volunteers."
+        )
+    );
+}
+
+#[test]
+fn waiting_before_the_account_sent_anything() {
+    let me = me_with(0, 0, 0, &[(0, 46)]);
+    assert_eq!(
+        text::waiting_detail(Some(&me), false).as_deref(),
+        Some("The stars still open may be with other volunteers for now.")
+    );
+}
+
+#[test]
+fn all_confirmed_only_when_every_campaign_is_done() {
+    let done = me_with(46, 0, 46, &[(46, 46), (10, 10)]);
+    assert_eq!(
+        text::waiting_detail(Some(&done), false).as_deref(),
+        Some("Every star of the open campaigns is confirmed. Nothing is left to search.")
+    );
+    // One campaign with stars left: not "all finished".
+    let not_yet = me_with(46, 0, 46, &[(46, 46), (9, 10)]);
+    let line = text::waiting_detail(Some(&not_yet), false).unwrap();
+    assert!(!line.contains("confirmed. Nothing"), "{line}");
+}
+
+#[test]
+fn waiting_without_a_campaign_or_an_answer() {
+    let none = me_with(5, 0, 5, &[]);
+    assert_eq!(
+        text::waiting_detail(Some(&none), true).as_deref(),
+        Some("No campaign is open on the test site.")
+    );
+    assert_eq!(text::waiting_detail(None, false), None);
+}
+
+#[test]
+fn the_waiting_screen_puts_the_counts_under_the_line() {
+    let rec = recording();
+    let model = fixtures::model("waiting", &rec).unwrap();
+    assert!(
+        text::status_line(&model)
+            .starts_with("No star for this computer right now. Asking again at ")
+    );
+    let detail = text::status_detail(&model).unwrap();
+    assert!(
+        detail.starts_with("Your account has sent results for 3 stars; 3 of them wait"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn campaign_progress_says_what_done_means() {
+    let me = me_with(0, 0, 0, &[(3, 46)]);
+    let (line, about) = text::campaign_progress(&me.campaigns[0]);
+    assert_eq!(line, "3 of 46 stars confirmed");
+    assert_eq!(
+        about,
+        "Confirmed: the copies of different volunteers matched. Counts everyone's work."
+    );
+    let one = me_with(0, 0, 0, &[(0, 1)]);
+    assert_eq!(
+        text::campaign_progress(&one.campaigns[0]).0,
+        "0 of 1 star confirmed"
+    );
 }
