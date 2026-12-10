@@ -3,14 +3,17 @@
 //! The app is an `iced::daemon` with one window for now (the menu-bar
 //! panel and the tray come later). The work runs on its own thread
 //! ([`crate::runner`]); its events arrive here as [`Message::Loop`] and
-//! update the [`Model`], which the screens draw.
+//! update the [`Model`], which the screens draw. The window has two groups
+//! of screens, reading and computing ([`crate::wiki`]); what happens on the
+//! Read screens arrives as [`Message::Read`] and never touches the model
+//! of the work.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::window::{self, Screenshot};
-use iced::{Size, Subscription, Task, system, theme};
+use iced::{Size, Subscription, Task, keyboard, system, theme};
 use naturae_client::events::Event;
 use time::{OffsetDateTime, UtcOffset};
 use transit_protocol::MeResponse;
@@ -20,8 +23,10 @@ use crate::mark;
 use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
 use crate::preview::{self, SectorCurve, StarCurves};
 use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, Outside, Setup};
+use crate::settings::{self, Settings};
 use crate::style::Mode;
 use crate::text;
+use crate::wiki::{self, Group, Reading, opening_group};
 
 /// Frames to wait before taking a screenshot, so fonts and layout settle.
 const SCREENSHOT_AFTER_FRAMES: u32 = 8;
@@ -39,7 +44,7 @@ const ME_AFTER_NO_STAR: Duration = Duration::from_secs(60);
 /// watched as they move. The work itself is not paced.
 const ME_EVERY_DEMO: Duration = Duration::from_secs(60);
 
-/// The screens of the sidebar.
+/// The screens of computing in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Now,
@@ -71,8 +76,13 @@ impl Screen {
 pub enum Start {
     /// Working: against `setup`.
     Live(Setup),
-    /// A picture of `model`, saved to `path`, then exit.
-    Screenshot { model: Box<Model>, path: PathBuf },
+    /// A picture of `model`, saved to `path`, then exit: the Now screen,
+    /// or, with `read`, the Read screen it holds.
+    Screenshot {
+        model: Box<Model>,
+        path: PathBuf,
+        read: Option<Box<Reading>>,
+    },
     /// The brand mark alone, to check how it is drawn.
     MarkSheet,
 }
@@ -103,6 +113,18 @@ pub struct App {
     pub mode: Mode,
     /// True once the person picked a palette; then the system setting is ignored.
     mode_chosen: bool,
+    /// Reading or computing: the group of screens the window is on.
+    group: Group,
+    /// False at a first run until it is known whether this computer is
+    /// connected: that decides the group the window opens on.
+    group_decided: bool,
+    /// The Read screens: where the person is among them.
+    pub reading: Reading,
+    /// The app's own settings and the folder they are kept in (none in a
+    /// screenshot).
+    settings: Settings,
+    app_dir: Option<PathBuf>,
+    /// The computing screen shown when the window is on computing.
     pub screen: Screen,
     pub mark_clock: mark::Clock,
     pub mark_sheet: bool,
@@ -165,7 +187,12 @@ pub enum Message {
     ShowSector(u16),
     Tick,
     TogglePause,
+    /// A click on a computing screen of the sidebar.
     Nav(Screen),
+    /// What happens on the Read screens.
+    Read(wiki::Msg),
+    /// The settings were written (or could not be).
+    SettingsSaved(Result<(), String>),
     SetMode(Mode),
     SystemMode(theme::Mode),
     CloseRequested(window::Id),
@@ -201,14 +228,26 @@ fn now() -> OffsetDateTime {
 
 impl App {
     pub fn boot(options: Options) -> (Self, Task<Message>) {
+        let mut reading = Reading::default();
+        // A screenshot shows the group its state belongs to.
+        let mut group = Some(Group::Compute);
         let (model, setup, screenshot, mark_sheet) = match options.start {
-            Start::Live(setup) => (
-                Model::new(now(), options.offset, options.demo),
-                Some(setup),
-                None,
-                false,
-            ),
-            Start::Screenshot { model, path } => (*model, None, Some(path), false),
+            Start::Live(setup) => {
+                group = None;
+                (
+                    Model::new(now(), options.offset, options.demo),
+                    Some(setup),
+                    None,
+                    false,
+                )
+            }
+            Start::Screenshot { model, path, read } => {
+                if let Some(read) = read {
+                    reading = *read;
+                    group = Some(Group::Read);
+                }
+                (*model, None, Some(path), false)
+            }
             Start::MarkSheet => (
                 Model::new(now(), options.offset, options.demo),
                 None,
@@ -216,6 +255,13 @@ impl App {
                 true,
             ),
         };
+        // The group used last, from the app's settings (a small file of
+        // this computer). At a first run there is none: the window is on
+        // computing until the token has been looked for, then on reading
+        // if this computer is not connected.
+        let app_dir = setup.as_ref().and_then(Setup::app_dir);
+        let settings = app_dir.as_deref().map(settings::load).unwrap_or_default();
+        let group = group.or(settings.last_group);
         let mark_clock = match options.at {
             Some(t) => mark::Clock::Still(t),
             None if screenshot.is_some() => mark::Clock::Still(0.0),
@@ -250,6 +296,11 @@ impl App {
             model,
             mode: options.mode.unwrap_or(Mode::Night),
             mode_chosen: options.mode.is_some() || screenshot.is_some(),
+            group: group.unwrap_or(Group::Compute),
+            group_decided: group.is_some(),
+            reading,
+            settings,
+            app_dir,
             screen: Screen::Now,
             mark_clock,
             mark_sheet,
@@ -293,6 +344,57 @@ impl App {
     /// Whether the work loop runs.
     pub fn is_working(&self) -> bool {
         self.control.is_some()
+    }
+
+    /// Reading or computing: the group of screens the window is on.
+    pub fn group(&self) -> Group {
+        self.group
+    }
+
+    /// At a first run, the group follows whether this computer is
+    /// connected; once decided (or chosen by the person) it stays.
+    fn decide_group(&mut self, linked: bool) {
+        if !self.group_decided {
+            self.group_decided = true;
+            self.group = opening_group(None, linked);
+        }
+    }
+
+    /// The person chose a group: it is shown, and remembered for the next
+    /// start when it is not the one already kept.
+    fn choose_group(&mut self, group: Group) -> Task<Message> {
+        self.group = group;
+        self.group_decided = true;
+        if self.settings.last_group == Some(group) {
+            return Task::none();
+        }
+        self.settings.last_group = Some(group);
+        let Some(dir) = self.app_dir.clone() else {
+            return Task::none();
+        };
+        let settings = self.settings.clone();
+        Task::perform(
+            runner::blocking(move || settings::save(&dir, &settings).map_err(|e| e.to_string())),
+            Message::SettingsSaved,
+        )
+    }
+
+    /// What happens on the Read screens.
+    fn read(&mut self, msg: wiki::Msg) -> Task<Message> {
+        match msg {
+            wiki::Msg::Go(place) => {
+                self.reading.history.go(place);
+                self.choose_group(Group::Read)
+            }
+            wiki::Msg::Back => {
+                self.reading.history.back();
+                self.choose_group(Group::Read)
+            }
+            wiki::Msg::Forward => {
+                self.reading.history.forward();
+                self.choose_group(Group::Read)
+            }
+        }
     }
 
     /// Reads this computer's token off the window's thread.
@@ -433,14 +535,17 @@ impl App {
                 // During the first run the token is read only after
                 // "Start working".
                 self.token = Some(token);
+                self.decide_group(true);
                 return self.start_loop();
             }
             Message::Token(Ok(None)) => {
                 self.token = None;
                 self.model.not_connected();
                 self.offer_name();
+                self.decide_group(false);
             }
             Message::Token(Err(why)) => {
+                self.decide_group(true);
                 self.model.connecting = None;
                 self.model.status = Status::Error(format!("reading the token: {why}"));
             }
@@ -615,7 +720,17 @@ impl App {
                     return self.start_loop();
                 }
             }
-            Message::Nav(screen) => self.screen = screen,
+            Message::Nav(screen) => {
+                self.screen = screen;
+                return self.choose_group(Group::Compute);
+            }
+            Message::Read(msg) => return self.read(msg),
+            Message::SettingsSaved(Ok(())) => {}
+            Message::SettingsSaved(Err(why)) => {
+                // Not worth a screen: the window opens where it would at
+                // a first run.
+                eprintln!("the settings could not be written: {why}");
+            }
             Message::SetMode(mode) => {
                 self.mode_chosen = true;
                 self.set_mode(mode);
@@ -686,6 +801,10 @@ impl App {
         if !self.mode_chosen {
             subs.push(system::theme_changes().map(Message::SystemMode));
         }
+        if self.group == Group::Read && self.screenshot.is_none() && !self.mark_sheet {
+            // Back and forward among the Read screens: Cmd/Ctrl-[ and ].
+            subs.push(keyboard::listen().filter_map(history_key));
+        }
         Subscription::batch(subs)
     }
 
@@ -694,6 +813,21 @@ impl App {
             Mode::Night => iced::Theme::Dark,
             Mode::Day => iced::Theme::Light,
         }
+    }
+}
+
+/// Cmd/Ctrl-[ is back and Cmd/Ctrl-] is forward, as in a browser.
+fn history_key(event: keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return None;
+    };
+    if !modifiers.command() || modifiers.alt() {
+        return None;
+    }
+    match key.as_ref() {
+        keyboard::Key::Character("[") => Some(Message::Read(wiki::Msg::Back)),
+        keyboard::Key::Character("]") => Some(Message::Read(wiki::Msg::Forward)),
+        _ => None,
     }
 }
 

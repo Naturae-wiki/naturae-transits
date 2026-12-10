@@ -5,7 +5,7 @@
 
 use iced::border::{Border, Radius};
 use iced::gradient::Linear;
-use iced::widget::{button, canvas, column, container, row, space, text};
+use iced::widget::{button, canvas, column, container, row, scrollable, space, text};
 use iced::{Alignment, Background, Color, Element, Fill, Length, Padding, Shadow, window};
 
 use crate::app::{App, Message, Screen};
@@ -14,6 +14,7 @@ use crate::chart::Tracked;
 use crate::mark::mark;
 use crate::style::{AVATAR_FROM, AVATAR_TO, Mode, SANS_MEDIUM, SERIF, Tokens};
 use crate::text as words;
+use crate::wiki::{Group, Place};
 
 pub type El<'a> = Element<'a, Message>;
 
@@ -39,26 +40,27 @@ pub fn view(app: &App, _window: window::Id) -> El<'_> {
     .center_x(Fill)
     .center_y(44);
 
-    // The first run takes the whole window: there is no account, no
-    // campaign and no star to put in a sidebar yet.
-    let body: El<'_> = if let Some(connecting) = &app.model.connecting {
-        crate::screens::first_run::view(app, connecting, t)
-    } else {
-        let main = match app.screen {
+    // Reading, or computing. While this computer is not connected, the
+    // computing screens are the first run: there is no account, no
+    // campaign and no star to show yet.
+    let main: El<'_> = match (app.group(), &app.model.connecting) {
+        (Group::Read, _) => crate::wiki::view::view(app, t),
+        (Group::Compute, Some(connecting)) => crate::screens::first_run::view(app, connecting, t),
+        (Group::Compute, None) => match app.screen {
             Screen::Now => crate::screens::now::view(app, t),
             other => later(other, t),
-        };
-        row![
-            sidebar(app, t),
-            container(space())
-                .width(1)
-                .height(Fill)
-                .style(move |_| fill(t.rule)),
-            main,
-        ]
-        .height(Fill)
-        .into()
+        },
     };
+    let body: El<'_> = row![
+        sidebar(app, t),
+        container(space())
+            .width(1)
+            .height(Fill)
+            .style(move |_| fill(t.rule)),
+        main,
+    ]
+    .height(Fill)
+    .into();
 
     container(column![title, body])
         .width(Fill)
@@ -112,16 +114,19 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let nav = column(Screen::ALL.iter().map(|&screen| {
-        let on = screen == app.screen;
+    // One entry of the side bar.
+    let entry = |name: &'static str, on: bool, message: Message| -> El<'a> {
+        // Seven entries and the campaign must fit the side bar of the
+        // usual window: each is lower than the four of before were.
         button(
-            text(screen.name())
+            text(name)
                 .size(14.5)
+                .line_height(1.2)
                 .color(if on { t.strong } else { t.soft }),
         )
         .width(Fill)
-        .padding([9, 12])
-        .on_press(Message::Nav(screen))
+        .padding([4, 12])
+        .on_press(message)
         .style(move |_, status| button::Style {
             background: (on || matches!(status, button::Status::Hovered))
                 .then(|| Background::from(if on { t.pill } else { half(t.pill) })),
@@ -130,20 +135,86 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             ..button::Style::default()
         })
         .into()
-    }))
-    .spacing(2);
+    };
+    // The name of a group, above its entries.
+    let group_name = |name: &'static str| -> El<'a> {
+        container(eyebrow(name, t.faint))
+            .padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 3.0,
+                left: 12.0,
+            })
+            .into()
+    };
 
-    let mut top = column![brand, nav, campaign_card(app, t)].spacing(26);
+    let reading = app.group() == Group::Read;
+    let here = app.reading.history.current().entry();
+    let read = column![group_name(words::GROUP_READ)]
+        .extend(Place::LISTED.iter().map(|place| {
+            entry(
+                words::place(place),
+                reading && *place == here,
+                Message::Read(crate::wiki::Msg::Go(place.clone())),
+            )
+        }))
+        .spacing(1);
+    let compute = column![group_name(words::GROUP_COMPUTE)]
+        .extend(Screen::ALL.iter().map(|&screen| {
+            entry(
+                screen.name(),
+                !reading && screen == app.screen,
+                Message::Nav(screen),
+            )
+        }))
+        .spacing(1);
+
+    let mut top = column![brand, column![read, compute].spacing(10)].spacing(14);
+    // The campaign belongs to computing, once this computer is connected.
+    if !reading && app.model.connecting.is_none() {
+        top = top.push(campaign_card(app, t));
+    }
     if app.model.demo {
         top = top.push(demo_badge(t));
     }
 
     container(
         column![
-            top,
-            space().height(Fill),
+            // In a short window the top part scrolls (a thin bar shows
+            // it); the palette switch and the account stay in place.
+            scrollable(top)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(3)
+                        .scroller_width(3)
+                        .margin(0),
+                ))
+                .style(move |_, _| {
+                    let rail = scrollable::Rail {
+                        background: None,
+                        border: Border::default(),
+                        scroller: scrollable::Scroller {
+                            background: t.border.into(),
+                            border: rounded(2.0),
+                        },
+                    };
+                    scrollable::Style {
+                        container: container::Style::default(),
+                        vertical_rail: rail,
+                        horizontal_rail: rail,
+                        gap: None,
+                        auto_scroll: scrollable::AutoScroll {
+                            background: t.card.into(),
+                            border: Border::default(),
+                            shadow: Shadow::default(),
+                            icon: t.faint,
+                        },
+                    }
+                })
+                .height(Fill),
+            space().height(8),
             mode_switch(app.mode, t),
-            space().height(18),
+            space().height(14),
             account(app, t),
         ]
         .height(Fill),
@@ -198,8 +269,7 @@ fn demo_badge<'a>(t: &'static Tokens) -> El<'a> {
             eyebrow("Test site", t.accent),
             space().height(4),
             note(
-                "This build works against a site and a bucket on this computer, \
-                 never naturae.wiki.",
+                "A site and a bucket on this computer, never naturae.wiki.",
                 t
             ),
         ]

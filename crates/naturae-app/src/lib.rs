@@ -17,9 +17,11 @@ pub mod preview;
 pub mod report_view;
 pub mod runner;
 pub mod screens;
+pub mod settings;
 pub mod style;
 pub mod text;
 pub mod view;
+pub mod wiki;
 
 // A demo build must use the e2e keychain service and the loopback site and
 // bucket, never the real ones: its feature must reach naturae-client.

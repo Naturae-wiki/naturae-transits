@@ -126,6 +126,14 @@ impl Setup {
             .map_err(|e| format!("{e:#}"))
     }
 
+    /// The app's own folder (settings; later its history and log): beside
+    /// the work folder, never inside it (plan, D9). With the usual work
+    /// folder `<data>/naturae-transits/work` it is
+    /// `<data>/naturae-transits/app`.
+    pub fn app_dir(&self) -> Option<PathBuf> {
+        self.state_dir.parent().map(|parent| parent.join("app"))
+    }
+
     /// The site's page where the owner sees and removes their computers.
     /// Built from the site's address, never from an answer.
     pub fn account_page(&self) -> String {

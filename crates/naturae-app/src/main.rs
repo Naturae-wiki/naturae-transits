@@ -191,6 +191,7 @@ fn main() -> iced::Result {
             Ok(model) => Start::Screenshot {
                 model: Box::new(model),
                 path,
+                read: None,
             },
             Err(e) => {
                 eprintln!("{e}\n\nstates:\n{}", states());

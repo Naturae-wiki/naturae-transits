@@ -9,6 +9,7 @@ use transit_core::Flag;
 use transit_protocol::{CampaignProgress, MeResponse};
 
 use crate::model::{Count, Link, Model, Source, Status, Step};
+use crate::wiki::Place;
 
 /// The sentence that goes with every star and signal (plan, global
 /// constraints).
@@ -542,6 +543,35 @@ pub mod first_run {
         matches!(failure, LinkFailure::TooManyDevices | LinkFailure::NotSaved)
     }
 }
+
+// ------------------------------------------------------------------ wiki
+
+/// The two groups of the side bar.
+pub const GROUP_READ: &str = "Read";
+pub const GROUP_COMPUTE: &str = "Compute";
+
+/// The name of a Read screen in the side bar.
+pub fn place(place: &Place) -> &'static str {
+    match place {
+        Place::Home | Place::Subject(_) => "Home",
+        Place::Search => "Search",
+        Place::Saved => "Saved",
+    }
+}
+
+pub const BACK: &str = "Back";
+pub const FORWARD: &str = "Forward";
+
+/// What a Read screen that a later version fills will hold.
+pub fn read_later(place: &Place) -> &'static str {
+    match place {
+        Place::Home | Place::Subject(_) => "The subjects of the wiki and its most read pages.",
+        Place::Search => "Search the pages of the wiki.",
+        Place::Saved => "The pages you keep to read offline, and your saved papers.",
+    }
+}
+
+pub const LATER: &str = "This screen comes in a later version of the app.";
 
 #[cfg(test)]
 mod tests {
