@@ -30,7 +30,8 @@ pub const BUILT_IN: [(&str, &str); 6] = [
 /// A macro may use another, this many deep; the expansion of one formula
 /// may grow to this many bytes. Past either, the formula is an error.
 const MAX_MACRO_DEPTH: u8 = 8;
-const MAX_EXPANDED_BYTES: usize = 64 * 1024;
+pub const MAX_EXPANDED_BYTES: usize = 64 * 1024;
+const TOO_LONG: &str = "the formula is too long to typeset";
 
 /// The wiki's macros: a name (without its backslash) and a body, where
 /// `#1` to `#9` stand for the arguments.
@@ -85,6 +86,11 @@ impl Macros {
 
     /// The formula with every macro replaced by its body.
     pub fn expand(&self, tex: &str) -> Result<String, String> {
+        // Every formula, with or without a backslash in it: one that is
+        // too long as written is never handed to the typesetter.
+        if tex.len() > MAX_EXPANDED_BYTES {
+            return Err(TOO_LONG.into());
+        }
         let mut out = String::with_capacity(tex.len() + 16);
         self.expand_into(tex, &mut out, 0)?;
         Ok(out)
@@ -135,6 +141,10 @@ impl Macros {
             }
         }
         out.push_str(s);
+        // The text after the last backslash counts as well.
+        if out.len() > MAX_EXPANDED_BYTES {
+            return Err(TOO_LONG.into());
+        }
         Ok(())
     }
 }

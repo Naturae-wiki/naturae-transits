@@ -128,14 +128,52 @@ mod imp {
     /// no message to the app. So the work is stopped here, as Quit does.
     extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
         if let Some(shutdown) = SHUTDOWN.get() {
-            shutdown.run();
+            // A panic must not travel into AppKit: the program ends
+            // either way, as it was asked to.
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shutdown.run()));
+            if stopped.is_err() {
+                eprintln!("the work could not be stopped cleanly before quitting");
+            }
         }
         TERMINATE_NOW
     }
 
-    pub fn hook_app(shutdown: Shutdown) {
-        let Some(app) = app() else { return };
-        let _ = SHUTDOWN.set(shutdown);
+    /// The class winit gives its application delegate (winit 0.30). The
+    /// two methods are added to that class and to no other.
+    const DELEGATE_CLASS: &str = "WinitApplicationDelegate";
+
+    /// Why the two methods were not added.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum NotHooked {
+        /// The delegate is of another class than the one this was written
+        /// for (another winit, another toolkit).
+        OtherClass(String),
+        /// The class answers one of the two already: nothing is replaced
+        /// or shadowed.
+        AlreadyAnswers(&'static str),
+        /// The runtime refused.
+        Refused(&'static str),
+    }
+
+    const REOPEN: &str = "applicationShouldHandleReopen:hasVisibleWindows:";
+    const TERMINATE: &str = "applicationShouldTerminate:";
+
+    /// Adds "reopen" and "should terminate" to `class`, if it is the
+    /// class expected and answers neither yet (its own methods and those
+    /// it inherits both count).
+    pub(super) fn add_methods(class: &AnyClass) -> Result<(), NotHooked> {
+        let name = class.name().to_string_lossy();
+        if name != DELEGATE_CLASS {
+            return Err(NotHooked::OtherClass(name.into_owned()));
+        }
+        let reopen_sel = sel!(applicationShouldHandleReopen:hasVisibleWindows:);
+        let terminate_sel = sel!(applicationShouldTerminate:);
+        if class.responds_to(reopen_sel) {
+            return Err(NotHooked::AlreadyAnswers(REOPEN));
+        }
+        if class.responds_to(terminate_sel) {
+            return Err(NotHooked::AlreadyAnswers(TERMINATE));
+        }
         // The encodings of the two methods: BOOL is `B` on Apple silicon
         // and `c` on Intel.
         let reopen_types = if cfg!(target_arch = "aarch64") {
@@ -143,33 +181,47 @@ mod imp {
         } else {
             c"c@:@c"
         };
-        // SAFETY: winit's delegate is an object of a class of its own;
-        // adding a method to a class is what the runtime offers, and it
-        // refuses (false) if the class has the method already, so nothing
-        // of winit's is ever replaced. The functions have the signatures
-        // the encodings say.
+        let class = std::ptr::from_ref(class).cast_mut();
+        // SAFETY: the class is the one named above, a class of winit's
+        // own, checked not to answer either selector; adding a method to
+        // a class is what the runtime offers, and it refuses (false) if
+        // the class has the method already, so nothing is ever replaced.
+        // The functions have the signatures the encodings say.
         unsafe {
+            let imp: Imp = std::mem::transmute(reopen as extern "C-unwind" fn(_, _, _, _) -> _);
+            if !objc2::ffi::class_addMethod(class, reopen_sel, imp, reopen_types.as_ptr()).as_bool()
+            {
+                return Err(NotHooked::Refused(REOPEN));
+            }
+            let imp: Imp =
+                std::mem::transmute(should_terminate as extern "C-unwind" fn(_, _, _) -> _);
+            if !objc2::ffi::class_addMethod(class, terminate_sel, imp, c"Q@:@".as_ptr()).as_bool() {
+                return Err(NotHooked::Refused(TERMINATE));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hook_app(shutdown: Shutdown) {
+        let Some(app) = app() else { return };
+        // SAFETY: two messages with no argument, on the main thread; the
+        // class of a live object is a valid class.
+        let class = unsafe {
             let delegate: *mut AnyObject = msg_send![app, delegate];
             if delegate.is_null() {
                 return;
             }
             let class: *const AnyClass = msg_send![delegate, class];
-            let class = class.cast_mut();
-            let imp: Imp = std::mem::transmute(reopen as extern "C-unwind" fn(_, _, _, _) -> _);
-            let _ = objc2::ffi::class_addMethod(
-                class,
-                sel!(applicationShouldHandleReopen:hasVisibleWindows:),
-                imp,
-                reopen_types.as_ptr(),
-            );
-            let imp: Imp =
-                std::mem::transmute(should_terminate as extern "C-unwind" fn(_, _, _) -> _);
-            let _ = objc2::ffi::class_addMethod(
-                class,
-                sel!(applicationShouldTerminate:),
-                imp,
-                c"Q@:@".as_ptr(),
-            );
+            class.as_ref()
+        };
+        let Some(class) = class else { return };
+        match add_methods(class) {
+            Ok(()) => {
+                let _ = SHUTDOWN.set(shutdown);
+            }
+            // Without them the app still quits through its own Quit and
+            // through signals; the Dock's reopen and Cmd-Q are AppKit's.
+            Err(why) => eprintln!("the app is not told of reopen and quit by macOS: {why:?}"),
         }
     }
 
@@ -237,6 +289,62 @@ mod imp {
             }
             let frame: Rect = msg_send![screen, frame];
             Some((scale, (frame.x as f32, (frame.x + frame.width) as f32)))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use objc2::runtime::{AnyClass, AnyObject, ClassBuilder};
+        use objc2::{class, msg_send, sel};
+
+        use super::{NotHooked, TERMINATE_NOW, add_methods};
+
+        /// A class of the test, under `name`, that answers nothing of the
+        /// app delegate's. (winit makes its own class only when it runs
+        /// an event loop, which no test does.)
+        fn class_named(name: &std::ffi::CStr) -> &'static AnyClass {
+            match ClassBuilder::new(name, class!(NSObject)) {
+                Some(builder) => builder.register(),
+                None => AnyClass::get(name).expect("the class is there"),
+            }
+        }
+
+        #[test]
+        fn both_selectors_answer_after_the_install_and_only_on_winits_class() {
+            let reopen = sel!(applicationShouldHandleReopen:hasVisibleWindows:);
+            let terminate = sel!(applicationShouldTerminate:);
+
+            // Another class than the one expected: left alone.
+            let other = class_named(c"NaturaeTestSomeOtherDelegate");
+            assert_eq!(
+                add_methods(other),
+                Err(NotHooked::OtherClass("NaturaeTestSomeOtherDelegate".into()))
+            );
+            assert!(!other.responds_to(reopen) && !other.responds_to(terminate));
+
+            let class = class_named(c"WinitApplicationDelegate");
+            assert!(!class.responds_to(reopen) && !class.responds_to(terminate));
+            assert_eq!(add_methods(class), Ok(()));
+            assert!(class.responds_to(reopen), "reopen answers");
+            assert!(class.responds_to(terminate), "should terminate answers");
+
+            // Asked of an object: with no work to stop, quit now.
+            // SAFETY: a new object of a class of NSObject; the message
+            // has the signature the method was added with.
+            let answer: usize = unsafe {
+                let delegate: *mut AnyObject = msg_send![class, new];
+                let nil: *mut AnyObject = std::ptr::null_mut();
+                let answer = msg_send![delegate, applicationShouldTerminate: nil];
+                let _: () = msg_send![delegate, release];
+                answer
+            };
+            assert_eq!(answer, TERMINATE_NOW);
+
+            // A class that answers already is never given a second method.
+            assert!(matches!(
+                add_methods(class),
+                Err(NotHooked::AlreadyAnswers(_))
+            ));
         }
     }
 }

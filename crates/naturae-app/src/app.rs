@@ -271,7 +271,7 @@ pub struct App {
     /// The panel's own chart (another size than the window's).
     pub panel_caches: crate::chart::Caches,
     setup: Option<Setup>,
-    token: Option<String>,
+    token: Option<runner::Token>,
     control: Option<Control>,
     /// The cores of this computer (a picture says eight).
     pub cores: usize,
@@ -352,7 +352,8 @@ const TOUR_LIMIT: Duration = Duration::from_secs(150);
 #[derive(Debug, Clone)]
 pub enum Message {
     Opened(window::Id),
-    Token(Result<Option<String>, String>),
+    /// The token was read. It is carried in a type that never prints.
+    Token(Result<Option<runner::Token>, String>),
     /// This computer's host name was read, to offer as its name.
     ComputerName(String),
     /// The person typed in the name field of the first run.

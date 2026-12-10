@@ -141,12 +141,36 @@ impl Share {
     }
 }
 
+/// This computer's token, as the app carries it between its threads and
+/// in its messages. It never prints: `{:?}` of it, and of anything that
+/// holds it (a message in a log or a panic), shows no part of the token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token(String);
+
+impl Token {
+    pub fn new(token: String) -> Self {
+        Self(token)
+    }
+
+    /// The token itself, for the one place that sends it to the site.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(hidden)")
+    }
+}
+
 impl Setup {
     /// Reads this computer's volunteer token. Slow on some systems (the
     /// keychain may ask the person), so not on the window's thread.
-    pub fn load_token(&self) -> Result<Option<String>, String> {
+    pub fn load_token(&self) -> Result<Option<Token>, String> {
         self.store
             .load(Slot::Volunteer)
+            .map(|token| token.map(Token::new))
             .map_err(|e| format!("{e:#}"))
     }
 
@@ -198,8 +222,9 @@ impl Setup {
     }
 
     /// The parts of one run, for `token`, under `share`.
-    pub fn parts(&self, token: String, share: Share) -> Result<Parts, LoopError> {
-        let api = HttpCoordinator::new(&self.server, Some(token)).map_err(LoopError::Other)?;
+    pub fn parts(&self, token: Token, share: Share) -> Result<Parts, LoopError> {
+        let api = HttpCoordinator::new(&self.server, Some(token.reveal().to_string()))
+            .map_err(LoopError::Other)?;
         let settings = Settings {
             jobs: share.jobs,
             limits: Limits {
@@ -428,10 +453,11 @@ pub enum MeFailure {
 /// thread of its own, and gives the answer as a future.
 pub fn fetch_me(
     server: String,
-    token: String,
+    token: Token,
 ) -> impl Future<Output = Result<MeResponse, MeFailure>> + Send + 'static {
     blocking(move || {
-        let api = HttpCoordinator::new(&server, Some(token)).map_err(|_| MeFailure::Refused)?;
+        let api = HttpCoordinator::new(&server, Some(token.reveal().to_string()))
+            .map_err(|_| MeFailure::Refused)?;
         api.me().map_err(|e| match e {
             ApiError::Network(_) => MeFailure::Offline,
             _ => MeFailure::Refused,

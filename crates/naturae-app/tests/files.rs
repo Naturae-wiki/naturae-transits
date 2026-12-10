@@ -108,7 +108,7 @@ fn an_app_folder_that_is_a_link_or_open_to_others_is_refused() {
     let why = settings::save(&open, &Settings::default()).unwrap_err();
     assert!(why.to_string().contains("other users"), "{why}");
     assert!(names(&open).is_empty());
-    assert!(matches!(instance::claim(&open, || {}), Err(_)));
+    assert!(instance::claim(&open, || {}).is_err());
 
     // One of ours that others could only read is made private.
     let ours = top.join("ours");
@@ -144,6 +144,6 @@ fn the_lock_is_never_opened_through_a_link() {
     let target = dir.join("target");
     std::fs::write(&target, "kept").unwrap();
     std::os::unix::fs::symlink(&target, dir.join("instance.lock")).unwrap();
-    assert!(matches!(instance::claim(&dir, || {}), Err(_)));
+    assert!(instance::claim(&dir, || {}).is_err());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
 }

@@ -519,3 +519,27 @@ fn how_long_typesetting_takes() {
         );
     }
 }
+
+/// The cap on a formula's length holds for every formula: with no
+/// backslash at all, with one only at its start, and for the plain text
+/// after the last macro.
+#[test]
+fn a_formula_too_long_is_refused_with_or_without_a_backslash() {
+    use naturae_wiki::math::MAX_EXPANDED_BYTES;
+    let macros = Macros::built_in();
+    let long = "x+".repeat(MAX_EXPANDED_BYTES / 2 + 1);
+    for tex in [
+        long.clone(),
+        format!("\\alpha {long}"),
+        format!("{long}\\alpha"),
+        format!("\\alpha {}", "x".repeat(MAX_EXPANDED_BYTES - 4)),
+    ] {
+        let failed = typeset(&tex, false, &macros).unwrap_err();
+        assert!(failed.reason.contains("too long"), "{}", failed.reason);
+        assert!(macros.expand(&tex).is_err());
+    }
+    // Exactly at the cap, a formula is still read.
+    let most = "x".repeat(MAX_EXPANDED_BYTES);
+    assert_eq!(macros.expand(&most).unwrap().len(), MAX_EXPANDED_BYTES);
+    assert!(typeset("x+y", false, &macros).is_ok());
+}

@@ -896,7 +896,10 @@ fn background_priority_is_set() {
         state_dir: folder("priority").join("work"),
     };
     let parts = setup
-        .parts(TOKEN.into(), Share::default())
+        .parts(
+            naturae_app::runner::Token::new(TOKEN.into()),
+            Share::default(),
+        )
         .unwrap_or_else(|e| panic!("{e:?}"));
     let start = parts
         .thread_start
@@ -915,4 +918,27 @@ fn background_priority_is_set() {
     // Only that thread: this one is as it was.
     assert!(matches!(platform::priority(), Some(Priority::Other(_))));
     eprintln!("analysis thread priority: {before:?} -> {after:?}");
+}
+
+/// The token travels in the app's messages, which print with `{:?}` (a
+/// log, a panic): no part of it may show there.
+#[test]
+fn a_message_never_prints_the_token() {
+    let store = Arc::new(MemoryStore::default());
+    store.save(Slot::Volunteer, TOKEN).unwrap();
+    let setup = Setup {
+        server: "http://127.0.0.1:9/".into(),
+        bucket: None,
+        store: store as Arc<dyn TokenStore + Send + Sync>,
+        state_dir: std::env::temp_dir().join("naturae-app-never-made"),
+    };
+    let read = setup.load_token();
+    assert_eq!(read.as_ref().unwrap().as_ref().unwrap().reveal(), TOKEN);
+    let message = Message::Token(read);
+    for printed in [format!("{message:?}"), format!("{message:#?}")] {
+        assert!(!printed.contains(TOKEN), "{printed}");
+        assert!(!printed.contains(&TOKEN[..8]), "{printed}");
+        assert!(!printed.contains("nct_"), "{printed}");
+        assert!(printed.contains("hidden"), "{printed}");
+    }
 }
