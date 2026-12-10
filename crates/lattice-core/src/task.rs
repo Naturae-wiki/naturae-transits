@@ -359,10 +359,9 @@ impl Report {
         }
         let (mut sn, mut st) = (0u128, 0u128);
         for [a, b] in &self.prefix_totals {
+            // N_p = 0 is legitimate: a prefix whose untried set is empty has no
+            // descendants in Redelmeier's tree.
             let a = parse_decimal_u128(a)?;
-            if a == 0 && n_max > split {
-                return Err(bad("a prefix with no animal of size n_max".into()));
-            }
             sn = sn.checked_add(a).ok_or(Error::Overflow)?;
             st = st
                 .checked_add(parse_decimal_u128(b)?)

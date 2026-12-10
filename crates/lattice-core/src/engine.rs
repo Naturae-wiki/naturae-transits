@@ -147,6 +147,13 @@ impl Table {
         Ok(())
     }
 
+    fn row_mut(&mut self, n: usize) -> Result<&mut [u64], Error> {
+        let start = n * self.row_len;
+        self.cells
+            .get_mut(start..start + self.row_len)
+            .ok_or(Error::Internal("table row"))
+    }
+
     fn bump(&mut self, n: usize, t: u32) -> Result<(), Error> {
         let i = n * self.row_len + t as usize;
         let slot = self
@@ -466,7 +473,7 @@ fn run<const D: usize, const PERIM: bool>(
     let n_max = n_max as usize;
     let split = split as usize;
     let end = first.checked_add(count).ok_or(Error::Overflow)?;
-    let bulk = n_max >= 2 && n_max - 1 >= split;
+    let bulk = n_max > split; // the bulk level n_max − 1 is at or below the split
 
     let cap = 1 + 2 * D * n_max;
     let mut stack = vec![0usize; cap];
@@ -568,10 +575,14 @@ fn run<const D: usize, const PERIM: bool>(
                 let p = add::<D>(cells, &nbr, &mut stack, c, top[n]);
                 if PERIM {
                     let mut tsum = 0u64;
+                    let row = table.row_mut(n_max)?;
                     for &u in &stack[..p] {
                         // u is untried, so cnt(u) > 0: t − 1 + free(u).
                         let tl = tc + free::<D>(cells, &nbr, u) - 1;
-                        table.bump(n_max, tl)?;
+                        let slot = row
+                            .get_mut(tl as usize)
+                            .ok_or(Error::Internal("perimeter bound"))?;
+                        *slot = slot.checked_add(1).ok_or(Error::Overflow)?;
                         tsum += u64::from(tl);
                     }
                     acc.perimeter_sum = ck(acc.perimeter_sum, tsum)?;

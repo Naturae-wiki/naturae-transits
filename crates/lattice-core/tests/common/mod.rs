@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 /// animal of size `n` plus one neighbouring cell; animals are identified up to translation
 /// by shifting every coordinate's minimum to 0 and sorting the cells. The perimeter is
 /// recomputed from scratch as the set of empty neighbours.
+#[allow(clippy::needless_range_loop)]
 pub fn brute<const D: usize>(n_max: usize) -> Vec<Vec<u64>> {
     let dirs: Vec<[i32; D]> = (0..2 * D)
         .map(|i| {
@@ -84,8 +85,9 @@ pub fn trim(rows: &[Vec<u64>]) -> Vec<Vec<u64>> {
         .collect()
 }
 
-/// Reads a fixture: lines `index value`, `#` comments. Values may be negative.
-pub fn fixture(name: &str) -> Vec<(u64, i128)> {
+/// Reads a fixture: lines `index value`, `#` comments. Values are kept as decimal
+/// strings (some exceed `i128`) and compared as text.
+pub fn fixture(name: &str) -> Vec<(u64, String)> {
     let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap();
     text.lines()
@@ -93,15 +95,15 @@ pub fn fixture(name: &str) -> Vec<(u64, i128)> {
         .map(|l| {
             let mut it = l.split_whitespace();
             let i = it.next().unwrap().parse().unwrap();
-            let v = it.next().unwrap().parse().unwrap();
+            let v = it.next().unwrap().to_string();
             (i, v)
         })
         .collect()
 }
 
 /// Fixture value at index `i`.
-pub fn at(data: &[(u64, i128)], i: u64) -> Option<i128> {
-    data.iter().find(|(k, _)| *k == i).map(|(_, v)| *v)
+pub fn at(data: &[(u64, String)], i: u64) -> Option<String> {
+    data.iter().find(|(k, _)| *k == i).map(|(_, v)| v.clone())
 }
 
 /// The A338210 rows (fixed polyominoes by site perimeter): row 0 is `[1]`, row `n ≥ 1`
@@ -109,7 +111,7 @@ pub fn at(data: &[(u64, i128)], i: u64) -> Option<i128> {
 pub fn a338210_rows() -> Vec<Vec<u64>> {
     let flat: Vec<u64> = fixture("a338210_sq_perimeter_polynomials_flat.txt")
         .into_iter()
-        .map(|(_, v)| u64::try_from(v).unwrap())
+        .map(|(_, v)| v.parse::<u64>().unwrap())
         .collect();
     let mut rows = vec![flat[..1].to_vec()];
     let mut pos = 1;
