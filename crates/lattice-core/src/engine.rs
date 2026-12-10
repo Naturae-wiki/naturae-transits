@@ -234,6 +234,21 @@ pub fn prefix_cells(lattice: Lattice, k: u32) -> Result<Vec<Vec<Vec<i32>>>, Erro
     Ok(cap)
 }
 
+/// Text form of [`prefix_cells`]: one prefix per line, cells as `x,y[,z[,w]]` separated
+/// by spaces, in the order they were added.
+pub fn prefix_text(prefixes: &[Vec<Vec<i32>>]) -> String {
+    let mut out = String::new();
+    for p in prefixes {
+        let cells: Vec<String> = p
+            .iter()
+            .map(|c| c.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
+            .collect();
+        out.push_str(&cells.join(" "));
+        out.push('\n');
+    }
+    out
+}
+
 /// Enumerates the subtrees of the prefixes `first..first+count` (0-based visit order) of
 /// size `split`, counting every animal of size `split..=n_max` in them by perimeter.
 ///

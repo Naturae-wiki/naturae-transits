@@ -9,6 +9,7 @@
 //!   sum                                             reports on stdin → totals, identity (7), b(r)
 //!   bench <lattice> <n_lo> <n_hi> <reps> [--count-only]   seconds and animals/s, min/median/max
 //!   skew <lattice> <n_max> <k>                      work per prefix subtree
+//!   prefixes <lattice> <k>                          the prefixes of size k in visit order
 //! ```
 //!
 //! No floating point here either: rates and ratios are printed from integer arithmetic.
@@ -109,6 +110,14 @@ fn run(args: &[String]) -> R {
             }
         }
         "sum" => sum_reports()?,
+        "prefixes" => {
+            let l = lat(args.get(1).map(String::as_str).unwrap_or(""))?;
+            let k: u32 = num(args.get(2), "k")?;
+            print!(
+                "{}",
+                lattice_core::engine::prefix_text(&lattice_core::prefix_cells(l, k)?)
+            );
+        }
         "bench" => {
             let l = lat(args.get(1).map(String::as_str).unwrap_or(""))?;
             let lo: u32 = num(args.get(2), "n_lo")?;

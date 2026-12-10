@@ -252,3 +252,32 @@ fn prefix_order_is_pinned_cubic() {
     assert_eq!(second[7..12], vec![vec![0, 1, 0]; 5][..]);
     assert_eq!(second[12..], vec![vec![1, 0, 0]; 3][..]);
 }
+
+/// The full visit order up to size 4 on both lattices, pinned by digest. The text is
+/// one prefix per line, cells as `x,y[,z]` separated by spaces, in the order added.
+/// `cargo run --release -p lattice-core --example lattice -- prefixes sc 4` prints it.
+#[test]
+fn prefix_order_up_to_4_is_pinned() {
+    use sha2::{Digest, Sha256};
+    for (lat, want_len, want) in [
+        (
+            Lattice::Sq,
+            19,
+            "5a6897eb81e532c1f21cf68551aa26713be42c25e7ab524de688ddf4e8de017f",
+        ),
+        (
+            Lattice::Sc,
+            86,
+            "309138db1f0f4775e3c1c53224d0be1004b605efce103a1ead42976b4bd115f3",
+        ),
+    ] {
+        let p = prefix_cells(lat, 4).unwrap();
+        assert_eq!(p.len(), want_len);
+        let text = lattice_core::engine::prefix_text(&p);
+        let d: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(d, want, "{lat:?}\n{text}");
+    }
+}
