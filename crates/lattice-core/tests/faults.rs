@@ -28,6 +28,7 @@ use lattice_core::plan::{Plan, PlanParams};
 use lattice_core::series::{
     mean_cluster_coefficient, mean_cluster_coefficient_with_count, next_count,
 };
+use lattice_core::task::max_count;
 use lattice_core::{ALGORITHM, Lattice, Report, Row, Status, Task, enumerate, run_range, run_task};
 use sha2::{Digest, Sha256};
 
@@ -610,9 +611,13 @@ fn faults() -> Vec<Fault> {
             "task list: overlapping ranges (honest reports)",
             Box::new(|c: &Ctx| {
                 let mut subs = honest_subs(c);
+                // One prefix earlier; one longer if the report-size cap allows, else the
+                // same length (then the range also leaves its last prefix uncovered).
                 let mut t = c.tasks[c.j].clone();
                 t.input.first -= 1;
-                t.input.count += 1;
+                if t.input.count < max_count(&t.params) {
+                    t.input.count += 1;
+                }
                 subs[c.j] = sub_of(&t, &run_task(&t).unwrap());
                 subs
             }),
