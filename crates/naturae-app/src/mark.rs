@@ -100,6 +100,42 @@ struct Symbol {
 
 static SYMBOL: LazyLock<Symbol> = LazyLock::new(|| parse(SVG));
 
+/// One filled circle of the mark at rest, in the symbol's 64 x 64 box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Disc {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    /// The core's own colour; `None` for a dot, which takes the colour of
+    /// whoever draws it.
+    pub color: Option<Color>,
+    pub opacity: f32,
+}
+
+/// The mark at rest, back to front, for drawings made outside a window
+/// (the app icon, examples/icon.rs): the same circles the canvas draws.
+pub fn at_rest() -> Vec<Disc> {
+    let symbol = &*SYMBOL;
+    let dots = symbol.dots.iter().map(|d| Disc {
+        x: d.x,
+        y: d.y,
+        r: d.r,
+        color: None,
+        opacity: d.opacity,
+    });
+    let core = symbol.core.iter().map(|ring| Disc {
+        x: symbol.centre.x,
+        y: symbol.centre.y,
+        r: ring.r,
+        color: Some(Color {
+            a: 1.0,
+            ..ring.color
+        }),
+        opacity: ring.color.a,
+    });
+    dots.chain(core).collect()
+}
+
 /// Reads the `#small` symbol out of the SVG text. The file is ours and
 /// simple, so plain string search is enough.
 fn parse(svg: &str) -> Symbol {

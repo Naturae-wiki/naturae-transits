@@ -1,0 +1,100 @@
+# The desktop app
+
+`crates/naturae-app` is the volunteer program in a window: the same work loop as `naturae-transits work`, drawn with iced. This page says how to run it, how to try it against a test site, how to build and package it on a Mac, where it keeps its files and how to remove all of it. Paths are relative to the repository.
+
+Nothing here is published. There is no download, no notarised build and no update channel; the packages below are for this computer.
+
+## Two builds
+
+| Build | How | What it talks to |
+| --- | --- | --- |
+| The app | `cargo build --release -p naturae-app` | naturae.wiki, the public TESS bucket and this computer's keychain item (the command line's own). It has no option to name another site. |
+| The demo build | the same with `--features e2e` | Only a site and a bucket on this computer: `--server`, `--bucket`, `--token-file` and `--state-dir` are all required and must be loopback addresses and plain files. Its window says "test site". It never opens the keychain. |
+
+Starting the first one is real use: it reads the keychain and asks naturae.wiki for work. To look at the app without that, use the demo.
+
+## Run
+
+```sh
+cargo run --release -p naturae-app                 # the app
+cargo run --release -p naturae-app -- --theme day  # in the day theme
+```
+
+Pictures of single screens, with no network and no window left open, come from recorded states: `naturae-app --screenshot OUT.png --fixture STATE` (the states are named in `crates/naturae-app/src/fixtures.rs`; the options are at the top of `crates/naturae-app/src/main.rs`).
+
+## Demo
+
+```sh
+tools/e2e/app-demo.sh <site-checkout>
+```
+
+It builds the demo build in `target/demo`, starts the real site on a throwaway database with a fake bucket, links a computer and opens the app against it; closing the window ends it and drops everything. It needs a local Postgres. `tools/e2e/README.md` has the details, and `E2E_DEMO_APP=<program>` runs another program (a packaged demo build, for one) in place of the one it builds.
+
+## Build and test
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p naturae-app
+```
+
+The tests use no network, no keychain and no window.
+
+## Package (macOS)
+
+```sh
+cargo install cargo-packager --locked --version 0.11.8   # once
+tools/package/macos.sh               # target/package/plain/bundle/
+tools/package/macos.sh --test-site   # target/package/test-site/bundle/
+```
+
+The script redraws the icon, builds the release program in a target folder of its own, lets cargo-packager assemble the `.app` from `crates/naturae-app/Packager.toml`, signs it ad hoc, checks the signature and packs a `.dmg`. It prints the two paths. It starts nothing and installs nothing, and `target/` is not tracked by git.
+
+| | The app | The demo build |
+| --- | --- | --- |
+| Bundle | `Naturae.app` | `Naturae (test site).app` |
+| Identifier | `wiki.naturae.desktop` | `wiki.naturae.desktop.e2e` |
+| Disk image | `Naturae-<version>-arm64.dmg` | `Naturae-test-site-<version>-arm64.dmg` |
+
+What is in the bundle: the program (`Contents/MacOS/naturae-app`; fonts and the brand mark are inside it), the icon, and `Contents/Resources/licenses/` with the project's licence, the licence of each font (Newsreader, Hanken Grotesk, JetBrains Mono, STIX Two Math) and `THIRD-PARTY-CRATES.txt`, the name, version and licence of every Rust library built in.
+
+Things to know:
+
+- **The signature is ad hoc** (`codesign -s -`). It carries no identity: the bundle runs on the Mac that built it, and another Mac's Gatekeeper refuses it. A Developer ID signature and notarisation wait for the owner (plan, D11).
+- **Apple silicon only.** The program is built for the Mac it is built on; there is no universal build yet. The minimum system is macOS 11.
+- **The name, identifier and version** in `Packager.toml` are checked against the program's own constants by `crates/naturae-app/tests/packaging.rs`. The identifier does not follow the name: macOS ties the keychain's permission and login items to it.
+- **Two steps are the script's, not cargo-packager's.** Its signing step always asks Apple's timestamp server, and its `.dmg` step arranges the window by scripting Finder; the script signs with `codesign` and packs with `hdiutil` instead, so the disk image has the app and a link to Applications but no arranged background.
+- **The program should not name this computer's folders.** The script replaces the home folder and the checkout in every path the compiler records. Two paths are still inside: `crates/naturae-app/src/fixtures.rs` compiles in where the checkout's light-curve fixture is (for `--screenshot`), which also means that option only works where the program was built.
+- **The list of Rust libraries gives each licence's name, not its text.** A release for other people needs the texts as well.
+
+To check a package without starting it:
+
+```sh
+codesign --verify --deep --strict --verbose=2 target/package/plain/bundle/Naturae.app
+plutil -lint target/package/plain/bundle/Naturae.app/Contents/Info.plist
+otool -L target/package/plain/bundle/Naturae.app/Contents/MacOS/naturae-app
+hdiutil attach -readonly -nobrowse target/package/plain/bundle/Naturae-0.1.0-arm64.dmg   # then look, then: hdiutil detach <mount point>
+```
+
+### The icon
+
+`tools/package/icon.sh` draws it from the brand mark (`crates/naturae-app/assets/mark.svg`, the site's small symbol) with `crates/naturae-app/examples/icon.rs`: the mark at rest, in the night theme's colours, on a rounded square of the night background. It writes `crates/naturae-app/assets/icon/` (`icon.icns`, `icon-1024.png`, and the menu-bar template images `tray-template.png` and `tray-template@2x.png`) and the sheet `docs/design/prototype/icon/preview.png`. Those files are tracked; run the script again after the mark changes and commit the result. The template images are not used yet: the app has no menu-bar icon.
+
+## Where files go
+
+On macOS, under `~/Library/Application Support/wiki.Naturae.naturae-transits/`:
+
+| Folder | What | Whose |
+| --- | --- | --- |
+| `work/` | the star in hand, results not sent yet, downloaded light curves (deleted after each analysis) | shared with the command line; the app writes nothing of its own here |
+| `app/` | `settings.json`, `history.jsonl` | the app's |
+
+The computer's token is in the keychain, service `wiki.naturae.compute`, shared with the command line. The demo build keeps everything in the folders it is given and its token in a file.
+
+## Remove everything
+
+1. In the app, *This computer* → disconnect (or `naturae-transits unlink`): the site forgets the computer and the token leaves the keychain. The account page of the site lists the computers and can remove one too.
+2. Quit the app and delete it (the `.app`, wherever it was put, and the `.dmg`).
+3. Delete `~/Library/Application Support/wiki.Naturae.naturae-transits/`.
+4. If step 1 was skipped, delete the item `wiki.naturae.compute` in Keychain Access.
+5. For the build folders: `rm -rf target/package` (and `target/demo` for the demo). `cargo uninstall cargo-packager` removes the packager.
