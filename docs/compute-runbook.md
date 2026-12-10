@@ -295,41 +295,36 @@ Move on when all three are true.
 
 ### Stage 2. Verifier only
 
-Only the verifier's account is on both lists. If you can, put one more account on `NATURAE_COMPUTE_ACCOUNTS` too (see the note below the checklist).
+Only the verifier's account is on both lists.
+
+**The verifier's account runs only `work --verifier`. It never links a volunteer computer.** The site never lets a verifier check a star that its own account has already sent as a copy (from any of its computers). So if the only verifier account also sends copies from a volunteer computer, every star of that account that needs a check (stars with signals, and the sampled ones) stays `verifying` for ever: no other verifier can take it. If one person wants to be both a tester and the verifier, they need a second account for the volunteer computer.
+
+What `work --verifier` does: it asks for a check first. When there is none, the site gives it an ordinary open star, and the verifier's result finishes that star alone, as a trusted copy (outcome `trusted`), with no second copy. So in stage 2, with one account, `work --verifier` is all you need: each star of a campaign with `copies: 2` is finished by the verifier alone. Those stars give no agreement data, which is fine for this stage.
 
 1. Set the three variables of section 1 (the same id in `ACCOUNTS` and `VERIFIERS`). Restart. Do the checks of section 1.
-2. On the verifier's Mac, build the program (see `docs/volunteer-quickstart.md`) and link twice. Type the code by hand into `https://naturae.wiki/link`:
+2. On the verifier's Mac, build the program (see `docs/volunteer-quickstart.md`) and link it once, as a verifier. Type the code by hand into `https://naturae.wiki/link`:
 
 ```bash
 naturae-transits link --verifier --name "verifier"
-naturae-transits link --name "volunteer"
 ```
 
 3. Upload the first campaign and start working:
 
 ```bash
 naturae-transits campaign upload validation/campaigns/known-planets-test-1.json
-naturae-transits work --jobs 1
+naturae-transits work --verifier
 ```
 
-4. In a second terminal, run the verifier's part now and then. It takes the tasks that wait for a verifier:
-
-```bash
-naturae-transits work --verifier --no-wait
-```
-
-5. Let it run for a day. Watch section 5.
+4. Let it run for a day. Watch section 5.
 
 Checklist:
 
 - [ ] 100 tasks are `done` in `known-planets-test-1`, none `disputed`.
 - [ ] No error in the site's `compute` log lines.
-- [ ] `/account` lists the two computers (the verifier one and the volunteer one).
-- [ ] The account export (`/api/v1/me/export`, signed in) has them under `compute`, `computers`.
+- [ ] `/account` lists the verifier computer.
+- [ ] The account export (`/api/v1/me/export`, signed in) has it under `compute`, `computers`.
 
 Move on when all four are true.
-
-**Note: one account cannot finish copies of 2.** The site never gives two copies of one star to the same account, and the verifier's account cannot check a star it has already searched itself. So with `copies: 2` and a single account, a star stays `open` after its first result. That was not in the plan, which assumed one account. To reach 100 tasks, add one more account (a tester you trust, with a volunteer computer) to `NATURAE_COMPUTE_ACCOUNTS` at this stage, or build a separate stage-2 campaign with `--copies 1` and accept that stars with signals, and sampled ones, will wait in `verifying` for a verifier that is not the account that searched them. Decide this before you start; do not change `copies` of a campaign that is already uploaded.
 
 ### Stage 3. Closed test
 
@@ -338,6 +333,13 @@ Move on when all four are true.
 3. Each tester runs `naturae-transits link`, then `naturae-transits work`. Ask for testers on at least three platforms among macOS arm64, Linux x86_64 and Windows x86_64.
 4. Campaigns use `copies: 2`, so every star is computed twice on different accounts, usually on different machines.
 5. Watch section 5 every day. Keep a list of what you find.
+6. Do not leave `work --verifier` running all the time in this stage. Each open star it takes is finished alone as a trusted copy, and that star then gives no pair of copies for the agreement rate. Run it now and then, for example once a day, so that it takes the tasks waiting in `verifying` and ends:
+
+```bash
+naturae-transits work --verifier --no-wait --max-tasks <n>
+```
+
+`--no-wait` ends the run when the site has no star to give; it does not end it while open stars remain, because the site gives open stars to a verifier too. So set `<n>` to the number of `verifying` tasks (progress query of section 5). The site gives checks first, so those `<n>` results are checks as long as there are checks to give.
 
 Checklist:
 
@@ -448,6 +450,6 @@ Know these before you widen the test. None is a reason to stop the closed test, 
 Things only the owner can do. Put each on your own list:
 
 - [ ] Stage 1: review and merge the site branch; confirm `compute: off` after the deploy.
-- [ ] Stage 2: set the three variables on the server, restart, read the log line, do the checks of section 1, link the verifier's computers and upload the first campaign.
+- [ ] Stage 2: set the three variables on the server, restart, read the log line, do the checks of section 1, link the verifier's computer (verifier scope only) and upload the first campaign.
 - [ ] Stage 3: choose up to five testers, collect their account ids, add them, restart, send them the build and `docs/volunteer-quickstart.md`, and give the go or no-go.
 - [ ] Before each restart: re-read the three variable names.
