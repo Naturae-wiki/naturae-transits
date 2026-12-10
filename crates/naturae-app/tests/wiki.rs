@@ -133,6 +133,8 @@ impl Run {
             computer_name: Some("Test laptop".into()),
             background: naturae_app::app::Background::Off,
             rehearsal: Vec::new(),
+            login: naturae_app::login::Login::none(),
+            hidden: false,
         };
         let (tx, rx) = channel();
         let (app, task) = App::boot(options);
@@ -561,6 +563,8 @@ fn computing_screens_unchanged() {
             computer_name: None,
             background: naturae_app::app::Background::Off,
             rehearsal: Vec::new(),
+            login: naturae_app::login::Login::none(),
+            hidden: false,
         });
         assert_eq!(app.group(), Group::Compute, "{state}");
         assert_eq!(app.screen, Screen::Now, "{state}");
@@ -1108,6 +1112,8 @@ fn now_of(state: &str, recording: &Recording) -> App {
         computer_name: None,
         background: naturae_app::app::Background::Off,
         rehearsal: Vec::new(),
+        login: naturae_app::login::Login::none(),
+        hidden: false,
     });
     app
 }

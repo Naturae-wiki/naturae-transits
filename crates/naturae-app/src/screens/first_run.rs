@@ -11,6 +11,7 @@ use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{Alignment, Background, Color, Fill, Padding};
 
 use crate::app::{App, Message};
+use crate::login::Login;
 use crate::mark::mark;
 use crate::model::{CodeShown, Connecting, FirstRun, LinkFailure};
 use crate::style::{MONO, SANS_MEDIUM, SERIF, Tokens};
@@ -33,7 +34,7 @@ pub fn view<'a>(app: &'a App, connecting: &'a Connecting, t: &'static Tokens) ->
         ]
         .into(),
         FirstRun::Code(code) => code_shown(app, connecting, code, t),
-        FirstRun::Done { label } => done(connecting, label.as_deref(), t),
+        FirstRun::Done { label } => done(connecting, label.as_deref(), app.login(), t),
         FirstRun::Failed(failure) => failed(failure, demo, t),
     };
     container(
@@ -179,8 +180,15 @@ fn code_shown<'a>(
     .into()
 }
 
-fn done<'a>(connecting: &'a Connecting, label: Option<&str>, t: &'static Tokens) -> El<'a> {
+fn done<'a>(
+    connecting: &'a Connecting,
+    label: Option<&str>,
+    login: &Login,
+    t: &'static Tokens,
+) -> El<'a> {
     let on = connecting.start_at_login;
+    // A build that cannot start at login says why, and its box is still.
+    let refused = login.note();
     // A box drawn here, in the app's own colours: a square, filled when
     // ticked. The whole line is the button.
     let tick =
@@ -204,14 +212,19 @@ fn done<'a>(connecting: &'a Connecting, label: Option<&str>, t: &'static Tokens)
             ..container::Style::default()
         });
     let login = button(
-        row![tick, text(words::start_at_login()).size(14).color(t.strong)]
-            .spacing(10)
-            .align_y(Alignment::Center),
+        row![
+            tick,
+            text(words::start_at_login())
+                .size(14)
+                .color(if refused.is_some() { t.soft } else { t.strong })
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
     )
     .padding(0)
-    .on_press(Message::StartAtLogin(!on))
+    .on_press_maybe(refused.is_none().then_some(Message::StartAtLogin(!on)))
     .style(|_, _| button::Style::default());
-    column![
+    let mut body = column![
         heading(words::connected(label), t),
         space().height(14),
         text(words::NOTHING_YET).size(15).color(t.soft),
@@ -219,15 +232,18 @@ fn done<'a>(connecting: &'a Connecting, label: Option<&str>, t: &'static Tokens)
         uses(t),
         space().height(22),
         login,
-        space().height(5),
-        container(note(words::LOGIN_NOTE, t)).padding(Padding {
-            left: 28.0,
-            ..Padding::ZERO
-        }),
-        space().height(24),
-        primary(words::START, Message::StartWorking, t),
-    ]
-    .into()
+    ];
+    if let Some(why) = refused {
+        body = body
+            .push(space().height(5))
+            .push(container(note(why, t)).padding(Padding {
+                left: 28.0,
+                ..Padding::ZERO
+            }));
+    }
+    body.push(space().height(24))
+        .push(primary(words::START, Message::StartWorking, t))
+        .into()
 }
 
 fn failed<'a>(failure: &LinkFailure, demo: bool, t: &'static Tokens) -> El<'a> {

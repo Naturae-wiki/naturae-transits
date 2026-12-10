@@ -491,8 +491,6 @@ pub mod first_run {
     /// What every signal comes with, also before the first star.
     pub const NOT_A_PLANET: &str = "A signal is not a planet: most are stars eclipsing each \
                                     other, spots, or noise of the telescope.";
-    /// The box does nothing yet, and says so.
-    pub const LOGIN_NOTE: &str = "Not in this version yet: ticking it changes nothing for now.";
 
     /// What the app does, in three sentences.
     pub fn what_it_does(demo: bool) -> [String; 3] {
@@ -660,6 +658,25 @@ pub mod computer {
                              is kept on this computer only.";
 
     pub const WORK: &str = "Work";
+    pub const LOGIN: &str = "Start at login";
+    pub const LOGIN_ABOUT: &str = "Started at login, it opens no window: only its icon. \
+                                   Off unless you turn it on.";
+    /// A test build never installs itself.
+    pub const LOGIN_DEMO: &str = "The demo build never starts at login.";
+    pub const LOGIN_NO_WAY: &str = "This computer gives no way to start it at login.";
+
+    /// macOS runs a downloaded app from a copy of its own until it is moved.
+    pub fn login_moved() -> String {
+        format!(
+            "Move {} to the Applications folder and open it from there first.",
+            crate::brand::PRODUCT_NAME
+        )
+    }
+
+    pub fn login_failed(why: &str) -> String {
+        format!("The start at login could not be changed: {why}")
+    }
+
     pub const NETWORK: &str = "Network";
     pub const WHEN: &str = "When to work";
 

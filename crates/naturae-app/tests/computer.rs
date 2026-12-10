@@ -448,6 +448,8 @@ impl Run {
             computer_name: Some("Test laptop".into()),
             background: naturae_app::app::Background::Off,
             rehearsal: Vec::new(),
+            login: naturae_app::login::Login::none(),
+            hidden: false,
         };
         let (tx, rx) = channel();
         let (mut app, task) = App::boot(options);

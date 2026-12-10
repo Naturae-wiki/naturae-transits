@@ -221,6 +221,8 @@ fn history_never_written_inside_the_state_folder() {
         computer_name: Some("Test laptop".into()),
         background: naturae_app::app::Background::Off,
         rehearsal: Vec::new(),
+        login: naturae_app::login::Login::none(),
+        hidden: false,
     };
     let (mut app, _task) = App::boot(options);
     for (_, event) in recorded() {

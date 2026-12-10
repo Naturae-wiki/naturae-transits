@@ -25,6 +25,7 @@ use transit_protocol::MeResponse;
 
 use crate::brand::PRODUCT_NAME;
 use crate::history::{self, History};
+use crate::login::Login;
 use crate::mark;
 use crate::model::{CapAction, RuleAction};
 use crate::model::{Curves, FirstRun, LinkFailure, Model, Status};
@@ -189,6 +190,12 @@ pub struct Options {
     /// The demo build's rehearsal: each step, and the seconds after the
     /// start at which it is done.
     pub rehearsal: Vec<(u64, Rehearse)>,
+    /// This computer's "start at login". `main.rs` hands in the real one;
+    /// tests hand in one of a temporary home folder, or none.
+    pub login: Login,
+    /// Started at login (`--background`): no window, only the icon. A
+    /// system that shows no icon gets the window all the same.
+    pub hidden: bool,
 }
 
 pub struct App {
@@ -229,6 +236,11 @@ pub struct App {
     /// once, that the app keeps working behind the icon.
     panel: Option<window::Id>,
     panel_focused: bool,
+    /// This computer's "start at login", what the system said of it last,
+    /// and why the last change did not work.
+    login: Login,
+    login_on: bool,
+    login_failed: Option<String>,
     panel_notice: bool,
     /// A picture of the panel is being made.
     panel_picture: bool,
@@ -357,6 +369,8 @@ pub enum Message {
     /// A page was asked of the browser; `false` when it could not open.
     PageOpened(bool),
     StartAtLogin(bool),
+    /// The switch of "This computer": start at login, or no longer.
+    LoginItem(bool),
     /// "Start working", at the end of the first run.
     StartWorking,
     /// "Connect again", when the site no longer knows this computer.
@@ -629,6 +643,11 @@ impl App {
                 start: options.launched,
             },
         };
+        // Started at login: no window until it is asked for at the icon.
+        let hidden = options.hidden
+            && matches!(options.background, Background::Tray | Background::Assumed)
+            && screenshot.is_none()
+            && tour.is_none();
         let (main, open) = window::open(if panel_picture {
             window::Settings {
                 visible: false,
@@ -643,7 +662,25 @@ impl App {
                 ..window_settings()
             }
         });
-        let mut tasks = vec![open.map(Message::Opened)];
+        let (main, mut tasks) = if hidden {
+            (None, Vec::new())
+        } else {
+            (Some(main), vec![open.map(Message::Opened)])
+        };
+        // A demo build never installs itself, whatever it was handed.
+        let login = if options.demo && options.login.can_change() {
+            Login::demo()
+        } else {
+            options.login
+        };
+        if login.stale() {
+            // The app was moved since the switch was turned: the entry
+            // names it where it is now.
+            if let Err(why) = login.set(true) {
+                eprintln!("the start at login still names the old place: {why}");
+            }
+        }
+        let login_on = login.enabled();
         let writes = runner::Writes::default();
         let shutdown = runner::Shutdown::new(writes.clone());
         if !options.rehearsal.is_empty() {
@@ -695,7 +732,10 @@ impl App {
             shutdown,
             tray,
             tray_step: 0,
-            main: Some(main),
+            main,
+            login,
+            login_on,
+            login_failed: None,
             panel: None,
             panel_focused: false,
             panel_notice,
@@ -1455,6 +1495,27 @@ impl App {
         }
     }
 
+    /// This computer's "start at login", for the screens.
+    pub fn login(&self) -> &Login {
+        &self.login
+    }
+
+    /// Whether the app starts at login, as last read back from the system.
+    pub fn starts_at_login(&self) -> bool {
+        self.login_on
+    }
+
+    /// Why the last change of the start at login did not work.
+    pub fn login_failure(&self) -> Option<&str> {
+        self.login_failed.as_deref()
+    }
+
+    /// Asks the system, then shows what the system says.
+    fn set_login_item(&mut self, on: bool) {
+        self.login_failed = self.login.set(on).err();
+        self.login_on = self.login.enabled();
+    }
+
     /// Shows the main window: opens it, or brings it to the front.
     fn show_window(&mut self) -> Task<Message> {
         self.leaving = false;
@@ -1834,7 +1895,12 @@ impl App {
                     self.model.browser_failed();
                 }
             }
-            Message::StartAtLogin(on) => self.model.set_start_at_login(on),
+            Message::StartAtLogin(on) => {
+                // The box of the first run: only a wish until "Start
+                // working", and never one in a build that cannot keep it.
+                self.model.set_start_at_login(on && self.login.can_change());
+            }
+            Message::LoginItem(on) => self.set_login_item(on),
             Message::StartWorking => {
                 // Only from "connected": the token saved by the link (or by
                 // the command line) is read, and the work starts with it.
@@ -1843,6 +1909,14 @@ impl App {
                     Some(FirstRun::Done { .. })
                 );
                 if done && self.control.is_none() {
+                    if self
+                        .model
+                        .connecting
+                        .as_ref()
+                        .is_some_and(|c| c.start_at_login)
+                    {
+                        self.set_login_item(true);
+                    }
                     return self.load_token();
                 }
             }
@@ -2160,6 +2234,15 @@ impl App {
                             Tray::Absent
                         }
                     };
+                }
+                if self.main.is_none() {
+                    // Started at login, without a window.
+                    if self.has_icon() {
+                        background::dock(false);
+                    } else if matches!(self.tray, Tray::Absent) {
+                        // No icon to ask at: the window, then.
+                        return self.show_window();
+                    }
                 }
             }
             Message::Show => return self.show_window(),

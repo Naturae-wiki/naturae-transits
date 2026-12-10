@@ -160,6 +160,13 @@ impl Run {
             computer_name: Some("Test laptop".into()),
             background: naturae_app::app::Background::Off,
             rehearsal: Vec::new(),
+            // A home folder of this run: never this computer's own.
+            login: naturae_app::login::Login::at(
+                naturae_app::login::Kind::LaunchAgent,
+                &dir.join("home"),
+                std::path::Path::new("/Applications/Naturae.app/Contents/MacOS/naturae-app"),
+            ),
+            hidden: false,
         };
         let (tx, rx) = channel();
         let (app, task) = App::boot(options);
@@ -484,6 +491,35 @@ fn work_does_not_start_before_the_click() {
 
     run.send(Message::StartWorking);
     run.until("the work", |r| r.app.is_working() && r.seen(CLAIM) > 0);
+    // The box was left unticked (D14): nothing starts at login.
+    assert!(!run.app.starts_at_login());
+    assert!(!run.dir.join("home").exists());
+}
+
+/// The box of the last step is only a wish until "Start working"; then
+/// the system is asked.
+#[test]
+fn the_ticked_box_starts_the_app_at_login_from_the_click_on() {
+    let mut run = Run::boot(vec![code("WDJB-MJHT", 600)], vec![granted()], None);
+    run.at_welcome();
+    run.send(Message::Connect);
+    run.until("connected", |r| {
+        matches!(r.stage(), Some(FirstRun::Done { .. }))
+    });
+    let agent = run
+        .dir
+        .join("home/Library/LaunchAgents/wiki.naturae.desktop.plist");
+    run.send(Message::StartAtLogin(true));
+    assert!(run.app.model.connecting.as_ref().unwrap().start_at_login);
+    assert!(!agent.exists() && !run.app.starts_at_login());
+
+    run.send(Message::StartWorking);
+    assert!(agent.is_file() && run.app.starts_at_login());
+    assert!(
+        std::fs::read_to_string(&agent)
+            .unwrap()
+            .contains("--background")
+    );
 }
 
 /// A computer the site no longer knows: "Connect again" deletes its token

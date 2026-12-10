@@ -21,6 +21,7 @@ use iced::futures::StreamExt;
 use iced::{Point, Size};
 use naturae_app::app::{App, Background, Message, Options, Start};
 use naturae_app::fixtures::{self, Recording};
+use naturae_app::login::{Kind, Login};
 use naturae_app::model::Status;
 use naturae_app::platform::background::Wake;
 use naturae_app::runner::{Outside, Setup, Stopped};
@@ -73,6 +74,18 @@ struct Run {
 
 impl Run {
     fn boot(name: &str, background: Background) -> Self {
+        Self::boot_with(name, background, Login::none(), false, false)
+    }
+
+    /// As [`Run::boot`], with this "start at login", started at login or
+    /// not, as the demo build or not.
+    fn boot_with(
+        name: &str,
+        background: Background,
+        login: Login,
+        hidden: bool,
+        demo: bool,
+    ) -> Self {
         let dir = folder(name);
         let stub = Stub::start_sequences(HashMap::from([(
             "/api/v1/compute/tasks/claim".to_string(),
@@ -93,7 +106,7 @@ impl Run {
             size: None,
             launched: start,
             offset: UtcOffset::UTC,
-            demo: false,
+            demo,
             outside: Outside {
                 opener: Arc::new(|_: &str| Ok(())),
                 pace: Arc::new(|_: Duration, _: &AtomicBool| {}),
@@ -103,6 +116,8 @@ impl Run {
             computer_name: Some("Test laptop".into()),
             background,
             rehearsal: Vec::new(),
+            login,
+            hidden,
         };
         let (tx, rx) = channel();
         let (app, task) = App::boot(options);
@@ -193,6 +208,81 @@ fn click() -> tray::Event {
         height: 66.0,
         cursor: (1840.0, 30.0),
     })
+}
+
+// ------------------------------------------------------- start at login
+
+/// A home folder of the test, and the program a bundle would name.
+fn login_in(name: &str) -> (PathBuf, Login) {
+    let home = folder(name).join("home");
+    let program = std::path::Path::new("/Applications/Naturae.app/Contents/MacOS/naturae-app");
+    let login = Login::at(Kind::LaunchAgent, &home, program);
+    (login.file().unwrap(), login)
+}
+
+#[test]
+fn started_at_login_there_is_no_window_until_it_is_asked_for() {
+    let mut run = Run::boot_with("hidden", Background::Assumed, Login::none(), true, false);
+    assert!(run.app.main_window().is_none());
+    // The work starts all the same.
+    run.waiting_after(1);
+    assert!(run.app.is_working() && run.app.main_window().is_none());
+    run.tray(tray::Event::Open);
+    assert!(run.app.main_window().is_some());
+
+    // Without an icon there would be no way to the window: it opens.
+    let run = Run::boot_with(
+        "hidden-no-icon",
+        Background::NoTray,
+        Login::none(),
+        true,
+        false,
+    );
+    assert!(run.app.main_window().is_some());
+}
+
+#[test]
+fn the_switch_asks_the_system_and_shows_what_it_says() {
+    let (file, login) = login_in("login-switch");
+    let mut run = Run::boot_with("login-switch-app", Background::Assumed, login, false, false);
+    // Off by default (D14): nothing was written.
+    assert!(!run.app.starts_at_login() && !file.exists());
+
+    run.send(Message::LoginItem(true));
+    assert!(run.app.starts_at_login() && file.is_file());
+    assert!(run.app.login_failure().is_none());
+    run.send(Message::LoginItem(false));
+    assert!(!run.app.starts_at_login() && !file.exists());
+
+    // A folder that cannot be written: the switch stays off and says so.
+    std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).unwrap();
+    std::fs::write(file.parent().unwrap().parent().unwrap(), "in the way").unwrap();
+    run.send(Message::LoginItem(true));
+    assert!(!run.app.starts_at_login());
+    assert!(run.app.login_failure().is_some());
+}
+
+#[test]
+fn an_app_that_was_moved_is_named_where_it_is_now() {
+    let (file, login) = login_in("login-moved");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "the entry of the old place").unwrap();
+    let run = Run::boot_with("login-moved-app", Background::Assumed, login, false, false);
+    assert!(run.app.starts_at_login());
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.contains("/Applications/Naturae.app/"), "{written}");
+}
+
+/// A test build must never install itself at login, whatever it is handed.
+#[test]
+fn the_demo_build_never_installs_itself() {
+    let (file, login) = login_in("login-demo");
+    let mut run = Run::boot_with("login-demo-app", Background::Assumed, login, false, true);
+    assert!(!run.app.login().can_change());
+    assert!(run.app.login().note().unwrap().contains("demo"));
+    run.send(Message::LoginItem(true));
+    assert!(!run.app.starts_at_login());
+    assert!(!file.exists() && !file.parent().unwrap().exists());
 }
 
 #[test]

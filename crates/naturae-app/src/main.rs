@@ -45,11 +45,12 @@ use std::time::Instant;
 
 use naturae_app::app::{App, Background, Options, Rehearse, Start};
 use naturae_app::fixtures::{self, Recording};
+use naturae_app::login::Login;
 use naturae_app::style::{self, Mode};
 use naturae_app::{brand, view};
 use time::UtcOffset;
 
-const USAGE: &str = "usage: naturae-app [--theme night|day]
+const USAGE: &str = "usage: naturae-app [--theme night|day] [--background]
        naturae-app --screenshot OUT.png --fixture STATE [--events FILE.jsonl] [--theme night|day] [--at SECONDS] [--size WxH]
        naturae-app --mark-sheet";
 
@@ -66,6 +67,8 @@ struct Args {
     at: Option<f32>,
     size: Option<iced::Size>,
     mark_sheet: bool,
+    /// Started at login: no window, only the icon.
+    background: bool,
     #[cfg(feature = "e2e")]
     server: Option<String>,
     #[cfg(feature = "e2e")]
@@ -143,6 +146,7 @@ fn parse_args() -> Result<Args, String> {
                 ))?);
             }
             "--mark-sheet" => args.mark_sheet = true,
+            naturae_app::login::BACKGROUND_FLAG => args.background = true,
             #[cfg(feature = "e2e")]
             "--server" => args.server = Some(value("an address")?),
             #[cfg(feature = "e2e")]
@@ -427,6 +431,15 @@ fn main() -> iced::Result {
             Background::Off
         },
         rehearsal: args.rehearsal.clone(),
+        // The demo build never installs itself at login.
+        login: if !background {
+            Login::none()
+        } else if cfg!(feature = "e2e") {
+            Login::demo()
+        } else {
+            Login::real()
+        },
+        hidden: args.background,
     };
     let mut app = iced::daemon(move || App::boot(options.clone()), App::update, view::view)
         .title(App::title)

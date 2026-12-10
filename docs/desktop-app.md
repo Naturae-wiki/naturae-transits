@@ -90,6 +90,18 @@ hdiutil attach -readonly -nobrowse target/package/plain/bundle/Naturae-0.1.0-arm
 
 `tools/package/icon.sh` draws it from the brand mark (`crates/naturae-app/assets/mark.svg`, the site's small symbol) with `crates/naturae-app/examples/icon.rs`: the mark at rest, in the night theme's colours, on a rounded square of the night background. It writes `crates/naturae-app/assets/icon/` (`icon.icns`, `icon-1024.png`, and the menu-bar template images `tray-template.png` and `tray-template@2x.png`) and the sheet `docs/design/prototype/icon/preview.png`. Those files are tracked; run the script again after the mark changes and commit the result. The template images are not used yet: the app has no menu-bar icon.
 
+## Start at login
+
+Off unless asked for: an unticked box at the end of the first run, and a switch under *This computer* → Work. The switch shows what the system says, read back each time.
+
+- **macOS:** one file, `~/Library/LaunchAgents/wiki.naturae.desktop.plist` (keys `Label`, `ProgramArguments`, `RunAtLoad`, `ProcessType`). It names the program inside the bundle where it is when the switch is turned, with `--background`. launchd reads the folder at the next log in; `launchctl` is never called. Turning the switch off deletes the file. If the app is moved, its next start rewrites the file with the new place. An app that macOS runs from a moved copy (opened where it was downloaded) is not installed, and says to move it to Applications first. A signed build should move to `SMAppService`.
+- **Linux:** `~/.config/autostart/wiki.naturae.desktop.desktop` (or under `$XDG_CONFIG_HOME`).
+- **Windows:** a value `wiki.naturae.desktop` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, never `HKLM`.
+
+Started with `--background` the app opens no window, only its icon (and no Dock icon on macOS); where no icon can be shown the window opens. The demo build never installs itself: its box and its switch are still and say so.
+
+Not yet checked by a person: logging out and in with the switch on, then off. The Linux and Windows halves were written without those systems; the Windows one has never been compiled or run, and the Linux one only as far as the file it writes (the tests write it on macOS).
+
 ## Where files go
 
 On macOS, under `~/Library/Application Support/wiki.Naturae.naturae-transits/`:
@@ -104,7 +116,8 @@ The computer's token is in the keychain, service `wiki.naturae.compute`, shared 
 ## Remove everything
 
 1. In the app, *This computer* → disconnect (or `naturae-transits unlink`): the site forgets the computer and the token leaves the keychain. The account page of the site lists the computers and can remove one too.
-2. Quit the app and delete it (the `.app`, wherever it was put, and the `.dmg`).
-3. Delete `~/Library/Application Support/wiki.Naturae.naturae-transits/`.
-4. If step 1 was skipped, delete the item `wiki.naturae.compute` in Keychain Access.
-5. For the build folders: `rm -rf target/package` (and `target/demo` for the demo). `cargo uninstall cargo-packager` removes the packager.
+2. Turn *Start at login* off (or delete `~/Library/LaunchAgents/wiki.naturae.desktop.plist`).
+3. Quit the app and delete it (the `.app`, wherever it was put, and the `.dmg`).
+4. Delete `~/Library/Application Support/wiki.Naturae.naturae-transits/`.
+5. If step 1 was skipped, delete the item `wiki.naturae.compute` in Keychain Access.
+6. For the build folders: `rm -rf target/package` (and `target/demo` for the demo). `cargo uninstall cargo-packager` removes the packager.

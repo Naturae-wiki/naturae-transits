@@ -1,7 +1,7 @@
 //! "This computer": how much of the computer the work may use, the
 //! network limits, the palette, the account, the folders and the versions
-//! (plan, Task 9), and the rules of when to work (Task 10). The start at
-//! login comes with its own task and is not here yet.
+//! (plan, Task 9), the rules of when to work (Task 10) and the start at
+//! login (Task 14).
 
 use std::path::{Path, PathBuf};
 
@@ -199,7 +199,44 @@ fn work<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     if let Some(action @ ("Pause" | "Resume")) = words::action(status) {
         state = state.push(quiet_button(action.into(), false, Message::TogglePause, t));
     }
-    group(c::WORK, vec![stars.into(), state.into()], t)
+    group(c::WORK, vec![stars.into(), state.into(), login(app, t)], t)
+}
+
+/// A chip that cannot be pressed.
+fn still<'a>(words: &'a str, on: bool, t: &'static Tokens) -> El<'a> {
+    container(text(words).size(12.5).color(t.faint))
+        .padding([4, 12])
+        .style(move |_| container::Style {
+            background: on.then(|| Background::from(t.pill)),
+            border: iced::Border {
+                color: t.border,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Start at login: what the system says now, and the two chips. A build
+/// that must not install itself (the demo) shows them still, and says why.
+fn login<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    let on = app.starts_at_login();
+    let refused = app.login().note();
+    let chips = if refused.is_some() {
+        vec![still(c::ON, on, t), still(c::OFF, !on, t)]
+    } else {
+        vec![
+            quiet_button(c::ON.into(), on, Message::LoginItem(true), t),
+            quiet_button(c::OFF.into(), !on, Message::LoginItem(false), t),
+        ]
+    };
+    let mut notes = column![note(c::LOGIN_ABOUT, t)].spacing(2);
+    let said = refused.or(app.login_failure().map(c::login_failed));
+    if let Some(said) = said {
+        notes = notes.push(note(said, t));
+    }
+    column![choice(c::LOGIN, chips, t), notes].spacing(8).into()
 }
 
 /// "On" and "Off", the one in use marked.
