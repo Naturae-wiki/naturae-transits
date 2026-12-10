@@ -133,7 +133,9 @@ fn work_until(w: &World, c: &Computer, extra: &[&str], stage: &str) -> Running {
 /// A verifier uploads a campaign of two copies; two volunteers on different
 /// accounts work it at the same time; stars with nothing to find are done,
 /// stars with signals wait for the verifier; candidates appear only after
-/// the verifier's equal report; the counts of `me` and `stats` match.
+/// the verifier's equal report; the counts of `me`, `status` and the
+/// database match, and the public counts show nothing of the campaign
+/// (an experimental one, the only kind the program uploads).
 #[test]
 #[ignore = "needs the site and a database: run tools/e2e/run.sh"]
 fn e2e_campaign_two_volunteers_and_verifier() {
@@ -280,19 +282,40 @@ fn e2e_campaign_two_volunteers_and_verifier() {
         .expect_stdout("experimental engine: these are not candidates")
         .expect_stdout(&format!("{n} of {n} stars done (experimental)"));
 
+    // What the site stored, read by SQL: every copy and check sent, by
+    // three computers, and every star done.
+    assert_eq!(
+        sql_count("select count(*) from compute_assignments where submitted_at is not null"),
+        (2 * n + k) as u64
+    );
+    assert_eq!(
+        sql_count(
+            "select count(distinct device_id) from compute_assignments \
+             where submitted_at is not null"
+        ),
+        3
+    );
+    assert_eq!(
+        sql_count("select count(*) from compute_tasks where state = 'done'"),
+        n as u64
+    );
+
     // The public counts: no header, no token, and nothing personal in them.
+    // Nothing of an experimental campaign is public, and every campaign the
+    // program can upload is experimental, so the counts stay at zero.
     let stats = http("GET", &w.url("api/v1/compute/stats"), Call::default()).expect(200);
     let json = stats.json();
-    assert_eq!(json["stars_analysed"], n, "{json}");
-    assert_eq!(json["results_24h"], 2 * n + k, "{json}");
-    assert_eq!(json["computers_24h"], 3, "{json}");
-    let campaign = &json["campaigns"][0];
-    assert_eq!(campaign["name"], "e2e-main");
-    assert_eq!(campaign["tasks"], n);
-    assert_eq!(campaign["done"], n);
-    for state in ["open", "verifying", "disputed"] {
-        assert_eq!(campaign[state], 0, "{json}");
-    }
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "campaigns": [],
+            "computers_24h": 0,
+            "results_24h": 0,
+            "stars_analysed": 0,
+        }),
+        "{json}"
+    );
+    assert!(!stats.body.contains("e2e-main"));
     for secret in [&a, &b, &verifier] {
         assert!(!stats.body.contains(&secret.account.to_string()));
         assert!(!stats.body.contains(&secret.id.to_string()));
@@ -1169,8 +1192,9 @@ fn e2e_link_by_code() {
 
 /// A redirect from the bucket is never followed and the star is kept for
 /// later; a file that is not a light curve is fetched once more, then the
-/// star is given back as a bad file; nothing is stored either time, and the
-/// star is still done once the bucket is right.
+/// star is given back as a bad file; nothing is stored either time. The
+/// account that gave it back never gets it again, so the next steps use new
+/// accounts, and the star is still done once the bucket is right.
 #[test]
 #[ignore = "needs the site and a database: run tools/e2e/run.sh"]
 fn e2e_bucket_redirect_and_bad_file() {
@@ -1229,25 +1253,41 @@ fn e2e_bucket_redirect_and_bad_file() {
     assert!(!rows[0].submitted);
     assert_eq!(task_row("e2e-bucket", star.tic).state, "open");
 
-    // The star of another TIC under this star's key: refused the same way.
+    // The site never hands a star back to an account that held it before,
+    // even when the bucket is right again: that account gets no star.
+    run(w.work(&c, &["--once", "--no-wait"]))
+        .expect_code(0)
+        .expect_stderr("no star to search right now");
+    assert_eq!(copies("e2e-bucket", star.tic).len(), 1);
+
+    // The star of another TIC under this star's key: refused the same way,
+    // on a second account.
+    let second = w.volunteer();
     w.bucket
         .put_bytes(&star.key, std::sync::Arc::clone(&quiet(15).bytes));
-    let mut running = Running::spawn(w.work(&c, &["--once"]));
+    let mut running = Running::spawn(w.work(&second, &["--once"]));
     running.wait_line("giving it back");
     running.wait_until("the release", || {
         copies("e2e-bucket", star.tic).iter().all(|c| c.released)
     });
     let text = running.kill();
     assert!(text.stderr.contains("expected TIC"), "{}", text.text());
+    let rows = copies("e2e-bucket", star.tic);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].account, Some(second.account.to_string()));
+    assert_eq!(rows[1].release_reason.as_deref(), Some("bad_file"));
+    assert_eq!(task_row("e2e-bucket", star.tic).state, "open");
 
-    // The bucket is right again: the same volunteer may take the star again.
+    // The bucket is right again: a third account takes the star and does it.
+    let third = w.volunteer();
     w.bucket.put(&star);
-    run(w.work(&c, &["--once"]))
+    run(w.work(&third, &["--once"]))
         .expect_code(0)
         .expect_stderr("sent result for TIC");
     let rows = copies("e2e-bucket", star.tic);
     assert_eq!(rows.len(), 3);
     assert!(rows[2].submitted);
+    assert_eq!(rows[2].account, Some(third.account.to_string()));
     assert_eq!(task_row("e2e-bucket", star.tic).state, "done");
 }
 

@@ -78,7 +78,7 @@ tests, made of the protocol crate and plain HTTP requests.
 
 | Test | What it shows |
 |------|---------------|
-| `e2e_campaign_two_volunteers_and_verifier` | `campaign build` and `upload`; two volunteers on two accounts work the campaign at once; equal digests; stars without signals are done, stars with signals wait for the verifier and are finished by `work --verifier`; candidates exist only after that; `me`, `status` and the public counts agree; `campaign close` |
+| `e2e_campaign_two_volunteers_and_verifier` | `campaign build` and `upload`; two volunteers on two accounts work the campaign at once; equal digests; stars without signals are done, stars with signals wait for the verifier and are finished by `work --verifier`; candidates exist only after that; `me`, `status` and the database agree; the public counts show nothing of the (experimental) campaign; `campaign close` |
 | `e2e_same_account_never_two_copies` | two computers of one account never hold or send two copies of one star |
 | `e2e_killed_volunteer_resumes` | SIGKILL after the claim, after the download and after the analysis: the next start goes on from what was saved, downloads nothing twice and sends the saved result without computing it again |
 | `e2e_forged_result_is_outvoted` | an invented signal in a report that passes every check: a third copy is asked for and the forger is outvoted; also the refusals on the way (wrong digest, stray signal, another computer's assignment, a second different result) |
@@ -90,7 +90,7 @@ tests, made of the protocol crate and plain HTTP requests.
 | `e2e_plain_build_refuses_server_and_bucket` | the build without the `e2e` feature has no `--server` and no `--bucket` |
 | `e2e_sampled_task_goes_to_verifier` | a sampled task goes to the verifier even with nothing found |
 | `e2e_link_by_code` | `link` with the real device-code flow (approved by SQL), the token file, `status`; a verifier link approved by an account that is not listed is refused |
-| `e2e_bucket_redirect_and_bad_file` | a redirect from the bucket is not followed; a file that is not the star's light curve is fetched once more, then the star is given back as a bad file |
+| `e2e_bucket_redirect_and_bad_file` | a redirect from the bucket is not followed; a file that is not the star's light curve is fetched once more, then the star is given back as a bad file; the account that gave it back never gets it again, so another account takes it |
 | `e2e_engine_mismatch_exits_3` | a campaign for another engine ends `work` with exit code 3; protocol versions (426) and tokens (401) |
 
 ## What it does not exercise
