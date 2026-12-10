@@ -30,11 +30,19 @@ use crate::history::{self, History};
 use crate::model::{LinkFailure, Model};
 use crate::preview::{self, StarCurves};
 
-/// The recorded run, as the repository holds it.
-pub const EVENTS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/events/three-stars.jsonl"
-);
+/// The recorded run, as the repository holds it, from this crate's folder.
+pub const EVENTS: &str = "tests/fixtures/events/three-stars.jsonl";
+
+/// A file of the repository, named from this crate's folder. Cargo names
+/// the folder when it runs the program or a test; started by hand, the
+/// program is taken to be at the top of the repository. The folder is not
+/// compiled in, so a packaged program carries no path of the computer it
+/// was built on.
+pub fn repo_file(from_crate: &str) -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| "crates/naturae-app".into(), std::path::PathBuf::from)
+        .join(from_crate)
+}
 
 /// The states a screenshot can show, with what each one is.
 pub const STATES: [(&str, &str); 37] = [
@@ -172,7 +180,7 @@ impl Recording {
 
     /// The recording of the repository.
     pub fn repository() -> anyhow::Result<Self> {
-        Self::load(Path::new(EVENTS))
+        Self::load(&repo_file(EVENTS))
     }
 
     /// The events, with the light-curve bytes that [`known_curve`] finds.
@@ -235,7 +243,7 @@ pub fn known_curve(sha256: &str) -> Option<Arc<[u8]>> {
     static KNOWN: OnceLock<HashMap<String, Arc<[u8]>>> = OnceLock::new();
     let known = KNOWN.get_or_init(|| {
         let mut files: Vec<Vec<u8>> = Vec::new();
-        if let Ok(bytes) = std::fs::read(PI_MEN) {
+        if let Ok(bytes) = std::fs::read(repo_file(PI_MEN)) {
             files.push(bytes);
         }
         // `quiet(n)` of the end-to-end scenarios: TIC 990000000 + n, sector
@@ -252,10 +260,7 @@ pub fn known_curve(sha256: &str) -> Option<Arc<[u8]>> {
 }
 
 /// pi Mensae in sector 1, the engine's own test file.
-const PI_MEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../transit-core/tests/fixtures/pimen_s0001_lc.fits"
-);
+const PI_MEN: &str = "../transit-core/tests/fixtures/pimen_s0001_lc.fits";
 
 /// A star with nothing to find, byte for byte as the end-to-end harness
 /// writes it: 27 days of 2-minute points of flat flux with Gaussian noise
