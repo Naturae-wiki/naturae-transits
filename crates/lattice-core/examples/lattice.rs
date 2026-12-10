@@ -7,6 +7,11 @@
 //!   task '<task json>'                              report JSON on stdout, digest on stderr
 //!   tasks <lattice> <n_max> <split> <count> [max_nodes]   one task JSON per line, all prefixes
 //!   sum                                             reports on stdin → totals, identity (7), b(r)
+//!   plan <lattice> <n_max> <split> <n_probe> <target> [deep]   plan JSON on stdout, probe facts on stderr
+//!   plan-tasks [max_nodes] < plan.json              one task JSON per line
+//!   truth < reports                                  true work per unit: "split first N_p" per prefix
+//!   simulate <truth> <fixed:COUNT | plan.json>       true work per task of a plan: distribution
+//!   limits <lattice> <n_max> <split>                 report-size cap for these parameters
 //!   bench <lattice> <n_lo> <n_hi> <reps> [--count-only]   seconds and animals/s, min/median/max
 //!   skew <lattice> <n_max> <k>                      work per prefix subtree
 //!   prefixes <lattice> <k>                          the prefixes of size k in visit order
@@ -23,8 +28,7 @@ use lattice_core::series::{
     mean_cluster_coefficient, mean_cluster_coefficient_with_count, next_count,
 };
 use lattice_core::{
-    ALGORITHM, Lattice, Report, Status, Task, count_animals, enumerate, prefix_count, run_range,
-    run_task,
+    ALGORITHM, Lattice, Report, Task, count_animals, enumerate, prefix_count, run_range, run_task,
 };
 
 fn main() -> ExitCode {
@@ -111,6 +115,67 @@ fn run(args: &[String]) -> R {
             }
         }
         "sum" => sum_reports()?,
+        "plan" => {
+            let l = lat(args.get(1).map(String::as_str).unwrap_or(""))?;
+            let pp = lattice_core::plan::PlanParams {
+                lattice: l,
+                n_max: num(args.get(2), "n_max")?,
+                split: num(args.get(3), "split")?,
+                n_probe: num(args.get(4), "n_probe")?,
+                target: num(args.get(5), "target")?,
+                deep: args.get(6).map_or(Ok(0), |_| num(args.get(6), "deep"))?,
+            };
+            let t0 = Instant::now();
+            let (plan, info) = lattice_core::plan::Plan::build_with_info(&pp)?;
+            let ms = t0.elapsed().as_millis();
+            println!("{}", plan.canonical_json());
+            let mut est: Vec<u64> = plan.tasks.iter().map(|t| t.estimate).collect();
+            est.sort_unstable();
+            let q = |p: usize| est[(est.len() - 1) * p / 100];
+            eprintln!(
+                "plan sha256 {} tasks={} probe_total={} prefixes={} heaviest_prefix=#{} est={} ({}x target) heavy_prefixes={} heaviest_unit={} ({}x target) est_per_task min={} median={} p95={} max={} build_ms={ms}",
+                plan.digest(),
+                plan.tasks.len(),
+                info.total,
+                info.prefixes,
+                info.heaviest_prefix.0,
+                info.heaviest_prefix.1,
+                ratio(u128::from(info.heaviest_prefix.1), u128::from(pp.target)),
+                info.heavy_prefixes,
+                info.heaviest_unit,
+                ratio(u128::from(info.heaviest_unit), u128::from(pp.target)),
+                est[0],
+                q(50),
+                q(95),
+                est[est.len() - 1],
+            );
+        }
+        "plan-tasks" => {
+            let budget: u64 = args
+                .get(1)
+                .map_or(Ok(u64::MAX), |_| num(args.get(1), "max_nodes"))?;
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text)?;
+            let plan = lattice_core::plan::Plan::from_json(text.trim_end())?;
+            for t in plan.tasks(budget)? {
+                println!("{}", t.canonical_json());
+            }
+        }
+        "truth" => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let mut reports = Vec::new();
+            for line in input.lines().filter(|l| !l.trim().is_empty()) {
+                reports.push(Report::from_json(line)?);
+            }
+            reports.sort_by_key(|r| (r.params.split, r.input.first));
+            for r in &reports {
+                for (i, [a, _]) in r.prefix_totals.iter().enumerate() {
+                    println!("{} {} {a}", r.params.split, r.input.first + i as u64);
+                }
+            }
+        }
+        "simulate" => simulate(args)?,
         "limits" => {
             let l = lat(args.get(1).map(String::as_str).unwrap_or(""))?;
             let n: u32 = num(args.get(2), "n_max")?;
@@ -222,50 +287,79 @@ fn run(args: &[String]) -> R {
     Ok(())
 }
 
-/// Sums reports (one canonical JSON per line on stdin), adds the sizes below the split
-/// from an unsplit run, and prints A(n), A(n_max+1) by identity (7) and b(r).
+/// True work (`N_p`, animals of size `n_max`) per task of a plan, from a `truth` file.
+/// For a plan with heavy prefixes the truth file must come from the same plan's reports;
+/// `fixed:COUNT` plans use the base split only (the deep units are added up per prefix).
+fn simulate(args: &[String]) -> R {
+    let truth_text = std::fs::read_to_string(args.get(1).ok_or("missing truth file")?)?;
+    let mut units: std::collections::BTreeMap<(u32, u64), u128> = Default::default();
+    for line in truth_text.lines() {
+        let mut it = line.split_whitespace();
+        let s: u32 = num(it.next().map(str::to_string).as_ref(), "split")?;
+        let f: u64 = num(it.next().map(str::to_string).as_ref(), "index")?;
+        let w: u128 = num(it.next().map(str::to_string).as_ref(), "N_p")?;
+        units.insert((s, f), w);
+    }
+    let base = units.keys().map(|k| k.0).min().ok_or("empty truth")?;
+    let how = args.get(2).ok_or("missing plan")?;
+    let mut work: Vec<u128> = Vec::new();
+    if let Some(c) = how.strip_prefix("fixed:") {
+        let c: u64 = c.parse()?;
+        // Per base prefix: its own N_p, or the sum of its deep units (they follow in order).
+        let base_units: Vec<u128> = if units.keys().any(|k| k.0 != base) {
+            return Err("fixed: needs a truth file with one split".into());
+        } else {
+            units.values().copied().collect()
+        };
+        for ch in base_units.chunks(c as usize) {
+            work.push(ch.iter().sum());
+        }
+    } else {
+        let plan = lattice_core::plan::Plan::from_json(std::fs::read_to_string(how)?.trim_end())?;
+        for t in &plan.tasks {
+            let mut w = 0u128;
+            for i in t.first..t.first + t.count {
+                w += units.get(&(t.split, i)).ok_or("truth misses a unit")?;
+            }
+            work.push(w);
+        }
+    }
+    let total: u128 = work.iter().sum();
+    let mean = total / work.len() as u128;
+    let mut s = work.clone();
+    s.sort_unstable();
+    let q = |p: usize| s[(s.len() - 1) * p / 100];
+    println!(
+        "tasks={} total_N={total} min={} median={} p95={} max={} max/median={} max/mean={} p95/median={}",
+        s.len(),
+        s[0],
+        q(50),
+        q(95),
+        s[s.len() - 1],
+        ratio(s[s.len() - 1], q(50)),
+        ratio(s[s.len() - 1], mean),
+        ratio(q(95), q(50)),
+    );
+    Ok(())
+}
+
+/// Sums reports (one canonical JSON per line on stdin) with the campaign verifier (shape,
+/// internal sums, coverage, one or two split levels), and prints A(n), the table and its
+/// digest, A(n_max+1) by identity (7) and b(r).
 fn sum_reports() -> R {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
-    let mut sum: Vec<Vec<u128>> = Vec::new();
-    let mut params = None;
-    let mut done = 0u64;
+    let mut reports = Vec::new();
     for line in input.lines().filter(|l| !l.trim().is_empty()) {
-        let r = Report::from_json(line)?;
-        let task = Task {
-            engine: r.algorithm.clone(),
-            params: r.params.clone(),
-            input: r.input.clone(),
-        };
-        r.check_internal(&task)?;
-        if r.status != Status::Complete {
-            return Err(format!("incomplete report for first={}", r.input.first).into());
-        }
-        if params.get_or_insert_with(|| r.params.clone()) != &r.params {
-            return Err("reports from different campaigns".into());
-        }
-        done += r.prefixes_done;
-        for (n, row) in r.table()?.iter().enumerate() {
-            if sum.len() <= n {
-                sum.resize(n + 1, Vec::new());
-            }
-            if sum[n].len() < row.len() {
-                sum[n].resize(row.len(), 0);
-            }
-            for (t, &x) in row.iter().enumerate() {
-                sum[n][t] = sum[n][t].checked_add(x).ok_or("overflow")?;
-            }
-        }
+        reports.push(Report::from_json(line)?);
     }
-    let p = params.ok_or("no reports")?;
-    let expected = prefix_count(p.lattice, p.split)?;
-    if done != expected {
-        return Err(format!("reports cover {done} prefixes, {expected} exist").into());
-    }
-    let below = enumerate(p.lattice, p.split - 1)?.to_u128_rows();
-    for (n, row) in below.iter().enumerate() {
-        sum[n] = row.clone();
-    }
+    let c = lattice_core::campaign::sum_reports(&reports)?;
+    let sum = c.table;
+    let p = lattice_core::Params {
+        lattice: c.lattice,
+        n_max: c.n_max,
+        split: c.split,
+    };
     let mut text = String::new();
     for (n, row) in sum.iter().enumerate().skip(1) {
         let a: u128 = row.iter().sum();

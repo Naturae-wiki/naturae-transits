@@ -13,7 +13,9 @@
 //! Modules:
 //! - [`engine`]: the enumerator (full runs, split runs over a range of prefixes);
 //! - [`task`]: the volunteer task and its canonical JSON result with SHA-256 digest;
-//! - [`series`]: the identities used to validate tables (Luther–Mertens (7) and (20)).
+//! - [`series`]: the identities used to validate tables (Luther–Mertens (7) and (20));
+//! - [`plan`]: the deterministic task planner (prefix ranges of equal estimated work);
+//! - [`campaign`]: the verifier's coverage check and sum over reports.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -25,8 +27,10 @@
 )]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
+pub mod campaign;
 pub mod engine;
 pub mod lattice;
+pub mod plan;
 pub mod series;
 pub mod task;
 
