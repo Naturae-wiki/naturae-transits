@@ -44,12 +44,31 @@
 //! neighbour in `A` enter it. Only small-integer sums and comparisons; nothing is
 //! recomputed per animal.
 //!
-//! # Last level in bulk
+//! # Last levels in bulk
 //!
 //! At size `n_max − 1` every cell `u` of the untried set gives one child of size `n_max`
 //! with perimeter `t − 1 + free(u)` (`u` is in the untried set, so `cnt(u) > 0`). Those
 //! children are counted directly, without being added: the one-level version of the
-//! Dodds trick.
+//! Dodds trick (used when `split = n_max − 1`, and with `levels = 1`).
+//!
+//! By default ([`BULK_LEVELS`] = 2) a node `A` of size `n_max − 2` with untried set `S`
+//! counts its children and grandchildren without changing the grid. Popping `u = S[i]`
+//! gives the child `A ∪ {u}` (perimeter `t_A − 1 + free_A(u)`), whose untried set is
+//! `S[..i]` plus the fresh neighbours of `u` (byte zero). Its children have perimeter
+//! `t_A − 1 + free_A(u) − 1 + free_{A∪u}(v)`, and `free_{A∪u}` is `free_A` except:
+//!
+//! - an old cell `v ∈ S[..i]` loses one for each common neighbour `w` of `u` and `v` that
+//!   is free for `A` (`w` now touches `u`); only cells at distance 2 from `u` have common
+//!   neighbours, and a neighbour of `u` (distance 1) has none, the lattice being bipartite;
+//! - a fresh cell `w` has `free_{A∪u}(w) = free_A(w)`: a neighbour of `w` cannot touch `u`
+//!   (bipartite again), and `u` itself was not free (`cnt(u) > 0`).
+//!
+//! So `free_A` is computed once per cell of `S`, a histogram of it over `S[..i]` is kept
+//! while `i` decreases, and each child costs a copy of that histogram plus the corrections
+//! from the free neighbours of `u` and the fresh cells. Measured on `sc` (2026-12-10): the
+//! perimeter path 1.3–1.4 times faster than one level, the count-only path 2.5–3.3 times.
+//! Both give identical runs (`tests/engine.rs`), and the visit order of the levels at or
+//! above the split is unchanged, so prefix numbers and reports are the same.
 //!
 //! # Index bounds (why the `grid[...]` and `stack[...]` accesses cannot fail)
 //!
@@ -57,7 +76,8 @@
 //!   cells within distance `m`. The engine adds cells only to animals of size
 //!   `m ≤ n_max − 1` (leaves of size `n_max` are counted, not built), so every cell that is
 //!   added, or whose `free` is evaluated, is within distance `n_max − 1`, and every
-//!   neighbour read or written is within `n_max`. The box reaches `n_max + 1` along every
+//!   neighbour read or written is within `n_max` (the two-level count reads cells within
+//!   distance 2 of an untried cell of a size-`(n_max − 2)` animal: also within `n_max`). The box reaches `n_max + 1` along every
 //!   axis, so every `c ± stride` stays inside the array (one spare layer).
 //! - The stack starts with one cell; the origin pushes at most `2d` cells and any other
 //!   cell at most `2d − 1` (it has a neighbour in the animal). With at most `n_max` cells
@@ -209,8 +229,14 @@ pub fn enumerate(lattice: Lattice, n_max: u32) -> Result<Table, Error> {
 /// Counts animals by size only, without the perimeter (the same search, minus the
 /// perimeter arithmetic). Returns `A(n)` for `n = 0..=n_max` (`A(0) = 0`).
 pub fn count_animals(lattice: Lattice, n_max: u32) -> Result<Vec<u64>, Error> {
+    count_animals_levels(lattice, n_max, BULK_LEVELS)
+}
+
+/// [`count_animals`] with `levels` (1 or 2) counted in bulk: for comparisons and benchmarks.
+#[doc(hidden)]
+pub fn count_animals_levels(lattice: Lattice, n_max: u32, levels: u32) -> Result<Vec<u64>, Error> {
     check_sizes(n_max, 1)?;
-    let out = dispatch::<false>(lattice, n_max, 1, 0, 1, None, None)?;
+    let out = dispatch::<false>(lattice, n_max, 1, 0, 1, None, None, levels)?;
     (0..=n_max).map(|n| out.table.total(n)).collect()
 }
 
@@ -230,7 +256,7 @@ pub fn prefix_cells(lattice: Lattice, k: u32) -> Result<Vec<Vec<Vec<i32>>>, Erro
     check_sizes(k, k)?;
     let mut cap = Vec::new();
     let all = prefix_count(lattice, k)?;
-    dispatch::<false>(lattice, k, k, 0, all, None, Some(&mut cap))?;
+    dispatch::<false>(lattice, k, k, 0, all, None, Some(&mut cap), 1)?;
     Ok(cap)
 }
 
@@ -263,12 +289,32 @@ pub fn run_range(
     count: u64,
     max_nodes: Option<u64>,
 ) -> Result<RangeRun, Error> {
+    run_range_levels(lattice, n_max, split, first, count, max_nodes, BULK_LEVELS)
+}
+
+/// [`run_range`] with `levels` (1 or 2) counted in bulk: for comparisons and benchmarks.
+/// The result does not depend on `levels`.
+#[doc(hidden)]
+pub fn run_range_levels(
+    lattice: Lattice,
+    n_max: u32,
+    split: u32,
+    first: u64,
+    count: u64,
+    max_nodes: Option<u64>,
+    levels: u32,
+) -> Result<RangeRun, Error> {
     check_sizes(n_max, split)?;
+    if !(1..=2).contains(&levels) {
+        return Err(Error::InvalidParams(format!(
+            "bulk levels {levels}: 1 or 2"
+        )));
+    }
     if count == 0 {
         return Err(Error::InvalidParams("count must be at least 1".into()));
     }
     first.checked_add(count).ok_or(Error::Overflow)?;
-    let out = dispatch::<true>(lattice, n_max, split, first, count, max_nodes, None)?;
+    let out = dispatch::<true>(lattice, n_max, split, first, count, max_nodes, None, levels)?;
     if out.complete {
         return Ok(out);
     }
@@ -281,7 +327,7 @@ pub fn run_range(
             nodes: 0,
         });
     }
-    let mut again = dispatch::<true>(lattice, n_max, split, first, done, None, None)?;
+    let mut again = dispatch::<true>(lattice, n_max, split, first, done, None, None, levels)?;
     if !again.complete || again.prefixes != out.prefixes {
         return Err(Error::Internal("budget re-run differs"));
     }
@@ -305,6 +351,7 @@ fn check_sizes(n_max: u32, split: u32) -> Result<(), Error> {
 
 type Capture<'a> = Option<&'a mut Vec<Vec<Vec<i32>>>>;
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch<const PERIM: bool>(
     lattice: Lattice,
     n_max: u32,
@@ -313,13 +360,18 @@ fn dispatch<const PERIM: bool>(
     count: u64,
     budget: Option<u64>,
     capture: Capture<'_>,
+    levels: u32,
 ) -> Result<RangeRun, Error> {
+    let r = (lattice, n_max, split, first, count, budget, levels);
     match lattice {
-        Lattice::Sq => run::<2, PERIM>(lattice, n_max, split, first, count, budget, capture),
-        Lattice::Sc => run::<3, PERIM>(lattice, n_max, split, first, count, budget, capture),
-        Lattice::Hc4 => run::<4, PERIM>(lattice, n_max, split, first, count, budget, capture),
+        Lattice::Sq => run::<2, PERIM>(r, capture),
+        Lattice::Sc => run::<3, PERIM>(r, capture),
+        Lattice::Hc4 => run::<4, PERIM>(r, capture),
     }
 }
+
+/// Levels counted in bulk by default (see "Last levels in bulk").
+pub const BULK_LEVELS: u32 = 2;
 
 /// The box and its neighbour offsets.
 struct Grid<const D: usize> {
@@ -441,6 +493,149 @@ fn remove<const D: usize>(cells: &mut [u8], nbr: &[isize; 8], c: usize) {
     cells[c] &= !IN;
 }
 
+/// Scratch space of the two-level bulk count (see "Last levels in bulk").
+struct Bulk2 {
+    /// Per grid cell: 1 + its position in the untried set of the current node, or 0.
+    pos: Vec<u32>,
+    /// Per grid cell: how many corrections it received for the current child.
+    dec: Vec<u8>,
+    /// Per untried-set position: `free_A` of that cell.
+    free_a: Vec<u8>,
+    /// Cells whose `dec` is nonzero.
+    touched: Vec<usize>,
+}
+
+impl Bulk2 {
+    fn new(grid_len: usize, stack_cap: usize) -> Bulk2 {
+        Bulk2 {
+            pos: vec![0; grid_len],
+            dec: vec![0; grid_len],
+            free_a: vec![0; stack_cap],
+            touched: Vec::with_capacity(64),
+        }
+    }
+
+    /// Counts, for the node `A` of size `n_max − 2` with untried set `s` and perimeter
+    /// `ta` (the grid holds `A`), all its children (size `n_max − 1`) and grandchildren
+    /// (size `n_max`) by perimeter, without changing the grid. Returns
+    /// `(children, grandchildren, Σ perimeters of the grandchildren)`.
+    ///
+    /// Bounds: free counts are at most `2·D ≤ 8`, so `hist` and `kids` have 9 bins and
+    /// `grand` (indexed by the sum of two free counts) 17; a leaf's bin
+    /// `free_A(v) − dec(v)` stays ≥ 0 because every correction removes a distinct free
+    /// neighbour of `v` that `free_A(v)` counted; `dec ≤ 2`. Grid indices: `A` lies within
+    /// L1 distance `n_max − 3` of the origin, `u ∈ s` within `n_max − 2`, its neighbours `w`
+    /// within `n_max − 1` (their `free` reads cells within `n_max`), and the cells `v`
+    /// next to `w` within `n_max`: inside the box (radius `n_max + 1`).
+    #[allow(clippy::indexing_slicing)] // in range: see the bounds above
+    fn count<const D: usize, const PERIM: bool>(
+        &mut self,
+        cells: &[u8],
+        nbr: &[isize; 8],
+        s: &[usize],
+        ta: u32,
+        table: &mut Table,
+        n_max: usize,
+    ) -> Result<(u64, u64, u64), Error> {
+        let mut hist = [0u64; 9];
+        if PERIM {
+            for (i, &v) in s.iter().enumerate() {
+                let f = free::<D>(cells, nbr, v) as u8;
+                self.free_a[i] = f;
+                self.pos[v] = i as u32 + 1;
+                hist[f as usize] += 1;
+            }
+        } else {
+            hist[0] = s.len() as u64;
+        }
+        // Children by f_u = free_A(u) (perimeter ta − 1 + f_u), grandchildren by
+        // f_u + free_{A∪u}(leaf) (perimeter ta − 2 + that); flushed into the table once.
+        let mut kids = [0u64; 9];
+        let mut grand = [0u64; 17];
+        for i in (0..s.len()).rev() {
+            let u = s[i];
+            // The child A ∪ {u}: its untried set is s[..i] plus the fresh neighbours of u.
+            let fu = if PERIM {
+                usize::from(self.free_a[i])
+            } else {
+                0
+            };
+            hist[fu] -= 1;
+            kids[fu] += 1;
+            let mut l = hist; // grandchildren from s[..i], by free_A of the added cell
+            for &o in &nbr[..2 * D] {
+                let w = u.wrapping_add_signed(o);
+                let bw = cells[w];
+                if bw & (CNT | IN) != 0 {
+                    continue;
+                }
+                // w is free for A and not for A ∪ {u}: each old leaf v next to w loses it.
+                if PERIM {
+                    for &o2 in &nbr[..2 * D] {
+                        let v = w.wrapping_add_signed(o2);
+                        let p = self.pos[v] as usize;
+                        if v != u && p != 0 && p <= i {
+                            let f = usize::from(self.free_a[p - 1] - self.dec[v]);
+                            l[f] -= 1;
+                            l[f - 1] += 1;
+                            if self.dec[v] == 0 {
+                                self.touched.push(v);
+                            }
+                            self.dec[v] += 1;
+                        }
+                    }
+                }
+                if bw == 0 {
+                    // A fresh cell of A ∪ {u}: free_{A∪u}(w) = free_A(w) (no common neighbour
+                    // of w and u, and u itself was not free).
+                    let f = if PERIM {
+                        free::<D>(cells, nbr, w) as usize
+                    } else {
+                        0
+                    };
+                    l[f] += 1;
+                }
+            }
+            for &v in &self.touched {
+                self.dec[v] = 0;
+            }
+            self.touched.clear();
+            for (g, &k) in grand[fu..fu + 9].iter_mut().zip(&l) {
+                *g += k;
+            }
+        }
+        // Flush: child perimeter ta − 1 + f, grandchild perimeter ta − 2 + f (u is untried,
+        // so cnt(u) > 0; likewise for every leaf). Without the perimeter everything is t = 0.
+        let base =
+            |shift: usize, f: usize| -> usize { if PERIM { ta as usize + f - shift } else { 0 } };
+        let mut n_kids = 0u64;
+        for (f, &k) in kids.iter().enumerate() {
+            if k > 0 {
+                table.add_at(n_max - 1, base(1, f) as u32, k)?;
+                n_kids += k;
+            }
+        }
+        let (mut leaves, mut tsum) = (0u64, 0u64);
+        for (f, &k) in grand.iter().enumerate() {
+            if k > 0 {
+                let t = base(2, f);
+                table.add_at(n_max, t as u32, k)?;
+                leaves = ck(leaves, k)?;
+                tsum = ck(tsum, k.checked_mul(t as u64).ok_or(Error::Overflow)?)?;
+            }
+        }
+        if n_kids != s.len() as u64 {
+            return Err(Error::Internal("two-level bulk: children"));
+        }
+        if PERIM {
+            for &v in s {
+                self.pos[v] = 0;
+            }
+        }
+        Ok((s.len() as u64, leaves, tsum))
+    }
+}
+
 struct Acc {
     active: bool,
     start_nodes: u64,
@@ -467,14 +662,16 @@ fn ck(a: u64, b: u64) -> Result<u64, Error> {
 
 /// The search proper. `PERIM = false` skips the perimeter (all animals go to `t = 0`).
 #[allow(clippy::indexing_slicing)] // frame arrays indexed by n ≤ n_max − 1, stack by the bound in the module docs
-#[allow(clippy::too_many_arguments)]
 fn run<const D: usize, const PERIM: bool>(
-    lattice: Lattice,
-    n_max: u32,
-    split: u32,
-    first: u64,
-    count: u64,
-    budget: Option<u64>,
+    (lattice, n_max, split, first, count, budget, levels): (
+        Lattice,
+        u32,
+        u32,
+        u64,
+        u64,
+        Option<u64>,
+        u32,
+    ),
     mut capture: Capture<'_>,
 ) -> Result<RangeRun, Error> {
     let mut grid = Grid::<D>::new(n_max)?;
@@ -489,6 +686,8 @@ fn run<const D: usize, const PERIM: bool>(
     let split = split as usize;
     let end = first.checked_add(count).ok_or(Error::Overflow)?;
     let bulk = n_max > split; // the bulk level n_max − 1 is at or below the split
+    // Two levels in bulk: nodes of size n_max − 2 count their children and grandchildren.
+    let bulk2 = levels >= 2 && n_max >= split + 2;
 
     let cap = 1 + 2 * D * n_max;
     let mut stack = vec![0usize; cap];
@@ -498,6 +697,11 @@ fn run<const D: usize, const PERIM: bool>(
     let mut start = vec![0usize; n_max + 1];
     let mut tt = vec![0u32; n_max + 1];
     let mut added = vec![0usize; n_max + 1];
+    let mut b2 = if bulk2 {
+        Bulk2::new(grid.cells.len(), cap)
+    } else {
+        Bulk2::new(0, 0)
+    };
     let mut prefixes = Vec::new();
     let mut acc = Acc {
         active: false,
@@ -580,6 +784,23 @@ fn run<const D: usize, const PERIM: bool>(
                 acc.perimeter_sum = ck(acc.perimeter_sum, u64::from(tc))?;
                 save[sp] = c;
                 sp += 1;
+                if budget.is_some_and(|b| nodes > b) {
+                    stopped = true;
+                    break;
+                }
+                continue;
+            }
+            if bulk2 && s == n_max - 2 {
+                let p = add::<D>(cells, &nbr, &mut stack, c, top[n]);
+                let (kids, leaves, tsum) =
+                    b2.count::<D, PERIM>(cells, &nbr, &stack[..p], tc, &mut table, n_max)?;
+                remove::<D>(cells, &nbr, c);
+                // As below: nothing under top[n] was written.
+                save[sp] = c;
+                sp += 1;
+                nodes = ck(ck(nodes, kids)?, leaves)?;
+                acc.animals = ck(acc.animals, leaves)?;
+                acc.perimeter_sum = ck(acc.perimeter_sum, tsum)?;
                 if budget.is_some_and(|b| nodes > b) {
                     stopped = true;
                     break;

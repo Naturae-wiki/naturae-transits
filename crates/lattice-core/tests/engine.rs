@@ -281,3 +281,46 @@ fn prefix_order_up_to_4_is_pinned() {
         assert_eq!(d, want, "{lat:?}\n{text}");
     }
 }
+
+/// One and two levels in bulk give the same run: table, per-prefix totals, node count, and
+/// the same stopping prefix under a budget (the budget is checked after every bulk count,
+/// so the stop is always in the first prefix whose cumulative count exceeds it).
+#[test]
+fn one_and_two_bulk_levels_agree() {
+    use lattice_core::engine::{count_animals_levels, run_range_levels};
+    for (lat, n_max, split) in [
+        (Lattice::Sq, 12, 1),
+        (Lattice::Sq, 12, 6),
+        (Lattice::Sq, 12, 10),
+        (Lattice::Sq, 12, 11),
+        (Lattice::Sq, 12, 12),
+        (Lattice::Sc, 9, 1),
+        (Lattice::Sc, 9, 6),
+        (Lattice::Sc, 9, 7),
+        (Lattice::Sc, 9, 8),
+        (Lattice::Hc4, 7, 1),
+        (Lattice::Hc4, 7, 5),
+        (Lattice::Sq, 3, 1),
+        (Lattice::Sc, 2, 1),
+    ] {
+        let p = prefix_count(lat, split).unwrap();
+        let (first, count) = if split == 1 {
+            (0, 1)
+        } else {
+            (p / 3, (p / 3).min(200))
+        };
+        let one = run_range_levels(lat, n_max, split, first, count, None, 1).unwrap();
+        let two = run_range_levels(lat, n_max, split, first, count, None, 2).unwrap();
+        assert_eq!(one, two, "{lat:?} n_max {n_max} split {split}");
+        for b in [0, 1, one.nodes / 3, one.nodes / 2, one.nodes - 1] {
+            let a = run_range_levels(lat, n_max, split, first, count, Some(b), 1).unwrap();
+            let c = run_range_levels(lat, n_max, split, first, count, Some(b), 2).unwrap();
+            assert_eq!(a, c, "{lat:?} n_max {n_max} split {split} budget {b}");
+        }
+        assert_eq!(
+            count_animals_levels(lat, n_max, 1).unwrap(),
+            count_animals_levels(lat, n_max, 2).unwrap()
+        );
+    }
+    assert!(run_range_levels(Lattice::Sq, 5, 1, 0, 1, None, 3).is_err());
+}

@@ -13,7 +13,7 @@
 //!   truth < reports                                  true work per unit: "split first N_p" per prefix
 //!   simulate <truth> <fixed:COUNT | plan.json>       true work per task of a plan: distribution
 //!   limits <lattice> <n_max> <split>                 report-size cap for these parameters
-//!   bench <lattice> <n_lo> <n_hi> <reps> [--count-only]   seconds and animals/s, min/median/max
+//!   bench <lattice> <n_lo> <n_hi> <reps> [--count-only] [--levels 1|2]   seconds and animals/s
 //!   skew <lattice> <n_max> <k>                      work per prefix subtree
 //!   prefixes <lattice> <k>                          the prefixes of size k in visit order
 //! ```
@@ -249,6 +249,11 @@ fn run(args: &[String]) -> R {
             let lo: u32 = num(args.get(2), "n_lo")?;
             let hi: u32 = num(args.get(3), "n_hi")?;
             let reps: usize = num(args.get(4), "reps")?;
+            let levels: u32 = match args.iter().position(|a| a == "--levels") {
+                Some(i) => num(args.get(i + 1), "levels")?,
+                None => lattice_core::engine::BULK_LEVELS,
+            };
+            println!("levels {levels}");
             println!(
                 "lattice n mode reps animals min_ms median_ms max_ms animals_per_s(at median)"
             );
@@ -258,9 +263,14 @@ fn run(args: &[String]) -> R {
                 for _ in 0..reps {
                     let t0 = Instant::now();
                     animals = if count_only {
-                        count_animals(l, n)?.iter().map(|&x| u128::from(x)).sum()
+                        lattice_core::engine::count_animals_levels(l, n, levels)?
+                            .iter()
+                            .map(|&x| u128::from(x))
+                            .sum()
                     } else {
-                        let t = enumerate(l, n)?;
+                        let t =
+                            lattice_core::engine::run_range_levels(l, n, 1, 0, 1, None, levels)?
+                                .table;
                         (1..=n).map(|k| u128::from(t.total(k).unwrap_or(0))).sum()
                     };
                     ms.push(t0.elapsed().as_micros());
