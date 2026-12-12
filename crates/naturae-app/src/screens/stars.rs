@@ -16,6 +16,7 @@ use crate::history::{History, Record, SectorPreview};
 use crate::report_view::{self, Marks, Pattern};
 use crate::screens::now::legend;
 use crate::screens::signals::{self, rule, signal_row};
+use crate::star_icon::{self, Look};
 use crate::style::{SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, card, eyebrow, half, note, rounded};
@@ -37,6 +38,8 @@ pub struct Row {
     pub result: String,
     /// What happened to the report.
     pub fate: String,
+    /// How the star's icon is drawn.
+    pub look: Option<Look>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +99,7 @@ pub fn content(
             about: about(record, me, offset),
             result: words::history::result(record),
             fate: fate(record),
+            look: record.look,
         })
         .collect();
     Content {
@@ -190,18 +194,23 @@ fn star_row<'a>(star: Row, t: &'static Tokens) -> El<'a> {
     .spacing(3)
     .align_x(Alignment::End)
     .max_width(280);
-    button(row![left, right].spacing(16).align_y(Alignment::Center))
-        .width(Fill)
-        .padding([9, 12])
-        .on_press(Message::OpenStar(star.id))
-        .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then(|| Background::from(half(t.pill))),
-            text_color: t.strong,
-            border: rounded(10.0),
-            ..button::Style::default()
-        })
-        .into()
+    let icon = star_icon::icon(star.look, t);
+    button(
+        row![icon, left, right]
+            .spacing(14)
+            .align_y(Alignment::Center),
+    )
+    .width(Fill)
+    .padding([9, 12])
+    .on_press(Message::OpenStar(star.id))
+    .style(move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then(|| Background::from(half(t.pill))),
+        text_color: t.strong,
+        border: rounded(10.0),
+        ..button::Style::default()
+    })
+    .into()
 }
 
 // ------------------------------------------------------------ one star

@@ -2626,6 +2626,7 @@ fn read_curves(
                         .into_iter()
                         .map(|s| (s, SectorCurve::Unreadable("the reader failed".into())))
                         .collect(),
+                    look: Default::default(),
                 }
             });
         Arc::new(curves)

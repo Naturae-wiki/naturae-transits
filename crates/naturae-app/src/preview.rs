@@ -15,6 +15,8 @@ use transit_core::Params;
 use transit_core::fits::read_sector;
 use transit_core::prepare::clean_sector;
 
+use crate::star_icon::{Look, look_of};
+
 /// Bins across one sector in the big chart (the mockup's 360).
 pub const BINS: usize = 360;
 /// Bins across the window of the folded curve.
@@ -55,6 +57,9 @@ pub enum SectorCurve {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StarCurves {
     pub sectors: Vec<(u16, SectorCurve)>,
+    /// The star's brightness and temperature, from the first file whose
+    /// header gives them.
+    pub look: Look,
 }
 
 impl StarCurves {
@@ -122,7 +127,12 @@ pub fn star_curves(files: &[(u16, Arc<[u8]>)]) -> StarCurves {
         })
         .collect();
     sectors.sort_by_key(|(s, _)| *s);
-    StarCurves { sectors }
+    let look = files
+        .iter()
+        .map(|(_, bytes)| look_of(bytes))
+        .find(Look::is_known)
+        .unwrap_or_default();
+    StarCurves { sectors, look }
 }
 
 /// A relative flux as a change in parts per million.

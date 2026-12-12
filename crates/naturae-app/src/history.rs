@@ -26,6 +26,7 @@ use transit_core::{Flag, Report};
 use uuid::Uuid;
 
 use crate::preview::{SectorCurve, StarCurves};
+use crate::star_icon::Look;
 
 pub const FILE: &str = "history.jsonl";
 /// The most stars kept.
@@ -168,6 +169,10 @@ pub struct Record {
     /// The curves, for the newest stars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Vec<SectorPreview>>,
+    /// How bright the star is and its temperature, from its file; `None`
+    /// for a star searched before the app kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
 }
 
 impl Record {
@@ -188,6 +193,7 @@ impl Record {
             outcome: None,
             signals: None,
             preview: None,
+            look: None,
         }
     }
 
@@ -213,6 +219,7 @@ impl Record {
         put(&mut self.outcome, later.outcome);
         put(&mut self.signals, later.signals);
         put(&mut self.preview, later.preview);
+        put(&mut self.look, later.look);
     }
 
     /// When the star was done with: sent, given back, dropped, or, until
@@ -303,6 +310,7 @@ struct Pending {
     bytes: Option<u64>,
     downloaded_at: Option<OffsetDateTime>,
     preview: Option<Vec<SectorPreview>>,
+    look: Option<Look>,
 }
 
 /// The history of this computer.
@@ -532,11 +540,12 @@ impl History {
                 line.signals = report.as_ref().map(signals_of);
                 // The record holds them from here on: the star in hand
                 // gives up its curve, and its download is counted once.
-                line.preview = self.pending.iter_mut().find(|p| p.id == *id).and_then(|p| {
+                if let Some(p) = self.pending.iter_mut().find(|p| p.id == *id) {
                     p.bytes = None;
                     p.downloaded_at = None;
-                    p.preview.take()
-                });
+                    line.preview = p.preview.take();
+                    line.look = p.look.take();
+                }
                 self.add(line);
             }
             Event::Sent { id, tic, status } => {
@@ -575,16 +584,20 @@ impl History {
     /// The curves of star `id` were read: kept with its record, or, until
     /// its report is finished, with the star in hand.
     pub fn curves(&mut self, id: Uuid, curves: &StarCurves) {
-        let preview = preview_of(curves);
-        if preview.is_empty() {
+        let preview = Some(preview_of(curves)).filter(|p| !p.is_empty());
+        let look = Some(curves.look).filter(Look::is_known);
+        if preview.is_none() && look.is_none() {
             return;
         }
         if let Some(record) = self.get(id) {
             let mut line = Record::new(id, record.tic);
-            line.preview = Some(preview);
+            line.preview = preview;
+            line.look = look;
             self.add(line);
         } else {
-            self.pending(id).preview = Some(preview);
+            let star = self.pending(id);
+            star.preview = preview;
+            star.look = look;
         }
     }
 
@@ -616,6 +629,7 @@ impl History {
             bytes: None,
             downloaded_at: None,
             preview: None,
+            look: None,
         });
         self.pending.last_mut().expect("just pushed")
     }

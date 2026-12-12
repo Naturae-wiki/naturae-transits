@@ -25,6 +25,7 @@ pub mod runner;
 pub mod screens;
 pub mod settings;
 pub mod shot;
+pub mod star_icon;
 pub mod style;
 pub mod text;
 pub mod tray;
