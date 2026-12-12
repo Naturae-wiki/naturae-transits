@@ -285,6 +285,43 @@ fn a_star_picked_up_from_an_earlier_run_says_so() {
 }
 
 #[test]
+fn a_slow_down_from_the_site_says_so() {
+    let at = OffsetDateTime::UNIX_EPOCH;
+    let mut model = Model::new(at, UtcOffset::UTC, false);
+    model.apply(
+        &Event::Waiting {
+            why: WaitReason::RateLimited,
+            seconds: 600,
+        },
+        at,
+    );
+    let next = at + time::Duration::seconds(600);
+    assert_eq!(model.status, Status::SlowedDown { next });
+    assert!(model.status.is_running());
+    let line = text::status_line(&model);
+    assert!(line.contains("slow down"), "{line}");
+    assert!(line.contains("00:10"), "{line}");
+    assert!(!line.contains("Could not go on"), "{line}");
+    let detail = text::status_detail(&model).unwrap();
+    assert!(detail.contains("stars an hour"), "{detail}");
+    // Other waits keep the general sentence.
+    model.apply(
+        &Event::Waiting {
+            why: WaitReason::Server(503),
+            seconds: 30,
+        },
+        at,
+    );
+    assert_eq!(
+        model.status,
+        Status::Held {
+            next: at + time::Duration::seconds(30)
+        }
+    );
+    assert!(text::status_line(&model).contains("Could not go on"));
+}
+
+#[test]
 fn all_time_falls_back_to_this_computer_when_offline() {
     let rec = recording();
     let (mut model, end) = worked(&rec);
@@ -688,6 +725,7 @@ fn status_never_by_colour_alone() {
         Status::Rule(PauseReason::OutsideHours),
         Status::WaitingForStar { next },
         Status::Offline { next },
+        Status::SlowedDown { next },
         Status::Held { next },
         Status::ComputeOff,
         Status::UpdateNeeded("0.2.0".into()),

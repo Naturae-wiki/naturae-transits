@@ -95,7 +95,7 @@ pub fn pill(status: &Status) -> &'static str {
         Status::Rule(PauseReason::OutsideHours) => "Paused: outside hours",
         Status::WaitingForStar { .. } => "Waiting for a star",
         Status::Offline { .. } => "Offline",
-        Status::Held { .. } => "Waiting",
+        Status::SlowedDown { .. } | Status::Held { .. } => "Waiting",
         Status::ComputeOff => "Paused by the site",
         Status::UpdateNeeded(_) => "Update needed",
         Status::Disconnected => "Disconnected",
@@ -140,6 +140,11 @@ pub fn status_line(model: &Model) -> String {
             "{first} cannot be reached. Trying again at {}. Finished work is kept.",
             at(*next)
         ),
+        Status::SlowedDown { next } => format!(
+            "{first} asked this computer to slow down. The work goes on at {}. Finished work \
+             is kept.",
+            at(*next)
+        ),
         Status::Held { next } => format!(
             "Could not go on just now. Trying again at {}. Finished work is kept.",
             at(*next)
@@ -178,6 +183,11 @@ pub fn status_detail(model: &Model) -> Option<String> {
             transit_core::ALGORITHM
         )),
         Status::Error(text) => Some(text.clone()),
+        Status::SlowedDown { .. } => Some(format!(
+            "{} gives each computer only so many stars an hour. This is normal after a busy \
+             hour, and nothing is wrong.",
+            site_first(model.demo)
+        )),
         Status::DailyLimit { .. } => Some("The limit is yours to change, in This computer.".into()),
         Status::Rule(_) => Some(
             "Resume works now all the same. The rule is yours to change, in This computer.".into(),

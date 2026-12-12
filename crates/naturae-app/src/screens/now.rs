@@ -140,9 +140,10 @@ fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
         | Status::Rule(_)
         | Status::DailyLimit { .. }
         | Status::WaitingForStar { .. } => (t.faint, Color::TRANSPARENT),
-        Status::Offline { .. } | Status::Held { .. } | Status::ComputeOff => {
-            (t.faint, Color::TRANSPARENT)
-        }
+        Status::Offline { .. }
+        | Status::SlowedDown { .. }
+        | Status::Held { .. }
+        | Status::ComputeOff => (t.faint, Color::TRANSPARENT),
         _ => (t.accent, Color::TRANSPARENT),
     };
     row![

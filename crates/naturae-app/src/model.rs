@@ -49,8 +49,11 @@ pub enum Status {
     WaitingForStar { next: OffsetDateTime },
     /// The site or the bucket cannot be reached; trying again at `next`.
     Offline { next: OffsetDateTime },
-    /// Something else failed for a while (a server error, too many
-    /// requests, a star that could not be done); going on at `next`.
+    /// The site asked this computer to slow down (429: it gives each
+    /// computer only so many stars an hour); going on at `next`.
+    SlowedDown { next: OffsetDateTime },
+    /// Something else failed for a while (a server error, a star that
+    /// could not be done); going on at `next`.
     Held { next: OffsetDateTime },
     /// Computing is switched off on the site; the loop waits for it.
     ComputeOff,
@@ -83,6 +86,7 @@ impl Status {
                 | Status::Pausing
                 | Status::WaitingForStar { .. }
                 | Status::Offline { .. }
+                | Status::SlowedDown { .. }
                 | Status::Held { .. }
                 | Status::ComputeOff
         )
@@ -718,6 +722,7 @@ impl Model {
                 if !pausing {
                     self.status = match why {
                         WaitReason::Network => Status::Offline { next },
+                        WaitReason::RateLimited => Status::SlowedDown { next },
                         _ => Status::Held { next },
                     };
                 }

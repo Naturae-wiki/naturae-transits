@@ -70,6 +70,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         | Status::DailyLimit { .. }
         | Status::WaitingForStar { .. }
         | Status::Offline { .. }
+        | Status::SlowedDown { .. }
         | Status::Held { .. }
         | Status::ComputeOff => t.faint,
         _ => t.accent,
