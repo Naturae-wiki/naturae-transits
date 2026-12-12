@@ -15,9 +15,11 @@ use crate::style::Tokens;
 pub const SIZE: f32 = 40.0;
 
 /// Magnitude drawn at full strength; brighter stars are drawn the same.
-const BRIGHT: f32 = 6.5;
+const BRIGHT: f32 = 5.0;
 /// Magnitude drawn at the smallest size; fainter stars are drawn the same.
-const FAINT: f32 = 12.5;
+const FAINT: f32 = 14.0;
+/// Rings of the glow: enough that it fades without steps.
+const GLOW_RINGS: usize = 10;
 
 /// How the star looks: what the file's header said.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -162,38 +164,45 @@ impl<Message> canvas::Program<Message> for Icon {
         } else {
             hue
         };
-        let core = 2.6 + 4.4 * k;
-        let glow = core + 2.5 + 7.5 * k;
-        frame.fill(
-            &Path::circle(c, glow),
-            Color {
-                a: 0.07 + 0.13 * k,
-                ..halo
-            },
-        );
-        frame.fill(
-            &Path::circle(c, (core + glow) / 2.0),
-            Color {
-                a: 0.12 + 0.16 * k,
-                ..halo
-            },
-        );
-        if k > 0.25 {
-            let ray = core + 3.5 + 8.5 * k;
-            let rays = Path::new(|p| {
-                p.move_to(Point::new(c.x, c.y - ray));
-                p.line_to(Point::new(c.x, c.y + ray));
-                p.move_to(Point::new(c.x - ray, c.y));
-                p.line_to(Point::new(c.x + ray, c.y));
-            });
-            frame.stroke(
-                &rays,
-                Stroke::default().with_width(0.9).with_color(Color {
-                    a: 0.3 + 0.4 * k,
+        // Every part grows with `k` without a threshold, so two stars of
+        // nearly the same brightness look nearly the same.
+        let core = 2.2 + 4.6 * k;
+        let glow = core + 2.0 + 9.0 * k;
+        // The glow: rings from the edge inward, each faint, so together
+        // they fade smoothly from the centre out.
+        for i in 0..GLOW_RINGS {
+            let f = i as f32 / GLOW_RINGS as f32;
+            let r = glow - (glow - core) * f;
+            frame.fill(
+                &Path::circle(c, r),
+                Color {
+                    a: 0.025 + 0.045 * k,
                     ..halo
-                }),
+                },
             );
         }
+        // Four tapering rays, from barely past the centre (a faint star)
+        // to well out (a bright one).
+        let ray = core + 1.0 + 12.0 * k;
+        let w = 0.7 + 0.6 * k;
+        let rays = Path::new(|p| {
+            p.move_to(Point::new(c.x, c.y - ray));
+            p.line_to(Point::new(c.x + w, c.y - w));
+            p.line_to(Point::new(c.x + ray, c.y));
+            p.line_to(Point::new(c.x + w, c.y + w));
+            p.line_to(Point::new(c.x, c.y + ray));
+            p.line_to(Point::new(c.x - w, c.y + w));
+            p.line_to(Point::new(c.x - ray, c.y));
+            p.line_to(Point::new(c.x - w, c.y - w));
+            p.close();
+        });
+        frame.fill(
+            &rays,
+            Color {
+                a: 0.15 + 0.6 * k,
+                ..halo
+            },
+        );
         frame.fill(&Path::circle(c, core), hue);
         if day {
             frame.stroke(
@@ -266,6 +275,12 @@ mod tests {
         assert_eq!(s(14.0), 0.0);
         assert!(s(8.0) > s(10.0));
         assert_eq!(Look::default().strength(), None);
+        // No step anywhere in between: a tenth of a magnitude moves it
+        // by little.
+        for m in 50..140 {
+            let m = m as f32 / 10.0;
+            assert!((s(m) - s(m + 0.1)).abs() < 0.02, "{m}");
+        }
     }
 
     #[test]

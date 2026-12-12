@@ -918,11 +918,17 @@ impl Model {
                     .and_then(|me| me.campaigns.iter().find(|c| c.name == name));
                 Some((name, progress))
             }
-            // Before any task: the first campaign the site lists.
+            // Before any task: the first campaign the site lists that
+            // still has stars to confirm, else the last one listed.
             None => self
                 .me
                 .as_ref()
-                .and_then(|me| me.campaigns.first())
+                .and_then(|me| {
+                    me.campaigns
+                        .iter()
+                        .find(|c| c.done < c.tasks)
+                        .or_else(|| me.campaigns.last())
+                })
                 .map(|c| (c.name.clone(), Some(c))),
         }
     }

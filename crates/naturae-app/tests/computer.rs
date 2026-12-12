@@ -1097,9 +1097,9 @@ fn the_ring_walks_the_actions_and_enter_presses() {
     let draw = |run: &Run| drop(naturae_app::view::view(&run.app, window));
     draw(&run);
     let count = keys::count(false);
-    // The side bar's seven entries, Night and Day; and the state's
-    // button, in the states that have one.
-    assert!(count >= 9, "{count} actions on Now");
+    // The side bar's seven entries and the palette button; and the
+    // state's button, in the states that have one.
+    assert!(count >= 8, "{count} actions on Now");
     assert_eq!(run.app.ring, None);
     let tab = |run: &mut Run, modifiers| {
         press(run, Key::Named(Named::Tab), modifiers);

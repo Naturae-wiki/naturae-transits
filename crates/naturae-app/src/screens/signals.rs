@@ -2,12 +2,12 @@
 //! computer sent, from the app's history, under a paragraph that is always
 //! there: a signal is not a planet (plan, "Honest content").
 
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Fill};
 use time::UtcOffset;
 use transit_protocol::MeResponse;
 
-use crate::app::App;
+use crate::app::{App, Message};
 use crate::history::{History, Kind, Record, Signal};
 use crate::report_view;
 use crate::style::{SERIF, Tokens};
@@ -21,6 +21,8 @@ const WIDTH: f32 = 784.0;
 /// One signal of the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// The star the signal is of: a click opens it.
+    pub id: uuid::Uuid,
     pub tic: u64,
     pub sector: u16,
     /// "every 6.27 days", or "single dip".
@@ -58,6 +60,7 @@ pub fn numbers(signal: &Signal) -> String {
 
 fn row_of(record: &Record, signal: &Signal, offset: UtcOffset) -> Row {
     Row {
+        id: record.id,
         tic: record.tic,
         sector: signal.sector,
         kind: words::history::signal_kind(signal),
@@ -119,9 +122,27 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 if i > 0 {
                     list = list.push(rule(t));
                 }
-                list = list.push(signal_row(Some(format!("TIC {}", signal.tic)), signal, t));
+                // A click opens the star, with a way back here.
+                let open = Message::OpenStarFrom(signal.id, crate::app::Screen::Signals);
+                let line = signal_row(Some(format!("TIC {}", signal.tic)), signal, t);
+                list = list.push(
+                    button(line)
+                        .width(Fill)
+                        .padding([0, 10])
+                        .on_press(open)
+                        .style(move |_, status| button::Style {
+                            background: matches!(
+                                status,
+                                button::Status::Hovered | button::Status::Pressed
+                            )
+                            .then(|| iced::Background::from(crate::view::half(t.pill))),
+                            text_color: t.strong,
+                            border: crate::view::rounded(10.0),
+                            ..button::Style::default()
+                        }),
+                );
             }
-            body = body.push(card(t, list).padding([6, 18]).width(Fill));
+            body = body.push(card(t, list).padding([6, 8]).width(Fill));
         }
     }
     container(scroll(super::stars::clear(body), t))

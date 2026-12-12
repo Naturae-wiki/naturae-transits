@@ -11,6 +11,7 @@ use iced::{Alignment, Background, Color, Element, Fill, Length, Padding, Shadow,
 use crate::app::{App, Message, Screen};
 use crate::brand::PRODUCT_NAME;
 use crate::chart::Tracked;
+use crate::icons::{Icon, icon};
 use crate::mark::mark;
 use crate::style::{AVATAR_FROM, AVATAR_TO, Mode, SANS_MEDIUM, SERIF, Tokens};
 use crate::text as words;
@@ -94,29 +95,45 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     .spacing(10)
     .align_y(Alignment::Center);
 
-    // One entry of the side bar.
-    let entry = |name: &'static str, on: bool, message: Message| -> El<'a> {
+    // One entry of the side bar: its icon, its name, and a word at the
+    // right when there is one (the state of the work, beside "Now").
+    let entry = |name: &'static str,
+                 glyph: Icon,
+                 on: bool,
+                 message: Message,
+                 word: Option<(&'static str, Color)>|
+     -> El<'a> {
+        let mut line = row![
+            icon(glyph, 16.0, if on { t.accent } else { t.faint }),
+            text(name)
+                .size(14.5)
+                .line_height(1.2)
+                .color(if on { t.strong } else { t.soft }),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if let Some((word, colour)) = word {
+            line = line
+                .push(space().width(Fill))
+                .push(text(word).size(11.5).color(colour));
+        }
         // Seven entries and the campaign must fit the side bar of the
         // usual window: each is lower than the four of before were.
         crate::keys::focusable(
             message.clone(),
             10.0,
             t,
-            button(text(name).size(14.5).line_height(1.2).color(if on {
-                t.strong
-            } else {
-                t.soft
-            }))
-            .width(Fill)
-            .padding([4, 12])
-            .on_press(message)
-            .style(move |_, status| button::Style {
-                background: (on || matches!(status, button::Status::Hovered))
-                    .then(|| Background::from(if on { t.pill } else { half(t.pill) })),
-                text_color: t.strong,
-                border: rounded(10.0),
-                ..button::Style::default()
-            }),
+            button(line)
+                .width(Fill)
+                .padding([5, 10])
+                .on_press(message)
+                .style(move |_, status| button::Style {
+                    background: (on || matches!(status, button::Status::Hovered))
+                        .then(|| Background::from(if on { t.pill } else { half(t.pill) })),
+                    text_color: t.strong,
+                    border: rounded(10.0),
+                    ..button::Style::default()
+                }),
         )
     };
     // The name of a group, above its entries.
@@ -135,19 +152,39 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let here = app.reading.history.entry();
     let read = column![group_name(words::GROUP_READ)]
         .extend(Place::LISTED.iter().map(|place| {
+            let glyph = match place {
+                Place::Search => Icon::Search,
+                Place::Saved => Icon::Saved,
+                _ => Icon::Home,
+            };
             entry(
                 words::place(place),
+                glyph,
                 reading && here.as_ref() == Some(place),
                 Message::Read(crate::wiki::Msg::Go(place.clone())),
+                None,
             )
         }))
         .spacing(1);
     let compute = column![group_name(words::GROUP_COMPUTE)]
         .extend(Screen::ALL.iter().map(|&screen| {
+            let glyph = match screen {
+                Screen::Now => Icon::Now,
+                Screen::Stars => Icon::Stars,
+                Screen::Signals => Icon::Signals,
+                Screen::Computer => Icon::Computer,
+            };
+            // The state of the work, seen from every screen.
+            let word = (screen == Screen::Now && app.model.connecting.is_none())
+                .then(|| words::side_status(&app.model.status))
+                .flatten()
+                .map(|w| (w, if w == "working" { t.live } else { t.faint }));
             entry(
                 screen.name(),
+                glyph,
                 !reading && screen == app.screen,
                 Message::Nav(screen),
+                word,
             )
         }))
         .spacing(1);
@@ -203,10 +240,8 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                     }
                 })
                 .height(Fill),
-            space().height(8),
-            mode_switch(app.mode, t),
             space().height(14),
-            account(app, t),
+            row![account(app, t), mode_switch(app.mode, t)].align_y(Alignment::Center),
         ]
         .height(Fill),
     )
@@ -229,13 +264,14 @@ fn campaign_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     match model.campaign() {
         Some((name, progress)) => {
             let title = progress.map_or(name.clone(), |p| p.title.clone());
-            body = body.push(text(title).size(14.5).color(t.strong));
+            body = body.push(text(title).size(14).line_height(1.3).color(t.strong));
             if let Some(p) = progress {
-                let (line, about) = words::campaign_progress(p);
+                let (line, _) = words::campaign_progress(p);
                 body = body
-                    .push(space().height(4))
-                    .push(text(line).size(13).color(t.soft))
-                    .push(text(about).size(11.5).line_height(1.35).color(t.faint));
+                    .push(space().height(9))
+                    .push(progress_bar(p.done, p.tasks, t))
+                    .push(space().height(6))
+                    .push(text(line).size(12.5).color(t.soft));
             }
         }
         None => {
@@ -247,10 +283,57 @@ fn campaign_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             body = body.push(text(line).size(14.5).color(t.strong));
         }
     }
-    body = body
-        .push(space().height(4))
-        .push(note(words::not_a_planet(model.experimental()), t));
-    card(t, body).padding([14, 16]).width(Fill).into()
+    body = body.push(space().height(4)).push(
+        text(words::campaign_kind(model.experimental()))
+            .size(11.5)
+            .line_height(1.35)
+            .color(t.faint),
+    );
+    container(body)
+        .padding([12, 14])
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(half(t.pill).into()),
+            border: rounded(12.0),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A thin bar: `done` of `total`, in the accent colour.
+fn progress_bar<'a>(done: u64, total: u64, t: &'static Tokens) -> El<'a> {
+    let share = if total == 0 {
+        0.0
+    } else {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    };
+    let filled = (share * 1000.0).round() as u16;
+    let bar = |portion: u16, colour: Color| -> El<'a> {
+        container(space())
+            .width(Length::FillPortion(portion))
+            .height(4)
+            .style(move |_| container::Style {
+                background: Some(colour.into()),
+                border: rounded(2.0),
+                ..container::Style::default()
+            })
+            .into()
+    };
+    let mut line = row![];
+    if filled > 0 {
+        line = line.push(bar(filled, t.accent));
+    }
+    if filled < 1000 {
+        line = line.push(bar(1000 - filled, t.border));
+    }
+    container(line.spacing(0))
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(t.border.into()),
+            border: rounded(2.0),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// Says plainly that this window works against a test site.
@@ -314,6 +397,7 @@ fn account<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     ]
     .spacing(10)
     .align_y(Alignment::Center)
+    .width(Fill)
     .into()
 }
 
@@ -335,37 +419,55 @@ fn mark_sheet(app: &App) -> El<'_> {
 
 /// Night / Day switch at the foot of the sidebar.
 fn mode_switch<'a>(mode: Mode, t: &'static Tokens) -> El<'a> {
-    let option = |label: &'static str, this: Mode| {
-        let on = mode == this;
-        let switch = button(
-            text(label)
-                .size(12.5)
-                .color(if on { t.strong } else { t.faint }),
-        )
-        .padding([4, 12])
-        .on_press(Message::SetMode(this))
-        .style(move |_, _| button::Style {
-            background: on.then(|| Background::from(t.pill)),
+    // One button: the moon in the night palette, the sun in the day one;
+    // a press changes to the other.
+    let (glyph, other) = match mode {
+        Mode::Night => (Icon::Moon, Mode::Day),
+        Mode::Day => (Icon::Sun, Mode::Night),
+    };
+    let switch = button(icon(glyph, 17.0, t.soft))
+        .padding(7)
+        .on_press(Message::SetMode(other))
+        .style(move |_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then(|| Background::from(t.pill)),
             text_color: t.strong,
             border: rounded(999.0),
             ..button::Style::default()
         });
-        crate::keys::focusable(Message::SetMode(this), 999.0, t, switch)
-    };
-    container(row![option("Night", Mode::Night), option("Day", Mode::Day)].spacing(2))
-        .padding(3)
-        .style(move |_| container::Style {
-            border: Border {
-                color: t.border,
-                width: 1.0,
-                radius: Radius::from(999.0),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    crate::keys::focusable(Message::SetMode(other), 999.0, t, switch)
 }
 
 // ---------------------------------------------------------------- pieces
+
+/// The way back from a nested page, at its top left: an arrow and the
+/// name of where it goes, the same on every such page.
+pub fn back_link<'a>(to: String, message: Message, t: &'static Tokens) -> El<'a> {
+    let link = button(
+        row![
+            icon(Icon::Back, 15.0, t.soft),
+            text(to).size(13).color(t.soft)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 8])
+    .on_press(message.clone())
+    .style(move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then(|| Background::from(t.pill)),
+        text_color: t.strong,
+        border: rounded(8.0),
+        ..button::Style::default()
+    });
+    // Flush with the page's left edge: the padding is the hover's room.
+    container(crate::keys::focusable(message, 8.0, t, link))
+        .padding(Padding {
+            left: 0.0,
+            ..Padding::ZERO
+        })
+        .into()
+}
 
 pub fn card<'a>(
     t: &'static Tokens,

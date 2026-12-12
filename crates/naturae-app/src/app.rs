@@ -322,6 +322,10 @@ pub struct App {
     /// Older stars whose icon has no brightness yet: (star, TIC, sector),
     /// filled one at a time.
     looks_to_fill: VecDeque<(uuid::Uuid, u64, u16)>,
+    /// Where the opened star was opened from.
+    star_from: Screen,
+    /// A page opened from a planet-search screen: that screen, and the page.
+    page_from: Option<(Screen, String)>,
 }
 
 /// Disconnecting this computer, from "This computer": where it is.
@@ -408,6 +412,9 @@ pub enum Message {
     OpenStar(uuid::Uuid),
     /// "All stars": back to the list.
     CloseStar,
+    /// A star opened from another screen (a signal of Signals): My stars
+    /// shows it, and its back link returns there.
+    OpenStarFrom(uuid::Uuid, Screen),
     /// The person chose a sector of the star opened.
     ShowStarSector(u16),
     Tick,
@@ -826,6 +833,8 @@ impl App {
             frames: 0,
             drawn: None,
             looks_to_fill,
+            star_from: Screen::Stars,
+            page_from: None,
         };
         (app, Task::batch(tasks))
     }
@@ -1047,6 +1056,20 @@ impl App {
         self.star_open
     }
 
+    /// The planet-search screen `place` was opened from, when it is the
+    /// page opened from there.
+    pub fn page_from(&self, place: &Place) -> Option<Screen> {
+        match (place, &self.page_from) {
+            (Place::Page(id), Some((screen, from))) if id == from => Some(*screen),
+            _ => None,
+        }
+    }
+
+    /// The screen the opened star was opened from, where its back link goes.
+    pub fn star_from(&self) -> Screen {
+        self.star_from
+    }
+
     /// The sector the person chose for the opened star's chart.
     pub fn star_sector(&self) -> Option<u16> {
         self.star_sector
@@ -1079,6 +1102,7 @@ impl App {
         let now = (self.outside.now)();
         match msg {
             Msg::Go(place) => {
+                self.page_from = None;
                 self.reading.history.go(place);
                 self.arrive()
             }
@@ -1108,7 +1132,11 @@ impl App {
                     None => Task::none(),
                 }
             }
-            Msg::Open(id) => self.read_page(id, None),
+            Msg::Open(id) => {
+                // A page opened from a planet-search screen goes back there.
+                self.page_from = (self.group == Group::Compute).then(|| (self.screen, id.clone()));
+                self.read_page(id, None)
+            }
             Msg::Link(href) => match wiki::page::classify(&href, false) {
                 wiki::page::Target::Page { id, anchor } => self.read_page(id, anchor),
                 wiki::page::Target::Anchor(anchor) => wiki::page::scroll_to_anchor(&anchor),
@@ -2116,9 +2144,22 @@ impl App {
                 if self.history.get(id).is_some() {
                     self.star_open = Some(id);
                     self.star_sector = None;
+                    self.star_from = Screen::Stars;
                 }
             }
-            Message::CloseStar => self.star_open = None,
+            Message::OpenStarFrom(id, from) => {
+                if self.history.get(id).is_some() {
+                    self.screen = Screen::Stars;
+                    self.star_open = Some(id);
+                    self.star_sector = None;
+                    self.star_from = from;
+                }
+            }
+            Message::CloseStar => {
+                self.star_open = None;
+                self.screen = self.star_from;
+                self.star_from = Screen::Stars;
+            }
             Message::ShowStarSector(sector) => self.star_sector = Some(sector),
             Message::Tick => {
                 self.model.tick(now());

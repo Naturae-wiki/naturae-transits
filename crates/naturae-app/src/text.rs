@@ -106,6 +106,29 @@ pub fn pill(status: &Status) -> &'static str {
     }
 }
 
+/// One word beside "Now" in the side bar, so the state is seen from
+/// every screen; `None` when there is nothing to say there.
+pub fn side_status(status: &Status) -> Option<&'static str> {
+    Some(match status {
+        Status::Starting => "starting",
+        Status::Working => "working",
+        Status::Pausing => "pausing",
+        Status::Paused | Status::DailyLimit { .. } | Status::Rule(_) | Status::ComputeOff => {
+            "paused"
+        }
+        Status::WaitingForStar { .. } | Status::SlowedDown { .. } | Status::Held { .. } => {
+            "waiting"
+        }
+        Status::Offline { .. } => "offline",
+        Status::Busy => "busy",
+        Status::UpdateNeeded(_) => "update",
+        Status::NotInTest | Status::Blocked | Status::TooManyDevices | Status::Error(_) => {
+            "stopped"
+        }
+        Status::Disconnected | Status::NotConnected => return None,
+    })
+}
+
 /// The sentence under the pill, when nothing is in hand (or always, for
 /// the states that need the person).
 pub fn status_line(model: &Model) -> String {
@@ -252,8 +275,21 @@ pub fn campaign_progress(c: &CampaignProgress) -> (String, &'static str) {
             thousands(c.done),
             plural(c.tasks, "star", "stars")
         ),
-        "Confirmed: the copies of different volunteers matched. Counts everyone's work.",
+        CONFIRMED_MEANS,
     )
+}
+
+/// What "confirmed" means, said once on the Now screen.
+pub const CONFIRMED_MEANS: &str =
+    "Confirmed: the copies of different volunteers matched. Counts everyone's work.";
+
+/// The short line of the side bar's campaign card.
+pub fn campaign_kind(experimental: Option<bool>) -> &'static str {
+    match experimental {
+        Some(true) => "Test campaign · a signal is not a planet",
+        Some(false) => "A signal is not a planet until people check it",
+        None => "A signal is not a planet",
+    }
 }
 
 /// The button of the daily limit's pause: it goes to "This computer".
@@ -1037,8 +1073,8 @@ pub mod history {
 // ------------------------------------------------------------------ wiki
 
 /// The two groups of the side bar.
-pub const GROUP_READ: &str = "Read";
-pub const GROUP_COMPUTE: &str = "Compute";
+pub const GROUP_READ: &str = "Wiki";
+pub const GROUP_COMPUTE: &str = "Planet search";
 
 /// The name of a Read screen in the side bar.
 pub fn place(place: &Place) -> &'static str {

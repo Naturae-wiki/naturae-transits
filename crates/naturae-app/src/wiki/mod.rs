@@ -144,6 +144,11 @@ impl History {
         }
     }
 
+    /// The place one step back, if there is one.
+    pub fn previous(&self) -> Option<&Place> {
+        self.at.checked_sub(1).map(|i| &self.places[i])
+    }
+
     pub fn can_back(&self) -> bool {
         self.at > 0
     }
@@ -306,6 +311,19 @@ impl Reading {
             return &subject.name;
         }
         crate::text::place(place)
+    }
+
+    /// The name a back link gives `place`: a page's title, a subject's
+    /// name, else the side bar's name.
+    pub fn back_label(&self, place: &Place) -> String {
+        match place {
+            Place::Page(id) => self
+                .reader
+                .doc(id)
+                .map_or_else(|| crate::text::BACK.to_string(), |d| d.page.title.clone()),
+            Place::Subject(slug) => self.subject_name(slug),
+            other => crate::text::place(other).to_string(),
+        }
     }
 
     /// The name of a subject, by its slug.

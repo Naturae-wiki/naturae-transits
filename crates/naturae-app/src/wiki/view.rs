@@ -53,19 +53,33 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         .into()
 }
 
-/// The name of the screen, and Back and Forward at the right; for a
-/// page, the way to it on the website too.
+/// The head of a Read screen. A nested one (a page, a subject) has its
+/// way back at the left, named after where it goes; the others their
+/// name. At the right: Forward, and for a page the way to it on the
+/// website.
 pub fn head<'a>(app: &'a App, place: &Place, t: &'static Tokens) -> El<'a> {
     let history = &app.reading.history;
     let browser: El<'a> = match place {
         Place::Page(_) => step(words::reader::OPEN_IN_BROWSER, Some(Msg::Browse), t),
         _ => space().into(),
     };
+    let nested = matches!(place, Place::Page(_) | Place::Subject(_));
+    let left: El<'a> = match (nested, app.page_from(place), history.previous()) {
+        // Opened from a screen of the planet search ("How this works").
+        (true, Some(screen), _) => {
+            crate::view::back_link(screen.name().to_string(), Message::Nav(screen), t)
+        }
+        (true, None, Some(previous)) => crate::view::back_link(
+            app.reading.back_label(previous),
+            Message::Read(Msg::Back),
+            t,
+        ),
+        _ => eyebrow(app.reading.head_label(place), t.faint),
+    };
     row![
-        eyebrow(app.reading.head_label(place), t.faint),
+        left,
         space().width(Fill),
         browser,
-        step(words::BACK, history.can_back().then_some(Msg::Back), t),
         step(
             words::FORWARD,
             history.can_forward().then_some(Msg::Forward),

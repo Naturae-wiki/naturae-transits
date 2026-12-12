@@ -288,17 +288,8 @@ pub(crate) fn quiet_button<'a>(
 /// was kept, and the signals of the report.
 fn star<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
     let model = &app.model;
-    let head = row![
-        eyebrow("My stars", t.faint),
-        space().width(Fill),
-        quiet_button(
-            words::history::ALL_STARS.into(),
-            false,
-            Message::CloseStar,
-            t
-        ),
-    ]
-    .align_y(Alignment::Center);
+    // Back to where the star was opened from: My stars, or Signals.
+    let head = crate::view::back_link(app.star_from().name().to_string(), Message::CloseStar, t);
     let mut body = column![
         head,
         space().height(2),
@@ -406,6 +397,7 @@ fn star<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
         .iter()
         .flatten()
         .map(|signal| signals::Row {
+            id: record.id,
             tic: record.tic,
             sector: signal.sector,
             kind: words::history::signal_kind(signal),

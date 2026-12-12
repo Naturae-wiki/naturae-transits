@@ -396,6 +396,35 @@ fn the_campaign_comes_from_the_task_then_the_site() {
 }
 
 #[test]
+fn after_a_restart_the_campaign_with_work_left_is_shown() {
+    let rec = recording();
+    let mut me = rec.me.clone();
+    let mut done = me.campaigns[0].clone();
+    done.name = "first-test".into();
+    done.title = "Test: known planets".into();
+    done.done = done.tasks;
+    let mut open = me.campaigns[0].clone();
+    open.name = "second-test".into();
+    open.done = 0;
+    open.tasks = 100;
+    me.campaigns = vec![done.clone(), open];
+    let mut model = Model::new(OffsetDateTime::UNIX_EPOCH, UtcOffset::UTC, false);
+    model.me_arrived(me.clone());
+    assert_eq!(model.campaign().unwrap().0, "second-test");
+    // Every campaign finished: the last one the site lists.
+    me.campaigns = vec![
+        done.clone(),
+        CampaignProgress {
+            name: "also-done".into(),
+            ..done
+        },
+    ];
+    let mut model = Model::new(OffsetDateTime::UNIX_EPOCH, UtcOffset::UTC, false);
+    model.me_arrived(me);
+    assert_eq!(model.campaign().unwrap().0, "also-done");
+}
+
+#[test]
 fn today_starts_again_at_midnight() {
     let rec = recording();
     let (mut model, end) = worked(&rec);
