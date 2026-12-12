@@ -6,10 +6,10 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 
 ## Status
 
-- The engine works. On held-out data it finds known planets (91 of 100 in the last validation), finds injected transits of 1000 ppm and deeper with periods up to 7 days on quiet stars (180 of 180), and no longer turns one isolated dip into a periodic signal (0 of 60).
-- **The engine is not cleared for volunteers.** The last validated version is 0.3. It passed 9 of 11 criteria and missed two: it recognised 32 of 50 real eclipsing binaries (need 40), and it showed 6 periodic signals per 100 unfiltered bright stars as planet candidates without a binary warning (limit 5). Every earlier version was also not cleared. See [`docs/validation.md`](docs/validation.md).
-- Version 0.4 is in progress. The source on this branch already reports `transit-core 0.4.0` and has new parameters, but their defaults are not final and 0.4 has not been validated. Treat 0.3 as the last validated version.
-- Nothing has been distributed. There is no installer, no public release and no candidate from this engine has been checked or published.
+- The engine works. On held-out data, engine 0.5 recovered 96 of 100 known planets, found 179 of 180 injected transits of 1000 ppm and deeper with periods up to 7 days on quiet stars, identified 42 of 50 known eclipsing binaries as non-planets, and showed 1 periodic signal per 100 unfiltered bright stars as a planet candidate without a binary warning.
+- **Engine 0.5 is the first version to pass all twelve validation criteria** (run on 2026-12-10, thresholds fixed beforehand, data never seen by any earlier version). It is the version the validation clears for volunteers. Every earlier version missed at least one criterion; 0.4 was never sent to the held-out test. See [`docs/validation.md`](docs/validation.md) and [`validation/REPORT.md`](validation/REPORT.md).
+- The pass has limits the criteria do not cover: sensitivity on noisy stars (about two in five bright stars) is lower; 6 of 50 known binaries still look like planets; the margin on binaries is small (42 against 40); periods beyond 12 days are barely tested; bit-identical results are not yet checked on Linux or Windows hardware. A candidate from the engine is not a planet until it is cross-matched and followed up.
+- There is no installer and no public release, and no candidate from this engine has been checked or published.
 
 ## Layout
 
@@ -20,8 +20,8 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 | `docs/engine.md` | How the engine works, step by step. |
 | `docs/validation.md` | How the engine is judged, the data each version used, the verdicts. |
 | `docs/cli.md` | Every command and option of the program. |
-| `docs/superpowers/specs/` | Design notes. The overall design and one note per engine version (0.2, 0.3, 0.4) with the pass thresholds written before the data was analysed. |
-| `validation/` | Reports (`REPORT.md` for 0.3, `REPORT-0.2.md`, `REPORT-0.1.md`), target lists (`targets/`), result files (`results/`) and diagnosis notes and scripts (`diagnosis/`). `validation/data/` holds downloaded light curves and is not tracked. |
+| `docs/superpowers/specs/` | Design notes. The overall design and one note per engine version (0.2, 0.3, 0.4, 0.5) with the pass thresholds written before the data was analysed. |
+| `validation/` | Reports (`REPORT.md` for 0.5, `REPORT-0.3.md`, `REPORT-0.2.md`, `REPORT-0.1.md`), target lists (`targets/`), result files (`results/`) and diagnosis notes and scripts (`diagnosis/`). `validation/data/` holds downloaded light curves and is not tracked. |
 | `tools/reference/make_golden.py` | Python script that makes the reference values from astropy used to check the box search. Python is only for the references, not part of the pipeline. |
 | `.github/workflows/ci.yml` | CI: format check, clippy and `cargo test` on Linux, macOS and Windows. |
 
@@ -58,7 +58,7 @@ All options are in [`docs/cli.md`](docs/cli.md). What the fields of the report m
 
 - [`docs/engine.md`](docs/engine.md): how a signal is found and vetted.
 - [`docs/validation.md`](docs/validation.md): why the numbers can be trusted, and what they say.
-- [`validation/REPORT.md`](validation/REPORT.md): the full report of the last validated version (0.3).
+- [`validation/REPORT.md`](validation/REPORT.md): the full report of the validated version (0.5).
 
 ## Licence
 
