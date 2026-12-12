@@ -319,7 +319,8 @@ fn how_this_works<'a>(app: &'a App, short: bool, t: &'static Tokens) -> Option<E
     }]
     .align_y(Alignment::Center);
     for link in links {
-        let mut name = row![
+        // No status tag here: the page says it once it is opened.
+        let name = row![
             text(link.title)
                 .size(13.5)
                 .font(SANS_MEDIUM)
@@ -329,9 +330,6 @@ fn how_this_works<'a>(app: &'a App, short: bool, t: &'static Tokens) -> Option<E
         ]
         .spacing(5)
         .align_y(Alignment::Center);
-        if let Some(status) = link.status {
-            name = name.push(crate::wiki::view::tag(status, t));
-        }
         // In a short window the titles alone, on one line: the chart
         // keeps its room. The sentence of each is in a taller window.
         let label: El<'a> = if short {
