@@ -601,6 +601,27 @@ impl History {
         }
     }
 
+    /// The brightness and temperature of star `id`, read later.
+    pub fn set_look(&mut self, id: Uuid, look: Look) {
+        let Some(record) = self.get(id) else {
+            return;
+        };
+        let mut line = Record::new(id, record.tic);
+        line.look = Some(look);
+        self.add(line);
+    }
+
+    /// The stars with no look yet, newest first: (star, TIC, its first
+    /// sector). Those with no sector are left out.
+    pub fn missing_looks(&self) -> Vec<(Uuid, u64, u16)> {
+        self.records
+            .iter()
+            .rev()
+            .filter(|r| r.look.is_none())
+            .filter_map(|r| Some((r.id, r.tic, *r.sectors.first()?)))
+            .collect()
+    }
+
     /// A line for star `id` with what its claim told.
     fn claimed(&self, id: Uuid, tic: u64) -> Record {
         let mut line = Record::new(id, tic);

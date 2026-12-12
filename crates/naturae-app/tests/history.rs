@@ -399,3 +399,34 @@ fn my_stars_counts_the_account_as_now_does() {
     let model = naturae_app::fixtures::model("not-connected", &recording).unwrap();
     assert_eq!(model.account_stars(), None);
 }
+
+#[test]
+fn older_stars_get_their_look_filled() {
+    use naturae_app::star_icon::Look;
+    let mut history = History::memory();
+    tell(&mut history, &recorded());
+    // A star whose file was read keeps the look of its header.
+    assert!(
+        history
+            .records()
+            .any(|r| r.look.is_some_and(|l| l.is_known()))
+    );
+    // The others are listed, newest first, each with a sector to read.
+    let missing = history.missing_looks();
+    assert!(!missing.is_empty());
+    let order: Vec<_> = history
+        .records()
+        .filter(|r| r.look.is_none() && !r.sectors.is_empty())
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(missing.iter().map(|m| m.0).collect::<Vec<_>>(), order);
+    let (first, tic, _) = missing[0];
+    let look = Look {
+        tmag: Some(9.5),
+        teff: Some(5800.0),
+    };
+    history.set_look(first, look);
+    assert_eq!(history.get(first).unwrap().look, Some(look));
+    assert_eq!(history.get(first).unwrap().tic, tic);
+    assert!(history.missing_looks().iter().all(|(id, ..)| *id != first));
+}

@@ -12,6 +12,7 @@
 //! Read screens arrives as [`Message::Read`] and never touches the model
 //! of the work.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,6 +36,7 @@ use crate::rules::{self, Machine, Overrides, PauseReason};
 use crate::runner::{self, Control, FromLink, FromLoop, LinkControl, MeFailure, Outside, Setup};
 use crate::screens::computer::{self, Folder};
 use crate::settings::{self, Appearance, Settings};
+use crate::star_icon::{Look, look_of};
 use crate::style::Mode;
 use crate::text;
 use crate::tray;
@@ -317,6 +319,9 @@ pub struct App {
     /// stars), its sector, and whether its curves were read. A change
     /// clears them.
     drawn: Option<(Screen, uuid::Uuid, Option<u16>, bool)>,
+    /// Older stars whose icon has no brightness yet: (star, TIC, sector),
+    /// filled one at a time.
+    looks_to_fill: VecDeque<(uuid::Uuid, u64, u16)>,
 }
 
 /// Disconnecting this computer, from "This computer": where it is.
@@ -394,6 +399,9 @@ pub enum Message {
     Me(Result<MeResponse, MeFailure>),
     /// The curves of a downloaded star were read.
     Curves(uuid::Uuid, Arc<StarCurves>),
+    /// The header of an older star's file was read for its icon; `None`
+    /// when it could not be reached (tried again at the next start).
+    LookFilled(uuid::Uuid, Option<Look>),
     /// The person chose a sector of the star shown.
     ShowSector(u16),
     /// A click on a star of My stars: it is opened.
@@ -725,6 +733,17 @@ impl App {
         if mode.is_none() && screenshot.is_none() {
             tasks.push(system::theme().map(Message::SystemMode));
         }
+        // Stars searched before the app kept their brightness: their
+        // icon is filled from the public archive, a header at a time. Not
+        // in the demo build, which talks to this computer only.
+        let mut looks_to_fill: VecDeque<_> = if setup.is_some() && !options.demo {
+            history.missing_looks().into()
+        } else {
+            VecDeque::new()
+        };
+        if let Some(next) = looks_to_fill.pop_front() {
+            tasks.push(fill_look(next));
+        }
         if let Some(setup) = &setup {
             let setup = setup.clone();
             tasks.push(Task::perform(
@@ -806,6 +825,7 @@ impl App {
             screenshot,
             frames: 0,
             drawn: None,
+            looks_to_fill,
         };
         (app, Task::batch(tasks))
     }
@@ -2083,6 +2103,14 @@ impl App {
                 self.history.curves(id, &curves);
                 self.model.curves_ready(id, curves);
             }
+            Message::LookFilled(id, look) => {
+                if let Some(look) = look {
+                    self.history.set_look(id, look);
+                }
+                if let Some(next) = self.looks_to_fill.pop_front() {
+                    return fill_look(next);
+                }
+            }
             Message::ShowSector(sector) => self.model.show_sector(sector),
             Message::OpenStar(id) => {
                 if self.history.get(id).is_some() {
@@ -2610,6 +2638,29 @@ fn history_key(event: keyboard::Event) -> Option<Message> {
         keyboard::Key::Character("]") => Some(Message::Read(wiki::Msg::Forward)),
         _ => None,
     }
+}
+
+/// Reads the primary header of one sector's file of an older star, from
+/// the public TESS archive (a listing and a 28.8 kB range request), for
+/// its icon. A star with no such file gets an empty look, so it is not
+/// asked for again; a network failure gets `None`.
+fn fill_look((id, tic, sector): (uuid::Uuid, u64, u16)) -> Task<Message> {
+    use naturae_client::mast;
+    // The thread starts when the task is run, not when it is made.
+    Task::perform(
+        async move {
+            runner::blocking(move || {
+                let key = mast::find_light_curve(tic, sector).ok()?;
+                let Some(key) = key else {
+                    return Some(Look::default());
+                };
+                let bytes = mast::header_bytes(&key).ok()?;
+                Some(look_of(&bytes))
+            })
+            .await
+        },
+        move |look| Message::LookFilled(id, look),
+    )
 }
 
 /// Reads the downloaded files of a star on a thread of its own. A panic
