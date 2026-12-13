@@ -324,6 +324,10 @@ pub struct App {
     looks_to_fill: VecDeque<(uuid::Uuid, u64, u16)>,
     /// Where the opened star was opened from.
     star_from: Screen,
+    /// Whether the standings of sent stars are being asked; and whether the
+    /// site lacks the call, so they are not asked again until the next start.
+    standings_asked: bool,
+    standings_off: bool,
     /// A page opened from a planet-search screen: that screen, and the page.
     page_from: Option<(Screen, String)>,
 }
@@ -406,6 +410,8 @@ pub enum Message {
     /// The header of an older star's file was read for its icon; `None`
     /// when it could not be reached (tried again at the next start).
     LookFilled(uuid::Uuid, Option<Look>),
+    /// What the site told about stars this computer sent.
+    Standings(Result<Vec<transit_protocol::Standing>, runner::StandingsFailure>),
     /// The person chose a sector of the star shown.
     ShowSector(u16),
     /// A click on a star of My stars: it is opened.
@@ -834,6 +840,8 @@ impl App {
             drawn: None,
             looks_to_fill,
             star_from: Screen::Stars,
+            standings_asked: false,
+            standings_off: false,
             page_from: None,
         };
         (app, Task::batch(tasks))
@@ -1511,6 +1519,27 @@ impl App {
         )
     }
 
+    /// Asks the site what became of the stars this computer sent, after
+    /// each answer about the account; not in the demo, and not from a site
+    /// without the call.
+    fn ask_standings(&mut self) -> Task<Message> {
+        let (Some(setup), Some(token)) = (&self.setup, &self.token) else {
+            return Task::none();
+        };
+        if self.model.demo || self.standings_off || self.standings_asked {
+            return Task::none();
+        }
+        let ids = self.history.standings_due(OffsetDateTime::now_utc());
+        if ids.is_empty() {
+            return Task::none();
+        }
+        self.standings_asked = true;
+        Task::perform(
+            runner::fetch_standings(setup.server.clone(), token.clone(), ids),
+            Message::Standings,
+        )
+    }
+
     fn me_due(&self) -> bool {
         let Some(asked) = self.me_asked else {
             return self.token.is_some();
@@ -2124,7 +2153,18 @@ impl App {
                     }
                 }
             }
-            Message::Me(Ok(me)) => self.model.me_arrived(me),
+            Message::Me(Ok(me)) => {
+                self.model.me_arrived(me);
+                return self.ask_standings();
+            }
+            Message::Standings(answer) => {
+                self.standings_asked = false;
+                match answer {
+                    Ok(standings) => self.history.set_standings(&standings),
+                    Err(runner::StandingsFailure::Unsupported) => self.standings_off = true,
+                    Err(_) => {}
+                }
+            }
             Message::Me(Err(MeFailure::Offline)) => self.model.me_failed_offline(),
             Message::Me(Err(MeFailure::Refused)) => {}
             Message::Curves(id, curves) => {

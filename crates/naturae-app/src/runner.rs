@@ -32,7 +32,7 @@ use naturae_client::token::{Slot, TokenStore};
 use naturae_client::work::{self, Engine, Hooks, Pause, Settings, Summary};
 use transit_protocol::{
     CampaignFile, ClaimRequest, ClaimResponse, LinkGranted, LinkRequest, LinkStart, MeResponse,
-    ReleaseReason, ResultReceipt, ResultSubmission,
+    ReleaseReason, ResultReceipt, ResultSubmission, Standing,
 };
 use uuid::Uuid;
 
@@ -461,6 +461,35 @@ pub fn fetch_me(
         api.me().map_err(|e| match e {
             ApiError::Network(_) => MeFailure::Offline,
             _ => MeFailure::Refused,
+        })
+    })
+}
+
+/// Why the standings of sent stars did not come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandingsFailure {
+    /// The site cannot be reached.
+    Offline,
+    /// The site does not have the call yet (404): not asked again.
+    Unsupported,
+    /// The site answered with another error.
+    Refused,
+}
+
+/// Asks the site what became of the stars `ids` this account sent
+/// (`POST /api/v1/compute/standings`), on a thread of its own.
+pub fn fetch_standings(
+    server: String,
+    token: Token,
+    ids: Vec<Uuid>,
+) -> impl Future<Output = Result<Vec<Standing>, StandingsFailure>> + Send + 'static {
+    blocking(move || {
+        let api = HttpCoordinator::new(&server, Some(token.reveal().to_string()))
+            .map_err(|_| StandingsFailure::Refused)?;
+        api.standings(&ids).map_err(|e| match e {
+            ApiError::Network(_) => StandingsFailure::Offline,
+            ApiError::Http { status: 404, .. } => StandingsFailure::Unsupported,
+            _ => StandingsFailure::Refused,
         })
     })
 }

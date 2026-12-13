@@ -229,6 +229,49 @@ pub struct LiveAssignment {
     pub deadline: OffsetDateTime,
 }
 
+/// The most results one standings request may ask about.
+pub const MAX_STANDINGS: usize = 200;
+
+/// `POST /api/v1/compute/standings`: what became of results this account
+/// sent, by assignment id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StandingsRequest {
+    /// At most [`MAX_STANDINGS`].
+    pub ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StandingsResponse {
+    /// One for each id that is a result the calling account sent; other ids
+    /// are left out.
+    pub results: Vec<Standing>,
+}
+
+/// One sent result as the others' results left it. Counts only: never who
+/// the others are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The assignment's id.
+    pub id: Uuid,
+    pub state: StandingState,
+    /// Other volunteers' accounts whose result for the same star is the
+    /// same, report for report. Deleted accounts count as one.
+    pub others: u32,
+    /// A verifier's computer searched the star too and got the same report.
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandingState {
+    /// Not enough results agree yet, one way or the other.
+    Pending,
+    /// Enough results carry the same report as this one.
+    Agreed,
+    /// Enough results carry a different report.
+    Outvoted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeDevice {
     pub id: Uuid,

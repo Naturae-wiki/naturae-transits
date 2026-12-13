@@ -430,3 +430,118 @@ fn older_stars_get_their_look_filled() {
     assert_eq!(history.get(first).unwrap().tic, tic);
     assert!(history.missing_looks().iter().all(|(id, ..)| *id != first));
 }
+
+#[test]
+fn sent_stars_are_asked_about_until_their_standing_is_final() {
+    use transit_protocol::{Standing, StandingState};
+    let mut history = History::memory();
+    tell(&mut history, &recorded());
+    let now = OffsetDateTime::now_utc();
+    // Every sent star is asked about, newest first; no other.
+    let sent: Vec<_> = history
+        .records()
+        .filter(|r| r.is_sent())
+        .map(|r| r.id)
+        .collect();
+    assert!(sent.len() >= 2);
+    assert_eq!(history.standings_due(now), sent);
+    let standing = |id, state, others, checked| Standing {
+        id,
+        state,
+        others,
+        checked,
+    };
+    let (a, b) = (sent[0], sent[1]);
+    history.set_standings(&[
+        standing(a, StandingState::Agreed, 1, false),
+        standing(b, StandingState::Pending, 0, false),
+        // A star this computer never had is left alone.
+        standing(uuid::Uuid::from_u128(7), StandingState::Agreed, 1, true),
+    ]);
+    assert!(history.get(uuid::Uuid::from_u128(7)).is_none());
+    let row = |history: &History, id| {
+        stars::content(history, None, None, UtcOffset::UTC, false)
+            .rows
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap()
+    };
+    assert_eq!(row(&history, a).fate, "confirmed by 1 other volunteer");
+    assert_eq!(row(&history, b).fate, "sent · waiting for a second search");
+    let due = history.standings_due(now);
+    assert!(due.contains(&b), "a waiting star is asked again");
+    let a_signals = history
+        .get(a)
+        .unwrap()
+        .signals
+        .as_ref()
+        .is_some_and(|s| !s.is_empty());
+    assert_eq!(
+        due.contains(&a),
+        a_signals,
+        "an agreed star is asked again only while its signals wait for a verifier"
+    );
+    // A week later only the waiting one is.
+    let later = now + time::Duration::days(history::CHECK_DAYS + 1);
+    assert!(!history.standings_due(later).contains(&a));
+    // Final once checked.
+    history.set_standings(&[standing(a, StandingState::Agreed, 1, true)]);
+    assert!(!history.standings_due(now).contains(&a));
+    assert_eq!(
+        row(&history, a).fate,
+        "confirmed by 1 other volunteer and a verifier"
+    );
+}
+
+#[test]
+fn standings_are_kept_across_a_restart() {
+    use transit_protocol::{Standing, StandingState};
+    let folder = Folder::new("standings");
+    let id = {
+        let mut history = History::open(&folder.app(), &folder.work()).unwrap();
+        tell(&mut history, &recorded());
+        let id = history.records().find(|r| r.is_sent()).unwrap().id;
+        history.set_standings(&[Standing {
+            id,
+            state: StandingState::Outvoted,
+            others: 0,
+            checked: false,
+        }]);
+        id
+    };
+    let history = History::open(&folder.app(), &folder.work()).unwrap();
+    let kept = history.get(id).unwrap().standing.clone().unwrap();
+    assert_eq!(kept.state, StandingState::Outvoted);
+    assert!(
+        !history
+            .standings_due(OffsetDateTime::now_utc())
+            .contains(&id)
+    );
+}
+
+#[test]
+fn standings_come_from_the_site_and_an_older_site_is_left_alone() {
+    use naturae_app::runner::{StandingsFailure, Token, fetch_standings};
+    use transit_protocol::StandingState;
+    const TOKEN: &str = "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0";
+    const PATH: &str = "/api/v1/compute/standings";
+    let id = uuid::Uuid::from_u128(5);
+    let ask = |stub: &Stub| {
+        iced::futures::executor::block_on(fetch_standings(
+            stub.base(),
+            Token::new(TOKEN.into()),
+            vec![id],
+        ))
+    };
+    let answer =
+        format!(r#"{{"results":[{{"id":"{id}","state":"agreed","others":1,"checked":false}}]}}"#);
+    let stub = Stub::start(HashMap::from([(PATH.to_string(), Reply::ok(answer))]));
+    let got = ask(&stub).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].id, got[0].state), (id, StandingState::Agreed));
+    let sent = &stub.requests()[0];
+    assert_eq!(sent.method, "POST");
+    assert!(String::from_utf8_lossy(&sent.body).contains(&id.to_string()));
+    let old = Stub::start(HashMap::from([(PATH.to_string(), Reply::new(404, ""))]));
+    assert_eq!(ask(&old), Err(StandingsFailure::Unsupported));
+}

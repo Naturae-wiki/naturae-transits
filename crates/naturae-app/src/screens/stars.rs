@@ -73,7 +73,12 @@ pub fn about(record: &Record, me: Option<&MeResponse>, offset: UtcOffset) -> Str
     parts.join(" · ")
 }
 
+/// What happened to the report: once sent, what became of it among the
+/// others' results, when the site said.
 fn fate(record: &Record) -> String {
+    if let Some(standing) = record.standing.as_ref().filter(|_| record.is_sent()) {
+        return words::history::standing(standing);
+    }
     record
         .outcome
         .as_ref()
@@ -311,8 +316,16 @@ fn star<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
         .spacing(10)
         .align_y(Alignment::Center)
         .wrap(),
-        space().height(16),
     ];
+    if let Some(standing) = record.standing.as_ref().filter(|_| record.is_sent()) {
+        body = body.push(space().height(6)).push(
+            text(words::history::standing_said(standing))
+                .size(13)
+                .line_height(1.5)
+                .color(t.faint),
+        );
+    }
+    body = body.push(space().height(16));
 
     // The curve, when it was kept.
     let sector = sector_of(record, app.star_sector());

@@ -1024,3 +1024,36 @@ fn campaign_title_refuses_invisible_characters() {
     c.title = format!("Café e{}", "\u{0301}".repeat(3));
     assert_eq!(c.validate(), Ok(()));
 }
+
+#[test]
+fn golden_standings_request() {
+    golden(
+        "standings_request",
+        &StandingsRequest {
+            ids: vec![uuid("8d2f6a52-4b0e-4f3c-9a51-2c7e1d9b0a11")],
+        },
+    );
+}
+
+#[test]
+fn golden_standings_response() {
+    golden(
+        "standings_response",
+        &StandingsResponse {
+            results: vec![
+                Standing {
+                    id: uuid("8d2f6a52-4b0e-4f3c-9a51-2c7e1d9b0a11"),
+                    state: StandingState::Agreed,
+                    others: 1,
+                    checked: true,
+                },
+                Standing {
+                    id: uuid("0b7c3e95-61d4-4a2b-8f07-5e9a2d4c6b33"),
+                    state: StandingState::Pending,
+                    others: 0,
+                    checked: false,
+                },
+            ],
+        },
+    );
+}

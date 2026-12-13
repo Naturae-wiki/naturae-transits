@@ -23,6 +23,7 @@ use naturae_client::events::{DropCause, Event, GiveBackCause, ReceiptKind};
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime, UtcOffset};
 use transit_core::{Flag, Report};
+use transit_protocol::{MAX_STANDINGS, Standing, StandingState};
 use uuid::Uuid;
 
 use crate::preview::{SectorCurve, StarCurves};
@@ -41,6 +42,9 @@ const MAX_BYTES: u64 = 64 << 20;
 /// Stars in hand remembered at once (their campaign and sectors, until
 /// their report is finished).
 const MAX_PENDING: usize = 64;
+/// Days after a star with signals was sent during which its agreed result
+/// is asked about again, until a verifier checked it.
+pub const CHECK_DAYS: i64 = 7;
 
 /// What became of an assignment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +177,10 @@ pub struct Record {
     /// for a star searched before the app kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// What became of the sent report among the others' results, as the
+    /// site last told; `None` until it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
 }
 
 impl Record {
@@ -194,6 +202,7 @@ impl Record {
             signals: None,
             preview: None,
             look: None,
+            standing: None,
         }
     }
 
@@ -220,6 +229,7 @@ impl Record {
         put(&mut self.signals, later.signals);
         put(&mut self.preview, later.preview);
         put(&mut self.look, later.look);
+        put(&mut self.standing, later.standing);
     }
 
     /// When the star was done with: sent, given back, dropped, or, until
@@ -619,6 +629,49 @@ impl History {
             .rev()
             .filter(|r| r.look.is_none())
             .filter_map(|r| Some((r.id, r.tic, *r.sectors.first()?)))
+            .collect()
+    }
+
+    /// What the site told about sent stars: a line for each whose standing
+    /// changed. Ids this history does not hold are left alone.
+    pub fn set_standings(&mut self, standings: &[Standing]) {
+        for standing in standings {
+            let Some(record) = self.get(standing.id) else {
+                continue;
+            };
+            if record.standing.as_ref() == Some(standing) {
+                continue;
+            }
+            let mut line = Record::new(standing.id, record.tic);
+            line.standing = Some(standing.clone());
+            self.add(line);
+        }
+    }
+
+    /// The sent stars to ask the site about, newest first, at most
+    /// [`MAX_STANDINGS`]: those it said nothing of yet, those still waiting
+    /// for other results, and, for [`CHECK_DAYS`] after they were sent,
+    /// agreed ones with signals no verifier has checked yet.
+    pub fn standings_due(&self, now: OffsetDateTime) -> Vec<Uuid> {
+        self.records
+            .iter()
+            .rev()
+            .filter(|r| r.is_sent())
+            .filter(|r| match &r.standing {
+                None => true,
+                Some(s) => match s.state {
+                    StandingState::Pending => true,
+                    StandingState::Agreed => {
+                        !s.checked
+                            && r.signals.as_ref().is_some_and(|v| !v.is_empty())
+                            && r.sent_at
+                                .is_some_and(|at| now - at < time::Duration::days(CHECK_DAYS))
+                    }
+                    StandingState::Outvoted => false,
+                },
+            })
+            .map(|r| r.id)
+            .take(MAX_STANDINGS)
             .collect()
     }
 

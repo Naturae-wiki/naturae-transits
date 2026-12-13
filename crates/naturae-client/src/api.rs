@@ -17,7 +17,8 @@ use serde::de::DeserializeOwned;
 use transit_protocol::{
     CampaignFile, ClaimRequest, ClaimResponse, ClientInfo, ErrorBody, ErrorCode, LinkGranted,
     LinkRequest, LinkStart, MAX_LABEL_CHARS, MeResponse, PROTOCOL_HEADER, PROTOCOL_VERSION,
-    PollRequest, ReleaseReason, ReleaseRequest, ResultReceipt, ResultSubmission, TOKEN_PREFIX,
+    PollRequest, ReleaseReason, ReleaseRequest, ResultReceipt, ResultSubmission, Standing,
+    StandingsRequest, StandingsResponse, TOKEN_PREFIX,
 };
 use uuid::Uuid;
 
@@ -357,6 +358,17 @@ impl HttpCoordinator {
     fn parse<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<T, ApiError> {
         serde_json::from_slice(bytes)
             .map_err(|e| ApiError::Protocol(self.scrub(&format!("unreadable answer: {e}"))))
+    }
+}
+
+impl HttpCoordinator {
+    /// `POST /api/v1/compute/standings`: what became of results this
+    /// account sent, by assignment id. A site older than the call answers
+    /// 404.
+    pub fn standings(&self, ids: &[Uuid]) -> Result<Vec<Standing>, ApiError> {
+        let req = StandingsRequest { ids: ids.to_vec() };
+        self.post::<StandingsResponse>("api/v1/compute/standings", &req, true)
+            .map(|r| r.results)
     }
 }
 

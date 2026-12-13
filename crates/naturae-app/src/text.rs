@@ -930,6 +930,8 @@ pub mod computer {
 pub mod history {
     use naturae_client::events::{DropCause, GiveBackCause};
 
+    use transit_protocol::{Standing, StandingState};
+
     use super::{plural, site, thousands};
     use crate::history::{Kind, Outcome, Record, Signal};
 
@@ -983,6 +985,62 @@ pub mod history {
             words.push_str(" · experimental");
         }
         words
+    }
+
+    /// What became of a sent report among the others' results, in a few
+    /// words: "confirmed by 1 other volunteer".
+    pub fn standing(s: &Standing) -> String {
+        match s.state {
+            StandingState::Pending => "sent · waiting for a second search".into(),
+            StandingState::Outvoted => "another result was kept".into(),
+            StandingState::Agreed => match (s.others, s.checked) {
+                (0, false) => "accepted".into(),
+                (0, true) => "confirmed by a verifier".into(),
+                (n, false) => format!(
+                    "confirmed by {}",
+                    plural(n.into(), "other volunteer", "other volunteers")
+                ),
+                (n, true) => format!(
+                    "confirmed by {} and a verifier",
+                    plural(n.into(), "other volunteer", "other volunteers")
+                ),
+            },
+        }
+    }
+
+    /// The same, said in full on an opened star.
+    pub fn standing_said(s: &Standing) -> String {
+        match s.state {
+            StandingState::Pending => "Another computer will search this star too. Your \
+                                       result counts once the two agree."
+                .into(),
+            StandingState::Outvoted => "Other computers searched this star and got a \
+                                        different result, so theirs was kept. A damaged \
+                                        download or a busy computer can cause this."
+                .into(),
+            StandingState::Agreed => {
+                let others = match s.others {
+                    0 => None,
+                    1 => Some(
+                        "Another volunteer's computer searched this star and got the \
+                               same result."
+                            .to_string(),
+                    ),
+                    n => Some(format!(
+                        "{n} other volunteers' computers searched this star and got the \
+                         same result."
+                    )),
+                };
+                match (others, s.checked) {
+                    (Some(o), true) => format!("{o} A verifier searched it too and agreed."),
+                    (Some(o), false) => o,
+                    (None, true) => {
+                        "A verifier searched this star too and got the same result.".into()
+                    }
+                    (None, false) => "Accepted: this campaign searches each star only once.".into(),
+                }
+            }
+        }
     }
 
     /// What happened to a star's report.

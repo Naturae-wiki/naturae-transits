@@ -614,6 +614,20 @@ fn history_of(recording: &Recording, previews: usize) -> Result<(History, Vec<Uu
             _ => None,
         })
         .ok_or("no claim")?;
+    // What the site told of some: confirmed, still waiting, another kept.
+    let standing = |id, state, others, checked| transit_protocol::Standing {
+        id,
+        state,
+        others,
+        checked,
+    };
+    use transit_protocol::StandingState::{Agreed, Outvoted, Pending};
+    history.set_standings(&[
+        standing(first, Agreed, 1, true),
+        standing(id(41), Pending, 0, false),
+        standing(id(63), Agreed, 2, false),
+        standing(id(62), Outvoted, 0, false),
+    ]);
     Ok((history, vec![first, id(41)]))
 }
 
