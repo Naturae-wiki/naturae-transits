@@ -677,11 +677,13 @@ pub mod first_run {
 
 // --------------------------------------------------- my stars and signals
 
+/// The months, short.
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 /// "10 Dec 2026, 10:49", local time.
 pub fn day_time(at: OffsetDateTime, offset: UtcOffset) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let local = at.to_offset(offset);
     format!(
         "{} {} {}, {}",
@@ -696,7 +698,10 @@ pub fn day_time(at: OffsetDateTime, offset: UtcOffset) -> String {
 /// holds.
 /// "This computer".
 pub mod computer {
-    use super::{megabytes, plural};
+    use time::{Duration, OffsetDateTime, UtcOffset};
+    use transit_protocol::AccountDevice;
+
+    use super::{MONTHS, megabytes, plural};
     use crate::rules::Thermal;
     use crate::settings::Appearance;
 
@@ -791,6 +796,74 @@ pub mod computer {
     }
 
     pub const APPEARANCE: &str = "Appearance";
+    pub const COMPUTERS: &str = "Your computers";
+    pub const THIS_ONE: &str = "this one";
+    /// Under the list: removing one is done signed in, on the site.
+    pub fn computers_remove(site: &str) -> String {
+        format!("To remove a computer, open your account page on {site}.")
+    }
+
+    /// "Mac", "Linux", "Windows", from `macos-aarch64` and the like.
+    pub fn platform(platform: &str) -> String {
+        let os = platform.split('-').next().unwrap_or(platform);
+        match os {
+            "macos" => "Mac".into(),
+            "linux" => "Linux".into(),
+            "windows" => "Windows".into(),
+            _ => platform.to_string(),
+        }
+    }
+
+    /// "Naturae app 0.1.0", "command line 0.1.0", from the client string.
+    pub fn program(client: &str) -> String {
+        let (name, version) = client.split_once(' ').unwrap_or((client, ""));
+        let name = match name {
+            "naturae-desktop" => "Naturae app",
+            "naturae-transits" => "command line",
+            other => other,
+        };
+        format!("{name} {version}").trim_end().to_string()
+    }
+
+    /// "Mac · Naturae app 0.1.0 · linked 10 Dec 2026".
+    pub fn computer_about(d: &AccountDevice, offset: UtcOffset) -> String {
+        let linked = d.linked_at.to_offset(offset).date();
+        format!(
+            "{} · {} · linked {} {} {}",
+            platform(&d.platform),
+            program(&d.client),
+            linked.day(),
+            MONTHS[usize::from(u8::from(linked.month())) - 1],
+            linked.year()
+        )
+    }
+
+    /// "200 stars sent".
+    pub fn computer_sent(d: &AccountDevice) -> String {
+        format!("{} sent", plural(d.stars_sent, "star", "stars"))
+    }
+
+    /// "searching 2 stars", or when it was last heard of: "seen just now",
+    /// "seen 12 min ago", "seen 3 h ago", "seen 2 days ago".
+    pub fn computer_seen(d: &AccountDevice, now: OffsetDateTime) -> String {
+        if d.holding > 0 {
+            return format!("holding {}", plural(d.holding, "star", "stars"));
+        }
+        let ago = now - d.last_used_at;
+        if ago < Duration::minutes(5) {
+            "seen just now".into()
+        } else if ago < Duration::hours(1) {
+            format!("seen {} min ago", ago.whole_minutes())
+        } else if ago < Duration::days(1) {
+            format!("seen {} h ago", ago.whole_hours())
+        } else {
+            format!(
+                "seen {} ago",
+                plural(ago.whole_days() as u64, "day", "days")
+            )
+        }
+    }
+
     pub const ACCOUNT: &str = "Account";
     pub const DATA: &str = "Data";
     pub const ABOUT_APP: &str = "About";
@@ -1387,5 +1460,45 @@ mod tests {
             }
             assert!(!first_run::failure_action(&failure).is_empty());
         }
+    }
+
+    #[test]
+    fn a_computer_reads_in_plain_words() {
+        use time::macros::datetime;
+        let now = datetime!(2026-12-13 14:00 UTC);
+        let mut d = transit_protocol::AccountDevice {
+            id: uuid::Uuid::nil(),
+            label: "Studio".into(),
+            scope: transit_protocol::Scope::Volunteer,
+            platform: "macos-aarch64".into(),
+            client: "naturae-desktop 0.1.0".into(),
+            linked_at: datetime!(2026-12-10 09:00 UTC),
+            last_used_at: now,
+            this: true,
+            stars_sent: 1,
+            holding: 2,
+        };
+        assert_eq!(
+            computer::computer_about(&d, time::UtcOffset::UTC),
+            "Mac · Naturae app 0.1.0 · linked 10 Dec 2026"
+        );
+        assert_eq!(computer::computer_sent(&d), "1 star sent");
+        assert_eq!(computer::computer_seen(&d, now), "holding 2 stars");
+        d.holding = 0;
+        let seen = |d: &mut transit_protocol::AccountDevice, ago: time::Duration| {
+            d.last_used_at = now - ago;
+            computer::computer_seen(d, now)
+        };
+        assert_eq!(seen(&mut d, time::Duration::minutes(2)), "seen just now");
+        assert_eq!(seen(&mut d, time::Duration::minutes(12)), "seen 12 min ago");
+        assert_eq!(seen(&mut d, time::Duration::hours(3)), "seen 3 h ago");
+        assert_eq!(seen(&mut d, time::Duration::days(1)), "seen 1 day ago");
+        assert_eq!(computer::platform("linux-x86_64"), "Linux");
+        assert_eq!(computer::platform("plan9"), "plan9");
+        assert_eq!(
+            computer::program("naturae-transits 0.2.0"),
+            "command line 0.2.0"
+        );
+        assert_eq!(computer::program("other"), "other");
     }
 }

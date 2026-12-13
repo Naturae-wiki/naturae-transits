@@ -312,6 +312,8 @@ pub struct Model {
     /// A newer finished star, waiting for [`HOLD`] to pass.
     pub next: Option<Finished>,
     pub me: Option<MeResponse>,
+    /// The computers of the account, as the site last listed them.
+    pub devices: Option<Vec<transit_protocol::AccountDevice>>,
     pub link: Link,
     /// Results sent by this computer on the local date `today`: those of
     /// the app's history as it opened (see [`Model::sent_before`]) and
@@ -350,6 +352,7 @@ impl Model {
             shown: None,
             next: None,
             me: None,
+            devices: None,
             link: Link::Unknown,
             sent_today: 0,
             today: now.to_offset(offset).date(),
@@ -470,6 +473,7 @@ impl Model {
         self.status = Status::NotConnected;
         self.link = Link::NotConnected;
         self.me = None;
+        self.devices = None;
         self.in_hand.clear();
         match &mut self.connecting {
             Some(connecting) => connecting.stage = FirstRun::Welcome,

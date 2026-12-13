@@ -328,6 +328,9 @@ pub struct App {
     /// site lacks the call, so they are not asked again until the next start.
     standings_asked: bool,
     standings_off: bool,
+    /// The same for the list of the account's computers.
+    devices_asked: bool,
+    devices_off: bool,
     /// A page opened from a planet-search screen: that screen, and the page.
     page_from: Option<(Screen, String)>,
 }
@@ -411,7 +414,9 @@ pub enum Message {
     /// when it could not be reached (tried again at the next start).
     LookFilled(uuid::Uuid, Option<Look>),
     /// What the site told about stars this computer sent.
-    Standings(Result<Vec<transit_protocol::Standing>, runner::StandingsFailure>),
+    Standings(Result<Vec<transit_protocol::Standing>, runner::CallFailure>),
+    /// The computers of the account, as the site listed them.
+    Devices(Result<Vec<transit_protocol::AccountDevice>, runner::CallFailure>),
     /// The person chose a sector of the star shown.
     ShowSector(u16),
     /// A click on a star of My stars: it is opened.
@@ -842,6 +847,8 @@ impl App {
             star_from: Screen::Stars,
             standings_asked: false,
             standings_off: false,
+            devices_asked: false,
+            devices_off: false,
             page_from: None,
         };
         (app, Task::batch(tasks))
@@ -1540,6 +1547,23 @@ impl App {
         )
     }
 
+    /// Asks the site for the account's computers: with each answer about
+    /// the account, and when This computer is opened. Not in the demo, and
+    /// not from a site without the call.
+    fn ask_devices(&mut self) -> Task<Message> {
+        let (Some(setup), Some(token)) = (&self.setup, &self.token) else {
+            return Task::none();
+        };
+        if self.model.demo || self.devices_off || self.devices_asked {
+            return Task::none();
+        }
+        self.devices_asked = true;
+        Task::perform(
+            runner::fetch_devices(setup.server.clone(), token.clone()),
+            Message::Devices,
+        )
+    }
+
     fn me_due(&self) -> bool {
         let Some(asked) = self.me_asked else {
             return self.token.is_some();
@@ -2155,13 +2179,21 @@ impl App {
             }
             Message::Me(Ok(me)) => {
                 self.model.me_arrived(me);
-                return self.ask_standings();
+                return Task::batch([self.ask_standings(), self.ask_devices()]);
+            }
+            Message::Devices(answer) => {
+                self.devices_asked = false;
+                match answer {
+                    Ok(devices) => self.model.devices = Some(devices),
+                    Err(runner::CallFailure::Unsupported) => self.devices_off = true,
+                    Err(_) => {}
+                }
             }
             Message::Standings(answer) => {
                 self.standings_asked = false;
                 match answer {
                     Ok(standings) => self.history.set_standings(&standings),
-                    Err(runner::StandingsFailure::Unsupported) => self.standings_off = true,
+                    Err(runner::CallFailure::Unsupported) => self.standings_off = true,
                     Err(_) => {}
                 }
             }
@@ -2231,7 +2263,7 @@ impl App {
                 self.star_open = None;
                 let group = self.choose_group(Group::Compute);
                 let measure = match screen {
-                    Screen::Computer => self.measure(),
+                    Screen::Computer => Task::batch([self.measure(), self.ask_devices()]),
                     _ => Task::none(),
                 };
                 return Task::batch([group, self.load_explain(), measure]);

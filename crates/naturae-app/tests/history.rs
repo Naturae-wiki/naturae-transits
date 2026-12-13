@@ -521,7 +521,7 @@ fn standings_are_kept_across_a_restart() {
 
 #[test]
 fn standings_come_from_the_site_and_an_older_site_is_left_alone() {
-    use naturae_app::runner::{StandingsFailure, Token, fetch_standings};
+    use naturae_app::runner::{CallFailure, Token, fetch_standings};
     use transit_protocol::StandingState;
     const TOKEN: &str = "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0";
     const PATH: &str = "/api/v1/compute/standings";
@@ -543,5 +543,27 @@ fn standings_come_from_the_site_and_an_older_site_is_left_alone() {
     assert_eq!(sent.method, "POST");
     assert!(String::from_utf8_lossy(&sent.body).contains(&id.to_string()));
     let old = Stub::start(HashMap::from([(PATH.to_string(), Reply::new(404, ""))]));
-    assert_eq!(ask(&old), Err(StandingsFailure::Unsupported));
+    assert_eq!(ask(&old), Err(CallFailure::Unsupported));
+}
+
+#[test]
+fn the_accounts_computers_come_from_the_site() {
+    use naturae_app::runner::{CallFailure, Token, fetch_devices};
+    const TOKEN: &str = "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0";
+    const PATH: &str = "/api/v1/compute/devices";
+    let ask = |stub: &Stub| {
+        iced::futures::executor::block_on(fetch_devices(stub.base(), Token::new(TOKEN.into())))
+    };
+    let answer = r#"{"devices":[{"id":"8d2f6a52-4b0e-4f3c-9a51-2c7e1d9b0a11","label":"Studio",
+        "scope":"volunteer","platform":"macos-aarch64","client":"naturae-desktop 0.1.0",
+        "linked_at":"2026-12-10T09:00:00Z","last_used_at":"2026-12-13T13:08:00Z",
+        "this":true,"stars_sent":200,"holding":2}]}"#;
+    let stub = Stub::start(HashMap::from([(PATH.to_string(), Reply::ok(answer))]));
+    let got = ask(&stub).unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(got[0].this);
+    assert_eq!((got[0].stars_sent, got[0].holding), (200, 2));
+    assert_eq!(stub.requests()[0].method, "GET");
+    let old = Stub::start(HashMap::from([(PATH.to_string(), Reply::new(404, ""))]));
+    assert_eq!(ask(&old), Err(CallFailure::Unsupported));
 }

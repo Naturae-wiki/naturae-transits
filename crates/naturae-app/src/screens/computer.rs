@@ -17,7 +17,7 @@ use crate::style::{MONO, Tokens};
 use crate::text as words;
 use crate::text::computer as c;
 use crate::view::{El, card, eyebrow, note, rounded};
-use crate::wiki::view::scroll;
+use crate::wiki::view::{scroll, tag};
 
 /// The widest the groups get.
 const WIDTH: f32 = 784.0;
@@ -516,6 +516,66 @@ fn account<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     group(c::ACCOUNT, vec![names.into(), leave], t)
 }
 
+/// The computers of the account, as the site last listed them; nothing
+/// until it did (or from a site without the list).
+fn computers<'a>(app: &'a App, t: &'static Tokens) -> Option<El<'a>> {
+    let devices = app.model.devices.as_ref()?;
+    let now = app.model.now;
+    let mut rows: Vec<El<'a>> = devices
+        .iter()
+        .map(|d| {
+            let mut name = row![text(d.label.clone()).size(14.5).color(t.strong)]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            if d.this {
+                name = name.push(tag(c::THIS_ONE.into(), t));
+            }
+            let left = column![
+                name,
+                text(c::computer_about(d, app.model.offset))
+                    .size(12.5)
+                    .color(t.faint),
+            ]
+            .spacing(3)
+            .width(Fill);
+            let busy = d.holding > 0;
+            let right = column![
+                text(c::computer_sent(d)).size(13.5).color(t.soft),
+                text(c::computer_seen(d, now)).size(12.5).color(if busy {
+                    t.live
+                } else {
+                    t.faint
+                }),
+            ]
+            .spacing(3)
+            .align_x(Alignment::End);
+            row![left, right]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .into()
+        })
+        .collect();
+    rows.push(
+        row![
+            text(c::computers_remove(words::site(app.model.demo)))
+                .size(13)
+                .line_height(1.45)
+                .color(t.soft)
+                .width(Fill),
+            quiet_button(
+                "Open account page".into(),
+                false,
+                Message::OpenAccountPage,
+                t
+            ),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into(),
+    );
+    Some(group(c::COMPUTERS, rows, t))
+}
+
 fn data<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let mut rows: Vec<El<'a>> = app
         .folders()
@@ -587,7 +647,7 @@ fn about<'a>(t: &'static Tokens) -> El<'a> {
 }
 
 pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
-    let body = column![
+    let mut body = column![
         eyebrow("This computer", t.faint),
         space().height(10),
         text(c::ABOUT).size(15).line_height(1.5).color(t.strong),
@@ -597,10 +657,11 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         network(app, t),
         appearance(app, t),
         account(app, t),
-        data(app, t),
-        about(t),
-    ]
-    .max_width(WIDTH);
+    ];
+    if let Some(list) = computers(app, t) {
+        body = body.push(list);
+    }
+    let body = body.push(data(app, t)).push(about(t)).max_width(WIDTH);
     container(scroll(clear(body), t))
         .padding(iced::Padding {
             top: 10.0,

@@ -229,6 +229,36 @@ pub struct LiveAssignment {
     pub deadline: OffsetDateTime,
 }
 
+/// `GET /api/v1/compute/devices`: the computers linked to the calling
+/// computer's account, most recently used first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DevicesResponse {
+    pub devices: Vec<AccountDevice>,
+}
+
+/// One computer of the account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDevice {
+    pub id: Uuid,
+    pub label: String,
+    pub scope: Scope,
+    /// `macos-aarch64`.
+    pub platform: String,
+    /// `naturae-desktop 0.1.0`.
+    pub client: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub linked_at: OffsetDateTime,
+    /// When it last asked the site anything, to the minute.
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_used_at: OffsetDateTime,
+    /// The computer that asked.
+    pub this: bool,
+    /// Results it sent, all time.
+    pub stars_sent: u64,
+    /// Stars it holds now: claimed, not sent or given back, deadline ahead.
+    pub holding: u64,
+}
+
 /// The most results one standings request may ask about.
 pub const MAX_STANDINGS: usize = 200;
 

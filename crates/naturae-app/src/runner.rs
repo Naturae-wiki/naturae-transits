@@ -31,8 +31,8 @@ use naturae_client::link::{self, AlreadyLinked, PollOutcome};
 use naturae_client::token::{Slot, TokenStore};
 use naturae_client::work::{self, Engine, Hooks, Pause, Settings, Summary};
 use transit_protocol::{
-    CampaignFile, ClaimRequest, ClaimResponse, LinkGranted, LinkRequest, LinkStart, MeResponse,
-    ReleaseReason, ResultReceipt, ResultSubmission, Standing,
+    AccountDevice, CampaignFile, ClaimRequest, ClaimResponse, LinkGranted, LinkRequest, LinkStart,
+    MeResponse, ReleaseReason, ResultReceipt, ResultSubmission, Standing,
 };
 use uuid::Uuid;
 
@@ -465,9 +465,10 @@ pub fn fetch_me(
     })
 }
 
-/// Why the standings of sent stars did not come.
+/// Why an answer of the site's newer calls (standings, the account's
+/// computers) did not come.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StandingsFailure {
+pub enum CallFailure {
     /// The site cannot be reached.
     Offline,
     /// The site does not have the call yet (404): not asked again.
@@ -482,14 +483,31 @@ pub fn fetch_standings(
     server: String,
     token: Token,
     ids: Vec<Uuid>,
-) -> impl Future<Output = Result<Vec<Standing>, StandingsFailure>> + Send + 'static {
+) -> impl Future<Output = Result<Vec<Standing>, CallFailure>> + Send + 'static {
     blocking(move || {
         let api = HttpCoordinator::new(&server, Some(token.reveal().to_string()))
-            .map_err(|_| StandingsFailure::Refused)?;
+            .map_err(|_| CallFailure::Refused)?;
         api.standings(&ids).map_err(|e| match e {
-            ApiError::Network(_) => StandingsFailure::Offline,
-            ApiError::Http { status: 404, .. } => StandingsFailure::Unsupported,
-            _ => StandingsFailure::Refused,
+            ApiError::Network(_) => CallFailure::Offline,
+            ApiError::Http { status: 404, .. } => CallFailure::Unsupported,
+            _ => CallFailure::Refused,
+        })
+    })
+}
+
+/// Asks the site for the computers of the account
+/// (`GET /api/v1/compute/devices`), on a thread of its own.
+pub fn fetch_devices(
+    server: String,
+    token: Token,
+) -> impl Future<Output = Result<Vec<AccountDevice>, CallFailure>> + Send + 'static {
+    blocking(move || {
+        let api = HttpCoordinator::new(&server, Some(token.reveal().to_string()))
+            .map_err(|_| CallFailure::Refused)?;
+        api.devices().map_err(|e| match e {
+            ApiError::Network(_) => CallFailure::Offline,
+            ApiError::Http { status: 404, .. } => CallFailure::Unsupported,
+            _ => CallFailure::Refused,
         })
     })
 }

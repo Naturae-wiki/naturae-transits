@@ -1057,3 +1057,38 @@ fn golden_standings_response() {
         },
     );
 }
+
+#[test]
+fn golden_devices_response() {
+    golden(
+        "devices_response",
+        &DevicesResponse {
+            devices: vec![
+                AccountDevice {
+                    id: uuid("8d2f6a52-4b0e-4f3c-9a51-2c7e1d9b0a11"),
+                    label: "Studio Mac".into(),
+                    scope: Scope::Volunteer,
+                    platform: "macos-aarch64".into(),
+                    client: "naturae-desktop 0.1.0".into(),
+                    linked_at: datetime!(2026-12-10 09:00:00 UTC),
+                    last_used_at: datetime!(2026-12-13 13:08:00 UTC),
+                    this: true,
+                    stars_sent: 200,
+                    holding: 2,
+                },
+                AccountDevice {
+                    id: uuid("0b7c3e95-61d4-4a2b-8f07-5e9a2d4c6b33"),
+                    label: "Old laptop".into(),
+                    scope: Scope::Volunteer,
+                    platform: "linux-x86_64".into(),
+                    client: "naturae-transits 0.1.0".into(),
+                    linked_at: datetime!(2026-12-01 18:30:00 UTC),
+                    last_used_at: datetime!(2026-12-02 07:15:00 UTC),
+                    this: false,
+                    stars_sent: 12,
+                    holding: 0,
+                },
+            ],
+        },
+    );
+}

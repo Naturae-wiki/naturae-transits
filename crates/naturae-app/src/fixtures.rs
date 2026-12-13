@@ -631,6 +631,42 @@ fn history_of(recording: &Recording, previews: usize) -> Result<(History, Vec<Uu
     Ok((history, vec![first, id(41)]))
 }
 
+/// The account's computers on This computer: this one, holding a star, and
+/// an older one last seen two days ago.
+fn devices_of(model: &Model) -> Vec<transit_protocol::AccountDevice> {
+    use transit_protocol::{AccountDevice, Scope};
+    let label = model
+        .me
+        .as_ref()
+        .map_or_else(|| COMPUTER.to_string(), |me| me.device.label.clone());
+    vec![
+        AccountDevice {
+            id: Uuid::from_u128(1),
+            label,
+            scope: Scope::Volunteer,
+            platform: "macos-aarch64".into(),
+            client: "naturae-desktop 0.1.0".into(),
+            linked_at: model.now - Duration::days(3),
+            last_used_at: model.now,
+            this: true,
+            stars_sent: 200,
+            holding: 1,
+        },
+        AccountDevice {
+            id: Uuid::from_u128(2),
+            label: "Old laptop".into(),
+            scope: Scope::Volunteer,
+            platform: "linux-x86_64".into(),
+            client: "naturae-transits 0.1.0".into(),
+            linked_at: model.now - Duration::days(12),
+            last_used_at: model.now - Duration::days(2),
+            this: false,
+            stars_sent: 12,
+            holding: 0,
+        },
+    ]
+}
+
 /// The state of [`model`] a picture of My stars or Signals sits on.
 fn base_of(state: &str) -> &str {
     match state {
@@ -644,7 +680,10 @@ fn base_of(state: &str) -> &str {
 /// The scene of a named state (see [`STATES`]): its model, and for the
 /// states of My stars and Signals the screen and the history.
 pub fn scene(state: &str, recording: &Recording) -> Result<Scene, String> {
-    let model = model(state, recording)?;
+    let mut model = model(state, recording)?;
+    if state == "this-computer" {
+        model.devices = Some(devices_of(&model));
+    }
     let (screen, previews, open) = match state {
         "my-stars" => (Screen::Stars, history::MAX_PREVIEWS, None),
         "my-star" => (Screen::Stars, history::MAX_PREVIEWS, Some(0)),

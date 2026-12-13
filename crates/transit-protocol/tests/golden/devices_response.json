@@ -1,0 +1,28 @@
+{
+  "devices": [
+    {
+      "id": "8d2f6a52-4b0e-4f3c-9a51-2c7e1d9b0a11",
+      "label": "Studio Mac",
+      "scope": "volunteer",
+      "platform": "macos-aarch64",
+      "client": "naturae-desktop 0.1.0",
+      "linked_at": "2026-12-10T09:00:00Z",
+      "last_used_at": "2026-12-13T13:08:00Z",
+      "this": true,
+      "stars_sent": 200,
+      "holding": 2
+    },
+    {
+      "id": "0b7c3e95-61d4-4a2b-8f07-5e9a2d4c6b33",
+      "label": "Old laptop",
+      "scope": "volunteer",
+      "platform": "linux-x86_64",
+      "client": "naturae-transits 0.1.0",
+      "linked_at": "2026-12-01T18:30:00Z",
+      "last_used_at": "2026-12-02T07:15:00Z",
+      "this": false,
+      "stars_sent": 12,
+      "holding": 0
+    }
+  ]
+}

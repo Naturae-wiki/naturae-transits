@@ -15,10 +15,10 @@ use anyhow::bail;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use transit_protocol::{
-    CampaignFile, ClaimRequest, ClaimResponse, ClientInfo, ErrorBody, ErrorCode, LinkGranted,
-    LinkRequest, LinkStart, MAX_LABEL_CHARS, MeResponse, PROTOCOL_HEADER, PROTOCOL_VERSION,
-    PollRequest, ReleaseReason, ReleaseRequest, ResultReceipt, ResultSubmission, Standing,
-    StandingsRequest, StandingsResponse, TOKEN_PREFIX,
+    AccountDevice, CampaignFile, ClaimRequest, ClaimResponse, ClientInfo, DevicesResponse,
+    ErrorBody, ErrorCode, LinkGranted, LinkRequest, LinkStart, MAX_LABEL_CHARS, MeResponse,
+    PROTOCOL_HEADER, PROTOCOL_VERSION, PollRequest, ReleaseReason, ReleaseRequest, ResultReceipt,
+    ResultSubmission, Standing, StandingsRequest, StandingsResponse, TOKEN_PREFIX,
 };
 use uuid::Uuid;
 
@@ -369,6 +369,12 @@ impl HttpCoordinator {
         let req = StandingsRequest { ids: ids.to_vec() };
         self.post::<StandingsResponse>("api/v1/compute/standings", &req, true)
             .map(|r| r.results)
+    }
+
+    /// `GET /api/v1/compute/devices`: the computers of this account.
+    pub fn devices(&self) -> Result<Vec<AccountDevice>, ApiError> {
+        let bytes = self.call("api/v1/compute/devices", None, false, true)?;
+        self.parse::<DevicesResponse>(&bytes).map(|r| r.devices)
     }
 }
 
