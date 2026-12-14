@@ -13,7 +13,7 @@ use crate::report_view;
 use crate::style::{SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, card, eyebrow, fill};
-use crate::wiki::view::{scroll, tag};
+use crate::wiki::view::scroll;
 
 /// The widest the text and the list get.
 const WIDTH: f32 = 784.0;
@@ -33,7 +33,6 @@ pub struct Row {
     pub flags: Vec<&'static str>,
     /// When the report was sent.
     pub date: String,
-    pub experimental: bool,
 }
 
 /// What the screen says: the same whether the list is empty or not.
@@ -71,7 +70,6 @@ fn row_of(record: &Record, signal: &Signal, offset: UtcOffset) -> Row {
             .or(record.analysed_at)
             .map(|at| words::day_time(at, offset))
             .unwrap_or_default(),
-        experimental: record.experimental != Some(false),
     }
 }
 
@@ -118,13 +116,23 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 .push(text(words::history::SIGNALS_LIST).size(12.5).color(t.faint))
                 .push(space().height(10));
             let mut list = column![];
-            for (i, signal) in content.rows.into_iter().enumerate() {
-                if i > 0 {
+            let mut before: Option<(uuid::Uuid, u16)> = None;
+            for mut signal in content.rows {
+                // The star, its date and its sector are said once, on the
+                // first of its signals; a line parts one star from the next.
+                let same_star = before.is_some_and(|(id, _)| id == signal.id);
+                if before.is_some() && !same_star {
                     list = list.push(rule(t));
+                }
+                let same_sector = same_star && before.is_some_and(|(_, s)| s == signal.sector);
+                before = Some((signal.id, signal.sector));
+                let star = (!same_star).then(|| format!("TIC {}", signal.tic));
+                if same_star {
+                    signal.date.clear();
                 }
                 // A click opens the star, with a way back here.
                 let open = Message::OpenStarFrom(signal.id, crate::app::Screen::Signals);
-                let line = signal_row(Some(format!("TIC {}", signal.tic)), signal, t);
+                let line = signal_row(star, !same_sector, signal, t);
                 list = list.push(
                     button(line)
                         .width(Fill)
@@ -166,38 +174,50 @@ pub(crate) fn rule<'a>(t: &'static Tokens) -> El<'a> {
 }
 
 /// One signal: what it is, its numbers, its flags in words. With `star`,
-/// the star is named first (the list of every star's signals).
-pub(crate) fn signal_row<'a>(star: Option<String>, signal: Row, t: &'static Tokens) -> El<'a> {
-    let sector = format!("sector {}", signal.sector);
+/// the star is named first (the list of every star's signals); with
+/// `sector`, its sector; with a date, the date. A line with none of them
+/// is left out.
+pub(crate) fn signal_row<'a>(
+    star: Option<String>,
+    sector: bool,
+    signal: Row,
+    t: &'static Tokens,
+) -> El<'a> {
     let mut top = row![].spacing(10).align_y(Alignment::Center);
-    match star {
-        Some(star) => {
-            top = top
-                .push(text(star).font(SERIF).size(19).color(t.strong))
-                .push(text(sector).size(12.5).color(t.faint));
-        }
-        None => top = top.push(text(sector).size(12.5).color(t.faint)),
+    let named = star.is_some() || sector || !signal.date.is_empty();
+    if let Some(star) = star {
+        top = top.push(text(star).font(SERIF).size(19).color(t.strong));
+    }
+    if sector {
+        top = top.push(
+            text(format!("sector {}", signal.sector))
+                .size(12.5)
+                .color(t.faint),
+        );
     }
     top = top.push(space().width(Fill));
-    if signal.experimental {
-        top = top.push(tag("experimental".into(), t));
-    }
     if !signal.date.is_empty() {
         top = top.push(text(signal.date).size(12.5).color(t.faint));
     }
-    let mut lines = column![
-        top,
-        row![
-            text(signal.kind).size(14.5).color(t.strong),
-            text(signal.numbers).size(13.5).color(t.soft),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center)
-        .wrap(),
-    ]
-    .spacing(4);
+    let mut lines = column![];
+    if named {
+        lines = lines.push(top);
+    }
+    lines = lines
+        .push(
+            row![
+                text(signal.kind).size(14.5).color(t.strong),
+                text(signal.numbers).size(13.5).color(t.soft),
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .wrap(),
+        )
+        .spacing(4);
     for flag in signal.flags {
         lines = lines.push(text(flag).size(12.5).line_height(1.4).color(t.faint));
     }
-    container(lines).padding([12, 0]).width(Fill).into()
+    // A signal under its star's first one sits closer to it.
+    let padding = if named { [12, 0] } else { [6, 0] };
+    container(lines).padding(padding).width(Fill).into()
 }

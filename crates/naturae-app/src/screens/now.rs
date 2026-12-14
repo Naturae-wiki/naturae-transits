@@ -792,24 +792,9 @@ fn signal_card<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
     };
     let small = |s: String| text(s).size(12).line_height(1.35).color(t.faint);
     let mut left = column![eyebrow("Strongest signal", t.faint), space().height(8)];
-    let mut caveats = column![
-        text(words::not_a_planet(model.experimental()))
-            .size(13)
-            .line_height(1.45)
-            .color(t.soft),
-    ]
-    .spacing(4)
-    .width(Fill);
-    // The second sentence only where there is room for both.
-    if !narrow {
-        caveats = caveats.push(
-            text("Most signals are stars eclipsing each other, spots, or noise of the telescope.")
-                .size(12.5)
-                .line_height(1.45)
-                .color(t.faint),
-        );
-    }
-    let mut right: El<'a> = caveats.into();
+    // The fold of the signal, when there is one; the side bar's campaign
+    // card says that a signal is not a planet.
+    let mut right: Option<El<'a>> = None;
     match model.shown() {
         None => {
             left = left.push(
@@ -839,21 +824,10 @@ fn signal_card<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
                     ));
                 // One short line for the flags, whatever their number:
                 // each is said in full on My stars and on Signals.
-                let flags = words::flags_line(&signal.flags);
-                let flagged = flags.is_some();
-                if let Some(flags) = flags {
+                if let Some(flags) = words::flags_line(&signal.flags) {
                     left = left.push(small(flags));
                 }
-                // The fold takes the place of the caveats; then the
-                // experimental sentence goes under the numbers. With
-                // flags there is no room for it there: it stays in the
-                // side bar's campaign card.
-                if let Some(fold) = fold_of(app, star, &signal, t) {
-                    right = fold;
-                    if !flagged {
-                        left = left.push(small(words::not_a_planet(model.experimental()).into()));
-                    }
-                }
+                right = fold_of(app, star, &signal, t);
             }
             None => {
                 left = left
@@ -876,12 +850,15 @@ fn signal_card<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
     card(
         t,
         // In a narrow card the words get more of it than the fold.
-        row![
-            left.width(FillPortion(if narrow { 13 } else { 11 })),
-            container(right).width(FillPortion(if narrow { 8 } else { 10 }))
-        ]
-        .spacing(18)
-        .align_y(Alignment::Center),
+        match right {
+            Some(right) => row![
+                left.width(FillPortion(if narrow { 13 } else { 11 })),
+                container(right).width(FillPortion(if narrow { 8 } else { 10 }))
+            ]
+            .spacing(18)
+            .align_y(Alignment::Center),
+            None => row![left.width(Fill)].align_y(Alignment::Center),
+        },
     )
     .padding(Padding {
         top: 14.0,

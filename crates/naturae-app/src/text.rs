@@ -224,8 +224,7 @@ pub fn status_detail(model: &Model) -> Option<String> {
 }
 
 /// Why no star comes, from the site's last answer about the account
-/// (`me`): what the account sent and what of it waits for another copy.
-/// It never says every star is finished unless every open campaign has
+/// (`me`). It never says every star is finished unless every open campaign has
 /// all its stars confirmed: no star for this computer may also mean the
 /// stars left are held by other volunteers.
 pub fn waiting_detail(me: Option<&MeResponse>, demo: bool) -> Option<String> {
@@ -242,27 +241,15 @@ pub fn waiting_detail(me: Option<&MeResponse>, demo: bool) -> Option<String> {
             "Every star of the open campaigns is confirmed. Nothing is left to search.".into(),
         );
     }
-    const REST: &str = "Each star goes to an account only once, so the rest may be with \
-                        other volunteers.";
-    let searched = me.stars_analysed;
-    if searched == 0 {
+    if me.stars_analysed == 0 {
         return Some("The stars still open may be with other volunteers for now.".into());
     }
-    let sent = format!(
-        "Your account has sent results for {}",
-        plural(searched, "star", "stars")
-    );
-    let first = match me.results_pending {
-        0 if searched == 1 => {
-            format!("{sent}, and it has been compared with another volunteer's copy.")
-        }
-        0 => format!("{sent}, and each has been compared with another volunteer's copy."),
-        waiting => format!(
-            "{sent}; {} of them wait for another volunteer's copy before they count.",
-            thousands(waiting)
-        ),
-    };
-    Some(format!("{first} {REST}"))
+    // What the account sent and what waits is on the Agreement card.
+    Some(
+        "Each star goes to an account only once, so the stars still open may be with other \
+         volunteers."
+            .into(),
+    )
 }
 
 /// The campaign card's progress: "3 of 46 stars confirmed", and what that
@@ -1053,11 +1040,7 @@ pub mod history {
         if parts.is_empty() {
             return "no repeating dip".into();
         }
-        let mut words = parts.join(", ");
-        if record.experimental != Some(false) {
-            words.push_str(" · experimental");
-        }
-        words
+        parts.join(", ")
     }
 
     /// What became of a sent report among the others' results, in a few
@@ -1167,10 +1150,9 @@ pub mod history {
     }
 
     /// The paragraph at the top of Signals, always.
-    pub const SIGNALS_ABOUT: &str = "A signal is a pattern the engine flagged. It is not a \
-                                     planet. Most signals are eclipsing binary stars, spots, \
-                                     or noise of the telescope. Every campaign is \
-                                     experimental: nobody reviews these signals yet.";
+    pub const SIGNALS_ABOUT: &str = "A signal is a pattern the search flagged. It is not a \
+                                     planet: most are stars eclipsing each other, spots, or \
+                                     noise of the telescope.";
 
     /// What the list of Signals holds.
     pub const SIGNALS_LIST: &str = "Every repeating signal and single dip in the reports this \
@@ -1181,14 +1163,13 @@ pub mod history {
     pub fn confirmed(signals: Option<u64>, demo: bool) -> String {
         match signals {
             Some(n) => format!(
-                "Signals of your account that a trusted computer recomputed and confirmed: {}. \
-                 They are still not planets: they wait for people to review them, and reviews \
-                 are not open yet.",
+                "Signals of your account a verifier searched again and confirmed: {}. People \
+                 do not review signals yet.",
                 thousands(n)
             ),
             None => format!(
-                "How many signals of your account a trusted computer has confirmed is shown \
-                 once {} answers.",
+                "How many signals of your account a verifier has confirmed is shown once {} \
+                 answers.",
                 site(demo)
             ),
         }

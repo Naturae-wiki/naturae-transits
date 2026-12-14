@@ -32,7 +32,7 @@ const CHART: f32 = 250.0;
 pub struct Row {
     pub id: Uuid,
     pub tic: u64,
-    /// "sector 1 · Known planets · 10 Dec 2026, 10:49 · searched in 2.3 s".
+    /// "sector 1 · 10 Dec 2026, 10:49 · searched in 2.3 s".
     pub about: String,
     /// What the search found, in words.
     pub result: String,
@@ -57,11 +57,17 @@ fn campaign(name: &str, me: Option<&MeResponse>) -> String {
 }
 
 /// "sector 1 · Known planets · 10 Dec 2026, 10:49 · searched in 2.3 s":
-/// what the record has, and nothing where it has nothing.
-pub fn about(record: &Record, me: Option<&MeResponse>, offset: UtcOffset) -> String {
+/// what the record has, and nothing where it has nothing. The list leaves
+/// the campaign out (`with_campaign`): it is said on the opened star.
+pub fn about(
+    record: &Record,
+    me: Option<&MeResponse>,
+    offset: UtcOffset,
+    with_campaign: bool,
+) -> String {
     let mut parts = Vec::new();
     parts.extend(words::sectors(&record.sectors));
-    if let Some(name) = &record.campaign {
+    if let Some(name) = record.campaign.as_ref().filter(|_| with_campaign) {
         parts.push(campaign(name, me));
     }
     if let Some(at) = record.finished_at() {
@@ -101,7 +107,7 @@ pub fn content(
         .map(|record| Row {
             id: record.id,
             tic: record.tic,
-            about: about(record, me, offset),
+            about: about(record, me, offset, false),
             result: words::history::result(record),
             fate: fate(record),
             look: record.look,
@@ -158,8 +164,6 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             .size(15)
             .line_height(1.5)
             .color(t.strong),
-        space().height(4),
-        note(words::not_a_planet(model.experimental()), t),
     ]
     .max_width(WIDTH);
     if app.history.failure().is_some() {
@@ -304,20 +308,23 @@ fn star<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
             .line_height(1.15)
             .color(t.strong),
         space().height(4),
-        text(about(record, model.me.as_ref(), model.offset))
+        text(about(record, model.me.as_ref(), model.offset, true))
             .size(14)
             .line_height(1.4)
             .color(t.soft),
         space().height(4),
-        row![
-            text(words::history::result(record)).size(13).color(t.soft),
-            tag(fate(record), t),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .wrap(),
     ];
-    if let Some(standing) = record.standing.as_ref().filter(|_| record.is_sent()) {
+    // What became of the report: in a full sentence when the site said,
+    // else in a tag next to the result.
+    let standing = record.standing.as_ref().filter(|_| record.is_sent());
+    let mut result = row![text(words::history::result(record)).size(13).color(t.soft)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    if standing.is_none() && !fate(record).is_empty() {
+        result = result.push(tag(fate(record), t));
+    }
+    body = body.push(result.wrap());
+    if let Some(standing) = standing {
         body = body.push(space().height(6)).push(
             text(words::history::standing_said(standing))
                 .size(13)
@@ -417,9 +424,12 @@ fn star<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
             numbers: signals::numbers(signal),
             flags: report_view::describe_flags(&signal.flags),
             date: String::new(),
-            experimental: record.experimental != Some(false),
         })
         .collect();
+    // The sector is said only when the report has more than one.
+    let sectors = rows
+        .first()
+        .is_none_or(|first| rows.iter().any(|r| r.sector != first.sector));
     if rows.is_empty() {
         let why = match (&record.analysed_at, &record.signals) {
             (None, _) => words::history::NO_REPORT,
@@ -434,7 +444,7 @@ fn star<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
         if i > 0 {
             table = table.push(rule(t));
         }
-        table = table.push(signal_row(None, signal, t));
+        table = table.push(signal_row(None, sectors, signal, t));
     }
     body = body
         .push(card(t, table).padding([16, 20]).width(Fill))

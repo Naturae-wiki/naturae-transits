@@ -306,9 +306,8 @@ fn signals_list_only_sent_reports() {
 
 #[test]
 fn signals_screen_always_has_the_paragraph() {
-    const PARAGRAPH: &str = "A signal is a pattern the engine flagged. It is not a planet. Most \
-        signals are eclipsing binary stars, spots, or noise of the telescope. Every campaign is \
-        experimental: nobody reviews these signals yet.";
+    const PARAGRAPH: &str = "A signal is a pattern the search flagged. It is not a planet: most \
+        are stars eclipsing each other, spots, or noise of the telescope.";
     let recording = Recording::repository().unwrap();
     let mut full = History::memory();
     tell(&mut full, &recording.events());

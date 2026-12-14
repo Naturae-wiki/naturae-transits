@@ -512,30 +512,19 @@ fn me_with(searched: u64, waiting: u64, agreed: u64, done: &[(u64, u64)]) -> MeR
     me
 }
 
+/// The counts of what waits are on the Agreement card: the sentence says
+/// only why no star comes, whatever waits.
 #[test]
-fn waiting_says_what_the_account_sent_and_what_waits() {
-    let me = me_with(46, 40, 6, &[(3, 46)]);
-    assert_eq!(
-        text::waiting_detail(Some(&me), false).as_deref(),
-        Some(
-            "Your account has sent results for 46 stars; 40 of them wait for another \
-             volunteer's copy before they count. Each star goes to an account only once, \
-             so the rest may be with other volunteers."
-        )
-    );
-}
-
-#[test]
-fn waiting_with_every_result_compared() {
-    let me = me_with(1, 0, 1, &[(1, 46)]);
-    assert_eq!(
-        text::waiting_detail(Some(&me), false).as_deref(),
-        Some(
-            "Your account has sent results for 1 star, and it has been compared with \
-             another volunteer's copy. Each star goes to an account only once, so the rest \
-             may be with other volunteers."
-        )
-    );
+fn waiting_says_why_no_star_comes() {
+    for me in [me_with(46, 40, 6, &[(3, 46)]), me_with(1, 0, 1, &[(1, 46)])] {
+        assert_eq!(
+            text::waiting_detail(Some(&me), false).as_deref(),
+            Some(
+                "Each star goes to an account only once, so the stars still open may be with \
+                 other volunteers."
+            )
+        );
+    }
 }
 
 #[test]
@@ -571,18 +560,20 @@ fn waiting_without_a_campaign_or_an_answer() {
 }
 
 #[test]
-fn the_waiting_screen_puts_the_counts_under_the_line() {
+fn the_waiting_screen_says_why_under_the_line() {
     let rec = recording();
     let model = fixtures::model("waiting", &rec).unwrap();
     assert!(
         text::status_line(&model)
             .starts_with("No star for this computer right now. Asking again at ")
     );
+    // The counts of what waits are on the Agreement card, not here.
     let detail = text::status_detail(&model).unwrap();
     assert!(
-        detail.starts_with("Your account has sent results for 3 stars; 3 of them wait"),
+        detail.starts_with("Each star goes to an account only once"),
         "{detail}"
     );
+    assert!(!detail.chars().any(|c| c.is_ascii_digit()), "{detail}");
 }
 
 #[test]
