@@ -66,7 +66,7 @@ impl fmt::Display for AlreadyLinked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "This computer is already linked. Run `naturae-transits unlink{}` first.",
+            "This computer is already linked. Run `naturae unlink{}` first.",
             if self.verifier { " --verifier" } else { "" }
         )
     }
@@ -300,7 +300,7 @@ pub fn link(
         writeln!(
             out,
             "This computer will be listed on your account as \"{label}\" (choose another \
-             name with `naturae-transits link --name <name>`)."
+             name with `naturae link --name <name>`)."
         )?;
     }
     let mut pending = start(api, base, store, slot, &label, (env.now)())?;
@@ -317,7 +317,7 @@ pub fn link(
             PollOutcome::Linked { label } => {
                 writeln!(
                     out,
-                    "Connected as {label}. Run `naturae-transits work{}` to start.",
+                    "Connected as {label}. Run `naturae work{}` to start.",
                     if opts.verifier { " --verifier" } else { "" }
                 )?;
                 return Ok(());
@@ -326,11 +326,11 @@ pub fn link(
             // Its time is over: said below.
             PollOutcome::Expired if pending.expires_in(now).is_zero() => break,
             PollOutcome::Expired => {
-                bail!("The code expired. Run `naturae-transits link` again.")
+                bail!("The code expired. Run `naturae link` again.")
             }
         }
     }
-    bail!("The code expired before it was confirmed. Run `naturae-transits link` again.")
+    bail!("The code expired before it was confirmed. Run `naturae link` again.")
 }
 
 /// What `unlink` was asked.
@@ -360,9 +360,9 @@ pub fn unlink(
         return Ok(());
     };
     let local = if opts.verifier {
-        "naturae-transits unlink --verifier --local"
+        "naturae unlink --verifier --local"
     } else {
-        "naturae-transits unlink --local"
+        "naturae unlink --local"
     };
     if Secret::parse(&token).is_err() {
         // Nothing can be sent with it: delete it here.
@@ -449,7 +449,7 @@ pub fn status(
             writeln!(
                 out,
                 "Waiting on this computer: {waiting} result{} not sent yet (in {}); they go \
-                 out at the next start of `naturae-transits work`",
+                 out at the next start of `naturae work`",
                 if waiting == 1 { "" } else { "s" },
                 dir.display()
             )?;
@@ -706,7 +706,7 @@ mod tests {
             out.contains(&format!("Open {base}link and enter WDJB-MJHT")),
             "{out}"
         );
-        assert!(out.contains("Connected as Test laptop. Run `naturae-transits work` to start."));
+        assert!(out.contains("Connected as Test laptop. Run `naturae work` to start."));
         assert!(!out.contains(TOKEN) && !out.contains(DEVICE_CODE));
         // The page opened is built here, from the base and the code.
         assert_eq!(
@@ -963,7 +963,7 @@ mod tests {
         );
         assert_eq!(
             err.to_string(),
-            "This computer is already linked. Run `naturae-transits unlink` first."
+            "This computer is already linked. Run `naturae unlink` first."
         );
         assert!(stub.seen().is_empty());
         // The verifier slot is its own: linking it is allowed.
@@ -1444,6 +1444,6 @@ mod tests {
             Reply::new(401, r#"{"error":"invalid_token"}"#),
         );
         let err = status(&api_with_token(&stub), None, &mut Vec::new()).unwrap_err();
-        assert!(err.to_string().contains("naturae-transits link"));
+        assert!(err.to_string().contains("naturae link"));
     }
 }

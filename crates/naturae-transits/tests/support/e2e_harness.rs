@@ -1554,7 +1554,7 @@ impl World {
     /// The program built for the harness, pointed at this world's site and
     /// bucket, with a home of its own and no proxy.
     pub fn program(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_naturae-transits"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_naturae"));
         for name in [
             "ALL_PROXY",
             "all_proxy",

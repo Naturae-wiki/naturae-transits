@@ -34,6 +34,10 @@ pub const SITE: &str = "https://naturae.wiki/";
 /// How the app names itself to the site when it reads the wiki.
 pub const USER_AGENT: &str = concat!("Naturae-desktop/", env!("CARGO_PKG_VERSION"));
 
+/// How the command-line program names itself to the site when it reads the
+/// wiki (see [`Client::named`]).
+pub const CLI_USER_AGENT: &str = concat!("Naturae-cli/", env!("CARGO_PKG_VERSION"));
+
 /// Requests at once for what the person asked for.
 pub const FOREGROUND_AT_ONCE: usize = 4;
 /// The least time between two background requests.
@@ -174,6 +178,8 @@ pub struct Client {
     background: Mutex<Option<Instant>>,
     /// Until when the site asked not to be asked.
     busy_until: Mutex<Option<Instant>>,
+    /// The `User-Agent` sent: [`USER_AGENT`] unless [`Client::named`].
+    user_agent: &'static str,
 }
 
 impl fmt::Debug for Client {
@@ -307,7 +313,16 @@ impl Client {
             foreground: Slots::new(FOREGROUND_AT_ONCE),
             background: Mutex::new(None),
             busy_until: Mutex::new(None),
+            user_agent: USER_AGENT,
         })
+    }
+
+    /// The same client, naming itself `user_agent` instead of
+    /// [`USER_AGENT`]: one of this crate's constants, never anything about
+    /// the person or the computer.
+    pub fn named(mut self, user_agent: &'static str) -> Self {
+        self.user_agent = user_agent;
+        self
     }
 
     /// The site this client reads, with its trailing slash.
@@ -355,7 +370,7 @@ impl Client {
         let mut response = self
             .agent
             .get(&url)
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", self.user_agent)
             .header(
                 "Accept",
                 if path.starts_with(FIGURES) {

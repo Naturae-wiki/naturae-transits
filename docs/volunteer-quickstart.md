@@ -1,6 +1,6 @@
 # Volunteer quick start (closed test)
 
-`naturae-transits` lends your computer to naturae.wiki: it takes a star,
+`naturae` lends your computer to naturae.wiki: it takes a star,
 downloads that star's public TESS light curves, searches them for transits
 (the small, regular dips a planet makes when it passes in front of its star)
 and sends the report back. Several volunteers search each star; the site
@@ -23,10 +23,19 @@ compares their reports.
   computer, whether copies of one star agree, what breaks. Nothing is
   promised about credit, names or discoveries.
 
-## Install (from source, for now)
+## Install
 
-There is no installer yet. You need Git and a recent stable Rust toolchain
-(<https://rustup.rs>).
+On Linux and macOS, once a `cli-v*` release is published:
+
+```sh
+curl -fsSL https://github.com/Naturae-wiki/naturae-downloads/releases/latest/download/install.sh | sh
+```
+
+It puts `naturae` in `~/.local/bin`. On Windows, download the `.zip` from
+the releases page. The macOS and Windows programs are not signed yet.
+
+From source, with Git and a recent stable Rust toolchain
+(<https://rustup.rs>):
 
 ```sh
 git clone <the address you were given> naturae-transits
@@ -34,13 +43,12 @@ cd naturae-transits
 cargo build --release -p naturae-transits
 ```
 
-The program is `target/release/naturae-transits` (`.exe` on Windows). The
-commands below call it `naturae-transits`.
+The program is `target/release/naturae` (`.exe` on Windows).
 
 ## Connect this computer: `link`
 
 ```sh
-naturae-transits link
+naturae link
 ```
 
 It prints a short code and opens `https://naturae.wiki/link` in your
@@ -52,7 +60,7 @@ the site gives it is kept in your system's keychain.
 ## Work: `work`
 
 ```sh
-naturae-transits work
+naturae work
 ```
 
 It runs until you stop it. Useful options:
@@ -115,7 +123,7 @@ hold and never finish goes to another volunteer after its deadline
 ## See what it did: `status`
 
 ```sh
-naturae-transits status
+naturae status
 ```
 
 The computer, the account, stars analysed, results waiting for comparison,
@@ -126,7 +134,7 @@ this computer (`--state-dir DIR` if you used one with `work`).
 ## Disconnect: `unlink`
 
 ```sh
-naturae-transits unlink
+naturae unlink
 ```
 
 The site forgets the computer, gives back any star it held, and the token
@@ -142,21 +150,33 @@ A headless machine has no keychain to talk to. Keep the token in a file
 instead, and name the same file every time:
 
 ```sh
-naturae-transits link --no-browser --token-file ~/.config/naturae-token
-naturae-transits work --token-file ~/.config/naturae-token --jobs 2
-naturae-transits status --token-file ~/.config/naturae-token
+naturae link --no-browser --token-file ~/.config/naturae-token
+naturae work --token-file ~/.config/naturae-token --jobs 2
+naturae status --token-file ~/.config/naturae-token
 ```
 
 The file is created private (mode 0600) and refused if others can read it.
 Open the address `link` prints on any other device to confirm.
 
 The default build links the system's D-Bus library for the keychain. On a
-machine without it, build without the keychain; then `--token-file` is the
-only way, and needed on every command:
+machine without it, build without the keychain (the Linux release archives
+are built so); the token is then always kept in a file: the one named, or
+`token` in the program's data folder:
 
 ```sh
 cargo build --release -p naturae-transits --no-default-features
 ```
+
+## Keep it running: `service`
+
+```sh
+naturae service install --jobs 2
+```
+
+writes a systemd user unit (Linux) or a launchd agent (macOS) that runs
+`naturae work` at every start, and prints the one command that starts it.
+On Windows it prints the Task Scheduler commands instead. See
+[the command-line reference](cli.md#service).
 
 ## Something wrong?
 

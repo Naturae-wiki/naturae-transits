@@ -3,18 +3,31 @@ name = "naturae-transits"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+description = "The Naturae command line: search TESS light curves for naturae.wiki, and read the wiki in a terminal."
+
+# The program people run is `naturae`; the package keeps its old name, which
+# is also the client name the site records.
+[[bin]]
+name = "naturae"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 # The volunteer client (link, token, API, fetcher, work loop). Its features
 # are this crate's own, passed on below.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
+# The wiki's reading client and its HTML reader (the desktop app's).
+naturae-wiki = { version = "0.1.0", path = "../naturae-wiki" }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+# The width of the terminal a page is drawn for.
+terminal_size = "0.4"
 transit-core = { version = "0.1.0", path = "../transit-core" }
 transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
+# The width of text in columns, for wrapping.
+unicode-width = "0.2.3"
 uuid = "1.29.3"
 
 [dev-dependencies]

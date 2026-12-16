@@ -1,11 +1,14 @@
-//! Command-line front end for the transit-core engine.
+//! The Naturae command line: the transit search for naturae.wiki (the
+//! transit-core engine and the volunteer client) and the wiki in a terminal.
 
 mod campaign;
 #[cfg(test)]
 #[path = "../../naturae-client/tests/support/http_stub.rs"]
 mod http_stub;
 mod run;
+mod service;
 mod validate;
+mod wiki;
 
 use naturae_client::{api, fetch, link, mast, token, work};
 
@@ -19,9 +22,12 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use transit_core::Params;
 
-/// Transit search for TESS light curves.
+/// Naturae: search TESS stars for planets with naturae.wiki, and read the wiki.
+///
+/// To help the planet search: `naturae link`, then `naturae work`.
+/// To read the wiki: `naturae search <words>`, then `naturae read <id>`.
 #[derive(Parser)]
-#[command(version, about)]
+#[command(name = "naturae", version, about, long_about)]
 struct Cli {
     /// The coordinator (or `NATURAE_SERVER`), for the end-to-end harness only: `http://127.0.0.1:<port>/`.
     #[cfg(feature = "e2e")]
@@ -42,27 +48,98 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect this computer to your naturae.wiki account with a short code.
+    Link(LinkArgs),
+    /// Take stars from naturae.wiki, search them and send the reports back.
+    Work(WorkArgs),
+    /// Show this computer and what it has sent.
+    Status(StatusArgs),
+    /// Run `work` in the background at every start of this computer.
+    #[command(subcommand)]
+    Service(service::ServiceCommand),
+    /// Disconnect this computer from your account.
+    Unlink(UnlinkArgs),
+    /// Search the pages of the wiki.
+    Search(SearchArgs),
+    /// Read a page of the wiki in the terminal.
+    Read(ReadArgs),
+    /// List the wiki's subjects, or the pages of one.
+    Subjects(SubjectsArgs),
+    /// The most read pages of the wiki in the last 30 days.
+    Popular(PopularArgs),
     /// Search the light curves of one star (files) or of many (--tic-dir).
     Analyze(AnalyzeArgs),
     /// Write the cleaned light curve of one file as CSV.
     Dump(DumpArgs),
     /// Download 2-minute light curves of one star from the public TESS bucket.
     Fetch(FetchArgs),
-    /// Build, upload and manage campaigns (a verifier connection).
-    #[command(subcommand)]
-    Campaign(CampaignCommand),
-    /// Connect this computer to your naturae.wiki account with a short code.
-    Link(LinkArgs),
-    /// Disconnect this computer from your account.
-    Unlink(UnlinkArgs),
-    /// Show this computer and what it has sent.
-    Status(StatusArgs),
-    /// Take stars from naturae.wiki, search them and send the reports back.
-    Work(WorkArgs),
     /// Print the engine's period grid for a baseline, one period per line.
     Grid(GridArgs),
     /// Measure the engine: known planets, binaries, unfiltered stars, injections.
     Validate(ValidateArgs),
+    /// Build, upload and manage campaigns (a verifier connection).
+    #[command(subcommand)]
+    Campaign(CampaignCommand),
+}
+
+/// How wiki text is drawn.
+#[derive(Args)]
+struct LookArgs {
+    /// Columns of text (default: the terminal's width, at most 100).
+    #[arg(long)]
+    width: Option<usize>,
+    /// No colour or bold, even in a terminal (also: `NO_COLOR=1`).
+    #[arg(long)]
+    plain: bool,
+}
+
+impl LookArgs {
+    fn look(&self) -> wiki::Look {
+        wiki::Look::for_stdout(self.width, self.plain)
+    }
+}
+
+#[derive(Args)]
+struct SearchArgs {
+    /// Words to look for.
+    #[arg(required = true, num_args = 1..)]
+    words: Vec<String>,
+    /// Most pages shown (the site gives at most 20).
+    #[arg(long, default_value_t = 10)]
+    limit: u32,
+    #[command(flatten)]
+    look: LookArgs,
+}
+
+#[derive(Args)]
+struct ReadArgs {
+    /// The page: its id (as `naturae search` prints it) or its address.
+    page: String,
+    /// Number the links and list their addresses at the end.
+    #[arg(long)]
+    links: bool,
+    /// Print the page instead of opening it in a pager (`$PAGER`, else `less`).
+    #[arg(long)]
+    no_pager: bool,
+    #[command(flatten)]
+    look: LookArgs,
+}
+
+#[derive(Args)]
+struct SubjectsArgs {
+    /// A subject's slug, to list its areas and pages.
+    subject: Option<String>,
+    #[command(flatten)]
+    look: LookArgs,
+}
+
+#[derive(Args)]
+struct PopularArgs {
+    /// Only pages of this subject (its slug).
+    #[arg(long)]
+    subject: Option<String>,
+    #[command(flatten)]
+    look: LookArgs,
 }
 
 /// Where the token is kept: the OS keychain unless a file is named.
@@ -72,9 +149,10 @@ struct ConnectionArgs {
     #[arg(long)]
     verifier: bool,
     /// Keep the token in this file (created private, mode 0600) instead of the
-    /// OS keychain, for computers that have none (and the only choice in a
-    /// build without the keychain). One file per connection.
-    #[arg(long)]
+    /// OS keychain, for computers that have none. One file per connection.
+    /// A build without the keychain uses a file in the program's data folder
+    /// when none is named.
+    #[arg(long, env = "NATURAE_TOKEN_FILE")]
     token_file: Option<PathBuf>,
 }
 
@@ -393,10 +471,31 @@ fn load_params(path: Option<&Path>) -> anyhow::Result<Params> {
 
 /// The token store the arguments choose.
 fn token_store(conn: &ConnectionArgs) -> Box<dyn token::TokenStore> {
-    match &conn.token_file {
-        Some(path) => Box::new(token::TokenFile(path.clone())),
+    match token_path(conn) {
+        Some(path) => Box::new(token::TokenFile(path)),
         None => Box::new(token::Keychain),
     }
+}
+
+/// The token file of a connection: the one named, or, in a build without
+/// the keychain, `token` (`verifier-token`) in the program's data folder,
+/// which is created. `None` means the keychain.
+fn token_path(conn: &ConnectionArgs) -> Option<PathBuf> {
+    if let Some(path) = &conn.token_file {
+        return Some(path.clone());
+    }
+    if cfg!(feature = "keychain") {
+        return None;
+    }
+    let base = work::default_state_dir(conn.verifier).ok()?;
+    let dir = base.parent()?.to_path_buf();
+    // Errors show up when the file is written, with its name.
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(if conn.verifier {
+        "verifier-token"
+    } else {
+        "token"
+    }))
 }
 
 /// The coordinator's address: the compiled constant, or the loopback test
@@ -515,7 +614,7 @@ fn coordinator(
             let found = store.load(token::Slot::from_flag(conn.verifier))?;
             if found.is_none() {
                 anyhow::bail!(
-                    "This computer is not linked. Run `naturae-transits link{}`.",
+                    "This computer is not linked. Run `naturae link{}`.",
                     if conn.verifier { " --verifier" } else { "" }
                 );
             }
@@ -678,6 +777,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             run::grid(g.baseline);
             Ok(())
         }
+        Command::Service(c) => service::run(&c),
+        Command::Search(a) => wiki::search(&a.words.join(" "), a.limit, a.look.look()),
+        Command::Read(a) => wiki::read(&a.page, a.look.look(), a.links, !a.no_pager),
+        Command::Subjects(a) => wiki::subjects(a.subject.as_deref(), a.look.look()),
+        Command::Popular(a) => wiki::popular(a.subject.as_deref(), a.look.look()),
     }
 }
 
@@ -686,7 +790,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Cli {
-        let mut all = vec!["naturae-transits"];
+        let mut all = vec!["naturae"];
         all.extend_from_slice(args);
         Cli::try_parse_from(all).unwrap_or_else(|e| panic!("{args:?}: {e}"))
     }

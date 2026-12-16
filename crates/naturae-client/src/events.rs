@@ -369,14 +369,14 @@ impl fmt::Display for LoopError {
         match self {
             LoopError::UpdateRequired(text) | LoopError::TooManyDevices(text) => f.write_str(text),
             LoopError::Disconnected => {
-                f.write_str("This computer is no longer connected: run `naturae-transits link`")
+                f.write_str("This computer is no longer connected: run `naturae link`")
             }
             LoopError::NotInTest => {
                 f.write_str("Volunteer computing is not open to this account yet (closed test)")
             }
             LoopError::Blocked => f.write_str("This account is blocked from volunteer computing"),
             LoopError::Busy => {
-                f.write_str("another `naturae-transits work` is running with this state directory")
+                f.write_str("another `naturae work` is running with this state directory")
             }
             // As the error itself, `{:#}` included.
             LoopError::Other(error) => fmt::Display::fmt(error, f),
@@ -778,7 +778,7 @@ mod tests {
         let rows = [
             (
                 LoopError::Disconnected,
-                "This computer is no longer connected: run `naturae-transits link`",
+                "This computer is no longer connected: run `naturae link`",
             ),
             (
                 LoopError::Blocked,
@@ -790,15 +790,15 @@ mod tests {
             ),
             (
                 LoopError::Busy,
-                "another `naturae-transits work` is running with this state directory",
+                "another `naturae work` is running with this state directory",
             ),
             (
                 LoopError::TooManyDevices("the server answered 409 (TooManyDevices)".into()),
                 "the server answered 409 (TooManyDevices)",
             ),
             (
-                LoopError::UpdateRequired("Update naturae-transits.".into()),
-                "Update naturae-transits.",
+                LoopError::UpdateRequired("Update naturae.".into()),
+                "Update naturae.",
             ),
         ];
         for (error, text) in rows {
@@ -830,7 +830,7 @@ mod tests {
         assert!(matches!(other, LoopError::Other(_)));
         assert_eq!(
             format!("{other:#}"),
-            "while starting: another `naturae-transits work` is running with this state \
+            "while starting: another `naturae work` is running with this state \
              directory"
         );
         let plain = LoopError::from_anyhow(anyhow::anyhow!("a"));

@@ -113,7 +113,7 @@ impl Secret {
         });
         if !ok {
             bail!(
-                "the stored token is not in the form the site issues; run `naturae-transits \
+                "the stored token is not in the form the site issues; run `naturae \
                  unlink` (with --verifier for that connection) to delete it, then link again"
             );
         }
@@ -537,7 +537,7 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
     let status = *status;
     match (status, body.error) {
         (401, _) => {
-            anyhow::anyhow!("This computer is no longer connected: run `naturae-transits link`")
+            anyhow::anyhow!("This computer is no longer connected: run `naturae link`")
         }
         (403, ErrorCode::Blocked) => {
             anyhow::anyhow!("This account is blocked from volunteer computing")
@@ -563,7 +563,7 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
                 .collect();
             let more = body.engines.len().saturating_sub(MAX_ENGINES_SHOWN);
             anyhow::Error::new(UpdateRequired(format!(
-                "This server needs engine {}{}; this program has {}. Update naturae-transits.",
+                "This server needs engine {}{}; this program has {}. Update naturae.",
                 if engines.is_empty() {
                     "another version".to_string()
                 } else {
@@ -583,7 +583,7 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
                     "The server is older than this program: try again later.".to_string()
                 }
                 _ => format!(
-                    "This server needs a newer naturae-transits (it speaks protocol {} to {}, \
+                    "This server needs a newer naturae (it speaks protocol {} to {}, \
                      this program speaks {PROTOCOL_VERSION}). Update the program.",
                     body.min_protocol.map_or("?".into(), |v| v.to_string()),
                     body.max_protocol.map_or("?".into(), |v| v.to_string()),
@@ -1065,7 +1065,7 @@ mod tests {
             assert!(text.contains("switched off"), "{text}");
         }
         let e = user_error(http(401, r#"{"error":"invalid_token"}"#));
-        assert!(e.to_string().contains("naturae-transits link"));
+        assert!(e.to_string().contains("naturae link"));
         assert!(e.downcast_ref::<UpdateRequired>().is_none());
         // A client newer than the server is told to wait, not to update.
         let e = user_error(http(

@@ -73,7 +73,7 @@ If the count after `closed test` is not the number of ids you wrote, a name or a
 ### Checks after every restart
 
 - [ ] The start-up line says `closed test`, with the right numbers of accounts and verifiers.
-- [ ] An account that is not on the list is refused at `/link`: it starts `naturae-transits link`, enters the code on `https://naturae.wiki/link`, and the site answers 403 with "The closed test is full."
+- [ ] An account that is not on the list is refused at `/link`: it starts `naturae link`, enters the code on `https://naturae.wiki/link`, and the site answers 403 with "The closed test is full."
 - [ ] A volunteer token gets 403 on `POST /api/v1/compute/campaigns`. With a volunteer link made with `--token-file` (the second line of that file is the token):
 
 ```bash
@@ -113,7 +113,7 @@ Tell every tester, before they start:
 
 Rules for the verifier:
 
-- Approve a verifier link on `/link` only for a code that you have just started yourself with `naturae-transits link --verifier`, and type the code by hand. Never approve a code someone sent you, or that you followed from a message or a link.
+- Approve a verifier link on `/link` only for a code that you have just started yourself with `naturae link --verifier`, and type the code by hand. Never approve a code someone sent you, or that you followed from a message or a link.
 - A verifier token can finish tasks (its result is trusted without a second copy), and upload, pause and close campaigns. `closed` cannot be undone. Keep that token in the keychain or in a file with mode 0600, and never put it in a script that others can read.
 
 ## 4. Campaigns
@@ -134,13 +134,13 @@ A campaign is a list of stars (TIC numbers, with the sectors to search) and the 
 All from the verifier's computer, with the verifier link made (section 6, stage 2). These commands use the verifier connection by themselves. Add `--token-file FILE` to each when the token is in a file.
 
 ```bash
-naturae-transits campaign build --name my-campaign --title "Test: known planets" \
+naturae campaign build --name my-campaign --title "Test: known planets" \
   --targets stars.csv --copies 2 --verify-permille 100 --deadline-hours 48 \
   --out my-campaign.json
-naturae-transits campaign upload my-campaign.json
-naturae-transits campaign pause my-campaign
-naturae-transits campaign resume my-campaign
-naturae-transits campaign close my-campaign
+naturae campaign upload my-campaign.json
+naturae campaign pause my-campaign
+naturae campaign resume my-campaign
+naturae campaign close my-campaign
 ```
 
 - `stars.csv` has lines `tic,sector,...`; extra columns are ignored. Add `--all-sectors --max-sector N` to probe the bucket instead of using the sectors of each line.
@@ -189,7 +189,7 @@ group by c.name, t.tic, t.state, t.id
 order by last_result nulls first;
 ```
 
-A task in `verifying` needs a verifier computer running `naturae-transits work --verifier` (see section 6). If the verifier's computer is off, those tasks wait; that is normal. A `verifying` task that waits for days with the verifier working is not.
+A task in `verifying` needs a verifier computer running `naturae work --verifier` (see section 6). If the verifier's computer is off, those tasks wait; that is normal. A `verifying` task that waits for days with the verifier working is not.
 
 **`verifying` tasks that no verifier may take now.** A verifier computer may check a task when nobody holds a check of it now, its account has not sent a copy of that star, and its account has not given the star back in the last 24 hours:
 
@@ -350,14 +350,14 @@ What `work --verifier` does: it asks for a check first. When there is none, the 
 2. On the verifier's Mac, build the program (see `docs/volunteer-quickstart.md`) and link it once, as a verifier. Type the code by hand into `https://naturae.wiki/link`:
 
 ```bash
-naturae-transits link --verifier --name "verifier"
+naturae link --verifier --name "verifier"
 ```
 
 3. Upload the first campaign and start working:
 
 ```bash
-naturae-transits campaign upload validation/campaigns/known-planets-test-1.json
-naturae-transits work --verifier
+naturae campaign upload validation/campaigns/known-planets-test-1.json
+naturae work --verifier
 ```
 
 4. Let it run for a day. Watch section 5.
@@ -375,13 +375,13 @@ Move on when all four are true.
 
 1. Add up to five testers' account ids to `NATURAE_COMPUTE_ACCOUNTS`. Keep the verifier's id in it. Restart. Do the checks of section 1.
 2. Give each tester the program and `docs/volunteer-quickstart.md`. There is no installer: see section 8 for macOS and Windows. Tell them the rules of section 3.
-3. Each tester runs `naturae-transits link`, then `naturae-transits work`. Ask for testers on at least three platforms among macOS arm64, Linux x86_64 and Windows x86_64.
+3. Each tester runs `naturae link`, then `naturae work`. Ask for testers on at least three platforms among macOS arm64, Linux x86_64 and Windows x86_64.
 4. Campaigns use `copies: 2`, so every star is computed twice on different accounts, usually on different machines.
 5. Watch section 5 every day. Keep a list of what you find.
 6. Do not leave `work --verifier` running all the time in this stage. Each open star it takes is finished alone as a trusted copy, and that star then gives no pair of copies for the agreement rate. Run it now and then, for example once a day, so that it takes the tasks waiting in `verifying` and ends:
 
 ```bash
-naturae-transits work --verifier --no-wait --max-tasks <n>
+naturae work --verifier --no-wait --max-tasks <n>
 ```
 
 `--no-wait` ends the run when the site has no star to give; it does not end it while open stars remain, because the site gives open stars to a verifier too. So set `<n>` to the number of `verifying` tasks (progress query of section 5). The site gives checks first, so those `<n>` results are checks as long as there are checks to give.
@@ -404,7 +404,7 @@ Not in phase 2. To open beyond the closed list, all of these are needed:
 
 - [ ] The engine's validation verdict is cleared for the campaign's engine version: `validation/REPORT.md` for that version says every criterion passes, and `NATURAE_COMPUTE_CLEARED_ENGINES` lists that engine string.
 - [ ] A campaign that is not experimental (below).
-- [ ] Signed installers (phase 3). `.github/workflows/release.yml` builds the programs for macOS, Windows and Linux into a draft release, but **unsigned**: that does not tick this box.
+- [ ] Signed installers (phase 3). `.github/workflows/release.yml` builds the programs for macOS, Windows and Linux into a draft release of `Naturae-wiki/naturae-downloads`, but **unsigned**: that does not tick this box.
 - [ ] The owner's decision.
 
 For engine `transit-core 0.5.0`, `validation/REPORT.md` (2026-12-10) says all twelve criteria pass. Read its limits too.
@@ -416,10 +416,10 @@ When the report, the installers and the owner's decision are in place, in this o
 3. Upload it with `--confirm-public`. The program refuses a public campaign of any engine but its own, confirmed or not.
 
 ```bash
-naturae-transits campaign build --name my-public-campaign --title "TESS: first search" \
+naturae campaign build --name my-public-campaign --title "TESS: first search" \
   --targets stars.csv --copies 2 --verify-permille 100 --deadline-hours 48 \
   --public --out my-public-campaign.json
-naturae-transits campaign upload my-public-campaign.json --confirm-public
+naturae campaign upload my-public-campaign.json --confirm-public
 ```
 
 From then on the campaign is in the public statistics (section 4). A signal is still not a planet.
@@ -452,8 +452,8 @@ What to do:
 2. For a disagreement: recompute the star with the program from the files named in the results (`files` has `sector`, bucket `key`, `sha256` and size of each file), and compare the reports field by field:
 
 ```bash
-naturae-transits fetch --tic <tic> --sectors <sectors> --dir ./recompute
-naturae-transits analyze --out mine.json ./recompute/<tic>/*.fits
+naturae fetch --tic <tic> --sectors <sectors> --dir ./recompute
+naturae analyze --out mine.json ./recompute/<tic>/*.fits
 cd /opt/naturae
 sudo docker compose exec -T postgres psql -U naturae -d naturae -At \
   -c "select report from compute_assignments where id = '<assignment id>'" > theirs.json
@@ -478,25 +478,25 @@ There is no installer and nothing is signed. A program you build on your own mac
 **macOS.** If the system says the program "cannot be opened" or "is damaged", remove the quarantine mark by hand. In Terminal, in the folder with the program:
 
 ```sh
-xattr -d com.apple.quarantine ./naturae-transits
-chmod +x ./naturae-transits
-./naturae-transits --version
+xattr -d com.apple.quarantine ./naturae
+chmod +x ./naturae
+./naturae --version
 ```
 
-For a whole folder: `xattr -dr com.apple.quarantine <folder>`. Only do this for a build you got from the owner and that matches the checksum the owner gave you (`shasum -a 256 naturae-transits`). The same program also runs if you build it yourself.
+For a whole folder: `xattr -dr com.apple.quarantine <folder>`. Only do this for a build you got from the owner and that matches the checksum the owner gave you (`shasum -a 256 naturae`). The same program also runs if you build it yourself.
 
-**Windows.** SmartScreen may say "Windows protected your PC". Click "More info", check the name is `naturae-transits.exe`, then "Run anyway". Or open PowerShell in the folder and run:
+**Windows.** SmartScreen may say "Windows protected your PC". Click "More info", check the name is `naturae.exe`, then "Run anyway". Or open PowerShell in the folder and run:
 
 ```powershell
-Unblock-File .\naturae-transits.exe
-.\naturae-transits.exe --version
+Unblock-File .\naturae.exe
+.\naturae.exe --version
 ```
 
-Check the file first: `Get-FileHash .\naturae-transits.exe -Algorithm SHA256` must equal the checksum the owner gave you. If your antivirus program deletes it, tell the owner; do not switch the antivirus off.
+Check the file first: `Get-FileHash .\naturae.exe -Algorithm SHA256` must equal the checksum the owner gave you. If your antivirus program deletes it, tell the owner; do not switch the antivirus off.
 
-**Linux.** Nothing to unblock: `chmod +x naturae-transits`.
+**Linux.** Nothing to unblock: `chmod +x naturae`.
 
-Then `naturae-transits link` and `naturae-transits work` as in `docs/volunteer-quickstart.md`.
+Then `naturae link` and `naturae work` as in `docs/volunteer-quickstart.md`.
 
 ## 9. Known open points (not fixed yet)
 

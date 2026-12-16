@@ -86,7 +86,7 @@ site_bin=${CARGO_TARGET_DIR:-$site/target}/debug/naturae
 
 echo "== building the program as volunteers get it (no e2e feature)"
 (cd "$root" && cargo build -p naturae-transits)
-cp "${CARGO_TARGET_DIR:-$root/target}/debug/naturae-transits" "$tmp/naturae-transits-plain"
+cp "${CARGO_TARGET_DIR:-$root/target}/debug/naturae" "$tmp/naturae-transits-plain"
 
 echo "== building the program and the tests with the e2e feature"
 (cd "$root" && cargo test --release -p naturae-transits --features e2e --test e2e --no-run)

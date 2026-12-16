@@ -800,7 +800,8 @@ fn link_run(
 /// people to run a command of the command-line program are left out (the
 /// window then says only that connecting did not work).
 fn own_words(text: &str) -> String {
-    if text.contains("naturae-transits") {
+    // The command-line program is `naturae` (it was `naturae-transits`).
+    if text.contains("`naturae ") || text.contains("naturae-transits") {
         String::new()
     } else {
         text.to_string()

@@ -34,7 +34,7 @@ FIXTURE = "crates/transit-core/tests/fixtures/pimen_s0001_lc.fits"
 OUT = "crates/transit-core/tests/golden/pimen_s0001.json"
 GOLDEN_DIR = "crates/transit-core/tests/golden"
 DATA_DIR = "validation/data"
-BINARY = "target/debug/naturae-transits"
+BINARY = "target/debug/naturae"
 
 
 def hx(value):
