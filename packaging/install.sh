@@ -1,14 +1,14 @@
 #!/bin/sh
 # Installs the `naturae` command line from the GitHub releases of
-# Naturae-wiki/naturae-transits into ~/.local/bin (or $NATURAE_INSTALL_DIR).
+# Naturae-wiki/naturae-downloads into ~/.local/bin (or $NATURAE_INSTALL_DIR).
 #
-#   curl -fsSL https://github.com/Naturae-wiki/naturae-transits/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/Naturae-wiki/naturae-downloads/releases/latest/download/install.sh | sh
 #
 # NATURAE_VERSION=cli-v0.1.0 picks a release; the default is the newest
 # release whose tag starts with cli-v.
 set -eu
 
-repo="Naturae-wiki/naturae-transits"
+repo="Naturae-wiki/naturae-downloads"
 dir="${NATURAE_INSTALL_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s)" in
@@ -19,7 +19,7 @@ esac
 case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
   arm64 | aarch64) arch=aarch64 ;;
-  *) echo "No build for $(uname -m) yet: build it with cargo (see the repository's README)." >&2; exit 1 ;;
+  *) echo "No build for $(uname -m) yet." >&2; exit 1 ;;
 esac
 target="$arch-$os"
 

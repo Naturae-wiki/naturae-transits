@@ -3,7 +3,7 @@ The `naturae` command line: the planet search of naturae.wiki without the deskto
 Install on Linux or macOS:
 
 ```
-curl -fsSL https://github.com/Naturae-wiki/naturae-transits/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Naturae-wiki/naturae-downloads/releases/latest/download/install.sh | sh
 ```
 
 Or download the archive for your system below, unpack it and put `naturae` on your PATH. Check the download against `SHA256SUMS`.

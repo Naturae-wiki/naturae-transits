@@ -404,7 +404,7 @@ Not in phase 2. To open beyond the closed list, all of these are needed:
 
 - [ ] The engine's validation verdict is cleared for the campaign's engine version: `validation/REPORT.md` for that version says every criterion passes, and `NATURAE_COMPUTE_CLEARED_ENGINES` lists that engine string.
 - [ ] A campaign that is not experimental (below).
-- [ ] Signed installers (phase 3). `.github/workflows/release.yml` builds the programs for macOS, Windows and Linux into a draft release, but **unsigned**: that does not tick this box.
+- [ ] Signed installers (phase 3). `.github/workflows/release.yml` builds the programs for macOS, Windows and Linux into a draft release of `Naturae-wiki/naturae-downloads`, but **unsigned**: that does not tick this box.
 - [ ] The owner's decision.
 
 For engine `transit-core 0.5.0` the report says all twelve criteria pass. That report (2026-12-10) is on the branch `engine-false-alarms`; until it is merged, `validation/REPORT.md` here is still the one of engine 0.3, which was not cleared.

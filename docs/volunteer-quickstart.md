@@ -28,7 +28,7 @@ compares their reports.
 On Linux and macOS, once a `cli-v*` release is published:
 
 ```sh
-curl -fsSL https://github.com/Naturae-wiki/naturae-transits/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Naturae-wiki/naturae-downloads/releases/latest/download/install.sh | sh
 ```
 
 It puts `naturae` in `~/.local/bin`. On Windows, download the `.zip` from
