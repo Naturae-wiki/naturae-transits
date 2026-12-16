@@ -3,3 +3,7 @@ validation/data/
 .superpowers/
 __pycache__/
 .claude/
+# Packages are built under target/package; never tracked wherever they land.
+*.app/
+*.dmg
+*.iconset/

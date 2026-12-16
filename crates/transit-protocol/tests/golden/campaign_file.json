@@ -1,0 +1,27 @@
+{
+  "name": "known-planets-test-1",
+  "title": "Test: known planets",
+  "engine": "transit-core 0.4.0",
+  "params": "{\"min_points\":500,\"clip_sigma\":5.0}",
+  "copies": 2,
+  "verify_permille": 100,
+  "deadline_hours": 72,
+  "priority": 0,
+  "experimental": true,
+  "tasks": [
+    {
+      "tic": 261136679,
+      "sectors": [
+        1
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 25155310,
+      "sectors": [
+        12
+      ],
+      "priority": 5
+    }
+  ]
+}

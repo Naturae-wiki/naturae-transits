@@ -1,8 +1,17 @@
 //! Command-line front end for the transit-core engine.
 
-mod mast;
+mod campaign;
+#[cfg(test)]
+#[path = "../../naturae-client/tests/support/http_stub.rs"]
+mod http_stub;
 mod run;
 mod validate;
+
+use naturae_client::{api, fetch, link, mast, token, work};
+
+// An end-to-end build must use the e2e keychain service, never the real one.
+#[cfg(feature = "e2e")]
+const _: () = assert!(token::E2E, "the e2e feature must reach naturae-client");
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +23,19 @@ use transit_core::Params;
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// The coordinator (or `NATURAE_SERVER`), for the end-to-end harness only: `http://127.0.0.1:<port>/`.
+    #[cfg(feature = "e2e")]
+    #[arg(long, global = true, hide = true)]
+    server: Option<String>,
+    /// The bucket (or `NATURAE_BUCKET`), for the end-to-end harness only: `http://127.0.0.1:<port>/`.
+    #[cfg(feature = "e2e")]
+    #[arg(long, global = true, hide = true)]
+    bucket: Option<String>,
+    /// The first wait (and its cap, twice as long) of `work` while computing
+    /// is switched off, in seconds, for the end-to-end harness only.
+    #[cfg(feature = "e2e")]
+    #[arg(long, global = true, hide = true)]
+    pause_seconds: Option<u64>,
     #[command(subcommand)]
     command: Command,
 }
@@ -26,10 +48,178 @@ enum Command {
     Dump(DumpArgs),
     /// Download 2-minute light curves of one star from the public TESS bucket.
     Fetch(FetchArgs),
+    /// Build, upload and manage campaigns (a verifier connection).
+    #[command(subcommand)]
+    Campaign(CampaignCommand),
+    /// Connect this computer to your naturae.wiki account with a short code.
+    Link(LinkArgs),
+    /// Disconnect this computer from your account.
+    Unlink(UnlinkArgs),
+    /// Show this computer and what it has sent.
+    Status(StatusArgs),
+    /// Take stars from naturae.wiki, search them and send the reports back.
+    Work(WorkArgs),
     /// Print the engine's period grid for a baseline, one period per line.
     Grid(GridArgs),
     /// Measure the engine: known planets, binaries, unfiltered stars, injections.
     Validate(ValidateArgs),
+}
+
+/// Where the token is kept: the OS keychain unless a file is named.
+#[derive(Args)]
+struct ConnectionArgs {
+    /// Use the verifier connection instead of the volunteer one.
+    #[arg(long)]
+    verifier: bool,
+    /// Keep the token in this file (created private, mode 0600) instead of the
+    /// OS keychain, for computers that have none (and the only choice in a
+    /// build without the keychain). One file per connection.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct UnlinkArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// Delete the token on this computer only, without telling the site: the
+    /// computer stays listed on your account page until you remove it there.
+    #[arg(long)]
+    local: bool,
+    /// The folder `work` keeps its work in, if it is not the program's data
+    /// folder (as `work --state-dir`): to say what is still waiting there.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct StatusArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The folder `work` keeps its work in, if it is not the program's data
+    /// folder (as `work --state-dir`): to say what is still waiting there.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct WorkArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// Stars searched at the same time: at most half the cores.
+    #[arg(long, default_value_t = 1)]
+    jobs: usize,
+    /// Cap the download rate, in megabits per second.
+    #[arg(long)]
+    max_mbps: Option<f64>,
+    /// Stop after the first result is sent.
+    #[arg(long)]
+    once: bool,
+    /// Stop after this many results are sent.
+    #[arg(long)]
+    max_tasks: Option<u64>,
+    /// End (exit code 0) when the site has no star to give right now, or has
+    /// computing switched off, instead of waiting. The work in hand is
+    /// finished and sent first.
+    #[arg(long)]
+    no_wait: bool,
+    /// Keep the work in progress in this folder instead of the program's data folder.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CampaignCommand {
+    /// Write a campaign file from a list of stars (`tic,sector,...` CSV).
+    Build(CampaignBuildArgs),
+    /// Send a campaign file to the site.
+    Upload(CampaignUploadArgs),
+    /// Stop handing out the stars of a campaign, for now.
+    Pause(CampaignNameArgs),
+    /// Hand out the stars of a paused campaign again.
+    Resume(CampaignNameArgs),
+    /// Close a campaign for good.
+    Close(CampaignNameArgs),
+}
+
+#[derive(Args)]
+struct CampaignBuildArgs {
+    /// Campaign name: lower-case letters, digits and dashes.
+    #[arg(long)]
+    name: String,
+    /// Title shown to volunteers.
+    #[arg(long)]
+    title: String,
+    /// Star list: `tic,sector,...` (extra columns are ignored).
+    #[arg(long)]
+    targets: PathBuf,
+    /// Search every sector up to --max-sector for light curves instead of
+    /// using the sector of each line (one bucket listing per star and sector).
+    #[arg(long, requires = "max_sector")]
+    all_sectors: bool,
+    /// Highest sector to probe with --all-sectors.
+    #[arg(long, requires = "all_sectors")]
+    max_sector: Option<u16>,
+    /// Copies of each star that must agree.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=3))]
+    copies: u8,
+    /// Share of agreed stars sent to a trusted verifier anyway, per thousand.
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(0..=1000))]
+    verify_permille: u16,
+    /// Hours a volunteer has to return a copy.
+    #[arg(long, default_value_t = 48, value_parser = clap::value_parser!(u16).range(1..=336))]
+    deadline_hours: u16,
+    /// Campaigns with a higher number are served first.
+    #[arg(long, default_value_t = 0)]
+    priority: i32,
+    /// Write a public campaign instead of an experimental one.
+    #[arg(long)]
+    public: bool,
+    /// The campaign file to write.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(Args)]
+struct CampaignUploadArgs {
+    /// The campaign file written by `campaign build`.
+    file: PathBuf,
+    /// Yes, send a campaign that is not experimental: its results count in
+    /// the site's public numbers.
+    #[arg(long)]
+    confirm_public: bool,
+    /// Keep the token in this file instead of the OS keychain.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CampaignNameArgs {
+    /// Campaign name.
+    name: String,
+    /// Keep the token in this file instead of the OS keychain.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+}
+
+/// The verifier connection of a campaign command.
+fn verifier_connection(token_file: &Option<PathBuf>) -> ConnectionArgs {
+    ConnectionArgs {
+        verifier: true,
+        token_file: token_file.clone(),
+    }
+}
+
+#[derive(Args)]
+struct LinkArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The name this computer shows on your account; default is its host name.
+    #[arg(long)]
+    name: Option<String>,
+    /// Print the address instead of opening a browser.
+    #[arg(long)]
+    no_browser: bool,
 }
 
 #[derive(Args)]
@@ -201,8 +391,247 @@ fn load_params(path: Option<&Path>) -> anyhow::Result<Params> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+/// The token store the arguments choose.
+fn token_store(conn: &ConnectionArgs) -> Box<dyn token::TokenStore> {
+    match &conn.token_file {
+        Some(path) => Box::new(token::TokenFile(path.clone())),
+        None => Box::new(token::Keychain),
+    }
+}
+
+/// The coordinator's address: the compiled constant, or the loopback test
+/// server when built for the end-to-end harness.
+fn server_url(cli: &Cli) -> String {
+    #[cfg(feature = "e2e")]
+    if let Some(server) = cli
+        .server
+        .clone()
+        .or_else(|| std::env::var("NATURAE_SERVER").ok())
+    {
+        return server;
+    }
+    let _ = cli;
+    api::COORDINATOR.to_string()
+}
+
+/// Where light curves come from: the public TESS bucket, or the loopback
+/// test bucket when built for the end-to-end harness.
+fn bucket(cli: &Cli) -> fetch::Bucket {
+    #[cfg(feature = "e2e")]
+    if let Some(base) = cli
+        .bucket
+        .clone()
+        .or_else(|| std::env::var("NATURAE_BUCKET").ok())
+    {
+        return fetch::Bucket::local(&base);
+    }
+    let _ = cli;
+    fetch::Bucket::public()
+}
+
+/// `work`: the loop, with Ctrl-C and the volunteer's limits.
+fn run_work(cli: &Cli, a: &WorkArgs) -> anyhow::Result<()> {
+    let mut limits = fetch::Limits::default();
+    if let Some(mbps) = a.max_mbps {
+        limits.max_mbps = Some(mbps);
+    }
+    let mut settings = work::Settings {
+        jobs: a.jobs,
+        limits,
+        once: a.once,
+        max_tasks: a.max_tasks,
+        no_wait: a.no_wait,
+        pause: pause(cli),
+        state_dir: state_dir(&a.state_dir, a.connection.verifier)?,
+        owner: None,
+    };
+    // Refuse a bad setting before anything is asked of the site or the keychain.
+    settings.check()?;
+    let store = token_store(&a.connection);
+    let api = coordinator(cli, &a.connection, &*store, Needs::Token)?;
+    settings.owner = api.fingerprint();
+    let stop = work::interrupt_flag();
+    let sleeper = |d| work::sleep_unless(d, stop);
+    let summary = work::run(&api, &bucket(cli), &settings, stop, &sleeper)?;
+    let out = &mut std::io::stderr();
+    use std::io::Write as _;
+    writeln!(
+        out,
+        "{}: {} sent, {} given back, {} dropped",
+        match summary.stopped {
+            work::Stopped::Limit => "done",
+            work::Stopped::Interrupted => "stopped",
+            work::Stopped::ComputeOff => "stopped (computing is off)",
+            work::Stopped::NoWork => "done (no star to search right now)",
+        },
+        summary.sent,
+        summary.released,
+        summary.dropped
+    )?;
+    writeln!(out, "{}", work::closing_line(&summary))?;
+    Ok(())
+}
+
+/// The waits of `work` while computing is switched off: the program's own,
+/// or short ones for the end-to-end harness.
+fn pause(cli: &Cli) -> work::Pause {
+    #[cfg(feature = "e2e")]
+    if let Some(first) = cli.pause_seconds {
+        return work::Pause {
+            first,
+            cap: first.saturating_mul(2),
+        };
+    }
+    let _ = cli;
+    work::Pause::default()
+}
+
+/// The state directory `--state-dir` names, or the default one.
+fn state_dir(named: &Option<PathBuf>, verifier: bool) -> anyhow::Result<PathBuf> {
+    match named {
+        Some(dir) => Ok(dir.clone()),
+        None => work::default_state_dir(verifier),
+    }
+}
+
+/// Whether a command needs this computer's token.
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    /// Not at all (`link`: there is none yet).
+    Nothing,
+    Token,
+}
+
+/// A client for the coordinator holding this computer's token (if any).
+fn coordinator(
+    cli: &Cli,
+    conn: &ConnectionArgs,
+    store: &dyn token::TokenStore,
+    needs: Needs,
+) -> anyhow::Result<api::HttpCoordinator> {
+    let token = match needs {
+        Needs::Nothing => None,
+        Needs::Token => {
+            let found = store.load(token::Slot::from_flag(conn.verifier))?;
+            if found.is_none() {
+                anyhow::bail!(
+                    "This computer is not linked. Run `naturae-transits link{}`.",
+                    if conn.verifier { " --verifier" } else { "" }
+                );
+            }
+            found
+        }
+    };
+    api::HttpCoordinator::new(&server_url(cli), token)
+}
+
+fn main() {
+    if let Err(error) = run(Cli::parse()) {
+        // "The server needs another program version": exit code 3 (D16).
+        if let Some(update) = error.downcast_ref::<api::UpdateRequired>() {
+            eprintln!("{update}");
+            std::process::exit(3);
+        }
+        eprintln!("Error: {error:?}");
+        std::process::exit(1);
+    }
+}
+
+fn run_campaign(cli: &Cli, command: &CampaignCommand) -> anyhow::Result<()> {
+    let out = &mut std::io::stdout();
+    let (token_file, name, state) = match command {
+        CampaignCommand::Build(a) => {
+            let spec = campaign::BuildSpec {
+                name: a.name.clone(),
+                title: a.title.clone(),
+                copies: a.copies,
+                verify_permille: a.verify_permille,
+                deadline_hours: a.deadline_hours,
+                priority: a.priority,
+                public: a.public,
+            };
+            let bucket = fetch::Bucket::public();
+            let sectors = match (a.all_sectors, a.max_sector) {
+                (true, Some(max_sector)) => campaign::Sectors::Probe {
+                    max_sector,
+                    bucket: &bucket,
+                },
+                _ => campaign::Sectors::AsListed,
+            };
+            return campaign::build_file(&a.targets, &a.out, &spec, sectors, out);
+        }
+        CampaignCommand::Upload(a) => {
+            let conn = verifier_connection(&a.token_file);
+            let store = token_store(&conn);
+            let api = coordinator(cli, &conn, &*store, Needs::Token)?;
+            return campaign::upload(&api, &a.file, a.confirm_public, out);
+        }
+        CampaignCommand::Pause(a) => (&a.token_file, &a.name, "paused"),
+        CampaignCommand::Resume(a) => (&a.token_file, &a.name, "active"),
+        CampaignCommand::Close(a) => (&a.token_file, &a.name, "closed"),
+    };
+    let conn = verifier_connection(token_file);
+    let store = token_store(&conn);
+    let api = coordinator(cli, &conn, &*store, Needs::Token)?;
+    campaign::set_state(&api, name, state, out)
+}
+
+fn run(cli: Cli) -> anyhow::Result<()> {
+    match &cli.command {
+        Command::Link(a) => {
+            let store = token_store(&a.connection);
+            let api = coordinator(&cli, &a.connection, &*store, Needs::Nothing)?;
+            let opts = link::LinkOptions {
+                verifier: a.connection.verifier,
+                label: a.name.clone().unwrap_or_else(api::default_label),
+                named: a.name.is_some(),
+                no_browser: a.no_browser,
+            };
+            let env = link::Env {
+                sleeper: &std::thread::sleep,
+                now: &std::time::Instant::now,
+                opener: &link::open_in_browser,
+            };
+            return link::link(
+                &api,
+                api.base(),
+                &*store,
+                &opts,
+                &env,
+                &mut std::io::stdout(),
+            );
+        }
+        Command::Unlink(a) => {
+            let store = token_store(&a.connection);
+            let server = server_url(&cli);
+            let connect = |token: String| -> anyhow::Result<Box<dyn api::Coordinator>> {
+                Ok(Box::new(api::HttpCoordinator::new(&server, Some(token))?))
+            };
+            let opts = link::UnlinkOptions {
+                verifier: a.connection.verifier,
+                local: a.local,
+                state_dir: state_dir(&a.state_dir, a.connection.verifier).ok(),
+            };
+            return link::unlink(&connect, &*store, &opts, &mut std::io::stdout());
+        }
+        Command::Status(a) => {
+            let store = token_store(&a.connection);
+            let api = coordinator(&cli, &a.connection, &*store, Needs::Token)?;
+            let local = state_dir(&a.state_dir, a.connection.verifier).ok();
+            return link::status(&api, local.as_deref(), &mut std::io::stdout());
+        }
+        Command::Campaign(c) => return run_campaign(&cli, c),
+        Command::Work(a) => return run_work(&cli, a),
+        _ => {}
+    }
+    match cli.command {
+        Command::Link(_)
+        | Command::Unlink(_)
+        | Command::Status(_)
+        | Command::Campaign(_)
+        | Command::Work(_) => {
+            unreachable!()
+        }
         Command::Analyze(a) => {
             let p = load_params(a.params.as_deref())?;
             match a.tic_dir {
@@ -255,6 +684,76 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        let mut all = vec!["naturae-transits"];
+        all.extend_from_slice(args);
+        Cli::try_parse_from(all).unwrap_or_else(|e| panic!("{args:?}: {e}"))
+    }
+
+    #[test]
+    fn state_dir_is_taken_by_work_unlink_and_status() {
+        let named = Some(PathBuf::from("/tmp/naturae-work"));
+        match parse(&["unlink", "--state-dir", "/tmp/naturae-work", "--local"]).command {
+            Command::Unlink(a) => assert_eq!(a.state_dir, named),
+            _ => panic!("not unlink"),
+        }
+        match parse(&["status", "--state-dir", "/tmp/naturae-work"]).command {
+            Command::Status(a) => assert_eq!(a.state_dir, named),
+            _ => panic!("not status"),
+        }
+        match parse(&["work", "--state-dir", "/tmp/naturae-work"]).command {
+            Command::Work(a) => assert_eq!(a.state_dir, named),
+            _ => panic!("not work"),
+        }
+        // The same folder whichever command names it; the default otherwise.
+        assert_eq!(state_dir(&named, false).unwrap(), named.clone().unwrap());
+        if let Ok(default) = work::default_state_dir(true) {
+            assert_eq!(state_dir(&None, true).unwrap(), default);
+        }
+    }
+
+    #[test]
+    fn no_wait_is_a_flag_of_work_and_once_keeps_its_meaning() {
+        match parse(&["work", "--once", "--no-wait"]).command {
+            Command::Work(a) => assert!(a.once && a.no_wait),
+            _ => panic!("not work"),
+        }
+        match parse(&["work", "--once"]).command {
+            Command::Work(a) => assert!(a.once && !a.no_wait),
+            _ => panic!("not work"),
+        }
+    }
+
+    #[test]
+    fn public_campaigns_are_asked_for_by_name() {
+        let build = [
+            "campaign",
+            "build",
+            "--name",
+            "a",
+            "--title",
+            "A",
+            "--targets",
+            "a.csv",
+            "--out",
+            "a.json",
+        ];
+        let public = |args: &[&str]| match parse(args).command {
+            Command::Campaign(CampaignCommand::Build(a)) => a.public,
+            Command::Campaign(CampaignCommand::Upload(a)) => a.confirm_public,
+            _ => panic!("not campaign build or upload"),
+        };
+        assert!(!public(&build));
+        assert!(public(&[&build[..], &["--public"]].concat()));
+        assert!(!public(&["campaign", "upload", "a.json"]));
+        assert!(public(&[
+            "campaign",
+            "upload",
+            "a.json",
+            "--confirm-public"
+        ]));
+    }
 
     #[test]
     fn params_file_is_read_whole() {

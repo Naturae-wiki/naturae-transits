@@ -1,0 +1,26 @@
+{
+  "device": {
+    "id": "b83afa97-be91-4b7c-98b8-cd344ed4265e",
+    "label": "e2e computer",
+    "scope": "volunteer"
+  },
+  "account": {
+    "name": "Reader"
+  },
+  "stars_analysed": 3,
+  "results_pending": 3,
+  "results_agreed": 0,
+  "results_outvoted": 0,
+  "signals": 0,
+  "experimental": true,
+  "campaigns": [
+    {
+      "name": "e2e-library",
+      "title": "Known planets, end-to-end test",
+      "experimental": true,
+      "tasks": 3,
+      "done": 0
+    }
+  ],
+  "live": []
+}

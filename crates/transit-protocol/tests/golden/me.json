@@ -1,0 +1,33 @@
+{
+  "device": {
+    "id": "0b6f0000-0000-4000-8000-000000000002",
+    "label": "Ada's MacBook Pro",
+    "scope": "volunteer"
+  },
+  "account": {
+    "name": "Ada"
+  },
+  "stars_analysed": 12,
+  "results_pending": 1,
+  "results_agreed": 10,
+  "results_outvoted": 0,
+  "signals": 2,
+  "experimental": true,
+  "campaigns": [
+    {
+      "name": "known-planets-test-1",
+      "title": "Test: known planets",
+      "experimental": true,
+      "tasks": 100,
+      "done": 40
+    }
+  ],
+  "live": [
+    {
+      "id": "5a1e0000-0000-4000-8000-000000000001",
+      "tic": 261136679,
+      "campaign": "known-planets-test-1",
+      "deadline": "2026-12-12T10:00:00Z"
+    }
+  ]
+}

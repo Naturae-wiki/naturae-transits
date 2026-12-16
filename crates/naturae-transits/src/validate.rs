@@ -564,36 +564,40 @@ struct RunOutput<S, E> {
 }
 
 /// Path of the listed sector's 2-minute file under `<dir>/<tic>/`, fetched
-/// from the bucket when missing.
+/// from the bucket when missing. Only names that are valid light-curve
+/// names of this star and sector are used; a kept file that reads as
+/// another star or sector is an error for this star.
 fn ensure_file(tic: u64, sector: u16, dir: &Path) -> Result<PathBuf> {
+    crate::mast::check_task(tic, &[sector])?;
     let star_dir = dir.join(tic.to_string());
-    let tag = format!("-s{sector:04}-{tic:016}-");
+    let prefix = crate::mast::sector_prefix(tic, sector)
+        .ok_or_else(|| anyhow!("TIC {tic} does not fit the bucket layout"))?;
     if let Ok(entries) = std::fs::read_dir(&star_dir) {
         let mut found: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains(&tag) && n.ends_with("-s_lc.fits"))
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    crate::mast::valid_light_curve_key(&format!("{prefix}{n}"), tic, sector)
+                })
             })
             .collect();
         found.sort();
         if let Some(path) = found.into_iter().next() {
+            crate::fetch::check_local_file(&path, tic, sector)?;
             return Ok(path);
         }
     }
     let key = crate::mast::find_light_curve(tic, sector)?
         .ok_or_else(|| anyhow!("no 2-minute file for TIC {tic} in sector {sector}"))?;
-    crate::mast::download(&key, &star_dir)
+    crate::mast::download(&key, tic, sector, &star_dir)
 }
 
 /// Analyses one file and fills an [`Outcome`] for `sector`.
 fn analyse_one(path: &Path, sector: u16, p: &Params) -> Outcome {
     let start = Instant::now();
-    let result = std::fs::read(path)
-        .with_context(|| format!("reading {}", path.display()))
-        .and_then(|bytes| {
+    let result =
+        crate::fetch::read_regular_file(path, crate::mast::MAX_FILE_BYTES).and_then(|bytes| {
             let report = analyze(&[&bytes], p).map_err(|e| anyhow!("{}: {e}", path.display()))?;
             Ok((bytes, report))
         });

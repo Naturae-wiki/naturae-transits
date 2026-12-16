@@ -1,0 +1,30 @@
+[package]
+name = "naturae-wiki"
+description = "The wiki of naturae.wiki for the desktop app: the reading API's types and client. No window code."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+# The page API's HTML, read as tokens: no DOM, no scripts, nothing loaded.
+html5gum = "0.9.2"
+# TeX to SVG, in Rust. No default features: no chemistry, and the one bundled
+# face is STIX Two Math (Latin Modern would be the `latin-modern` feature).
+mathra = { version = "1.12.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# rustls only, as naturae-client: no gzip, nothing asks for it.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+
+[features]
+# The demo and end-to-end build: a site on `http://127.0.0.1:<port>/` may be
+# named. Every crate that uses this one must pass its own `e2e` feature on.
+e2e = []
+# The same, for the tests of other crates that read from an HTTP stub (a
+# dev-dependency feature: never in a build people get).
+local-server = []
+
+[dev-dependencies]
+# The tests read from an HTTP stub on this computer.
+naturae-wiki = { path = ".", features = ["local-server"] }

@@ -1,0 +1,16 @@
+{
+  "results": [
+    {
+      "id": "8d2f6a52-4b0e-4f3c-9a51-2c7e1d9b0a11",
+      "state": "agreed",
+      "others": 1,
+      "checked": true
+    },
+    {
+      "id": "0b7c3e95-61d4-4a2b-8f07-5e9a2d4c6b33",
+      "state": "pending",
+      "others": 0,
+      "checked": false
+    }
+  ]
+}

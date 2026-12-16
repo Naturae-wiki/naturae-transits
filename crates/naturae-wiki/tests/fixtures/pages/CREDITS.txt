@@ -1,0 +1,16 @@
+Pages for the tests of the reader (the blocks parser and the formulas).
+
+noethers-theorem-for-fields.json is an answer of the site's reading API,
+taken from a copy of the site running on this computer over the content of
+the wiki's public repository (2026-12-07). It is the page of the wiki with
+the most formulas among those kept in this repository. It holds text of a
+wiki page:
+
+  Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: the "url" field was changed from the local address to the public
+one; nothing else.
+
+The other pages the same tests read are the page-*.json files one folder up
+(see the CREDITS.txt there).

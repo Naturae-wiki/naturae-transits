@@ -1,0 +1,32 @@
+# What cargo-packager (0.11.8) puts in the app's packages. Run it through
+# tools/package/macos.sh, which builds the program, gives the folders and
+# signs the result; see docs/desktop-app.md.
+#
+# The display name is brand::PRODUCT_NAME, the identifier brand::BUNDLE_ID
+# and the version the workspace's: tests/packaging.rs checks all three, and
+# that every file named here exists. The identifier never follows the name
+# (plan, D9): the keychain and login items of macOS hang on it.
+
+name = "naturae-app"
+product-name = "Naturae"
+identifier = "wiki.naturae.desktop"
+version = "0.1.0"
+description = "Lends this computer to the search for transits in TESS light curves, for naturae.wiki."
+category = "Education"
+formats = ["app"]
+binaries = [{ path = "naturae-app", main = true }]
+icons = ["assets/icon/icon.icns"]
+
+# The licences of what the program carries inside it. macos.sh adds
+# licenses/THIRD-PARTY-CRATES.txt, the list of the Rust libraries built in.
+resources = [
+    { src = "../../LICENSE", target = "licenses/LICENSE.txt" },
+    { src = "assets/fonts/HankenGrotesk-OFL.txt", target = "licenses/HankenGrotesk-OFL.txt" },
+    { src = "assets/fonts/JetBrainsMono-OFL.txt", target = "licenses/JetBrainsMono-OFL.txt" },
+    { src = "assets/fonts/Newsreader-OFL.txt", target = "licenses/Newsreader-OFL.txt" },
+    { src = "../naturae-wiki/licenses/STIXTwoMath-OFL.txt", target = "licenses/STIXTwoMath-OFL.txt" },
+]
+
+# No signing identity here: macos.sh signs ad hoc, on this computer only.
+[macos]
+minimum-system-version = "11.0"

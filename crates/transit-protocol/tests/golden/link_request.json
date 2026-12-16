@@ -1,0 +1,9 @@
+{
+  "device": "Ada's MacBook Pro",
+  "scope": "volunteer",
+  "client": {
+    "client": "naturae-transits 0.2.0",
+    "engine": "transit-core 0.4.0",
+    "platform": "macos-aarch64"
+  }
+}

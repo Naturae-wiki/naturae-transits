@@ -1,0 +1,14 @@
+The JSON files in this folder are answers of the site's reading API, taken
+from a copy of the site running on this computer over the demo wiki of
+tools/e2e/wiki-demo (see its CREDITS.txt for the pages, their source commit
+and what was changed in them). They hold text of wiki pages:
+
+  Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: the site's address in each page's "url" field was replaced by
+http://127.0.0.1:8080; nothing else.
+
+papers-example.json is not from the site: the demo world has no papers, so
+this one was written by hand in the shape the site sends (src/web/reader_api.rs,
+papers_list). Its paper and authors do not exist.

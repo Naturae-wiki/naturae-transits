@@ -7,8 +7,33 @@ version.workspace = true
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+# The volunteer client (link, token, API, fetcher, work loop). Its features
+# are this crate's own, passed on below.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 transit-core = { version = "0.1.0", path = "../transit-core" }
-ureq = "3.6.0"
+transit-protocol = { version = "0.1.0", path = "../transit-protocol" }
+uuid = "1.29.3"
+
+[dev-dependencies]
+# The campaign tests list a local bucket.
+naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false, features = ["local-bucket"] }
+# The times of recorded events (already in the dependency tree).
+time = "0.3.55"
+# The end-to-end harness's own HTTP client.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+
+# The end-to-end harness signals the processes it started.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"
+
+[features]
+default = ["keychain"]
+# Keep the token in the OS keychain. Without it only `--token-file` works,
+# and the program needs no system library to start.
+keychain = ["naturae-client/keychain"]
+# The end-to-end build: the hidden `--server` and `--bucket` options, the
+# local bucket and the e2e keychain service (tests/keychain_service.rs).
+e2e = ["naturae-client/e2e"]

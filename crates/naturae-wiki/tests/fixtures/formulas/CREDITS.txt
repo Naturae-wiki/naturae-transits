@@ -1,0 +1,17 @@
+demo-world.txt: every distinct formula of the demo wiki, one per line, each
+line a JSON string holding the formula's TeX source. 452 formulas: those of
+the KaTeX annotations in the page-*.json and pages/*.json files beside this
+folder, and those between `$…$` and `$$…$$` in the fifteen Markdown pages of
+tools/e2e/wiki-demo/content (see the CREDITS.txt there for the pages and
+their source commit). The formulas are parts of wiki pages:
+
+  Naturae, https://naturae.wiki, Naturae contributors, CC BY-SA 4.0
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: the formulas were taken out of their pages, sorted, and written
+once each; their text is unchanged.
+
+This is not the census of the whole wiki (9,892 distinct formulas on
+2026-12-07). The ignored test `all_census_formulas_typeset` of
+tests/math.rs reads such a list, in the same form, from the file named by
+NATURAE_FORMULA_CENSUS; that list is not kept in this repository.

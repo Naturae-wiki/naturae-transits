@@ -387,7 +387,7 @@ pub fn quiet(
             if !seen.insert(tic) {
                 continue;
             }
-            let screened = screen(tic, &toi, || read_tmag(&key, &local_path(dir, tic, &key)));
+            let screened = screen(tic, &toi, || read_tmag(&key, &local_path(dir, tic, &key)?));
             let mut c = Candidate {
                 tic,
                 sector,
