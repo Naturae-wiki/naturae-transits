@@ -5044,6 +5044,10 @@ mod tests {
                     stack.push(p);
                     continue;
                 }
+                // Windows lets nobody read a file while it is locked.
+                if cfg!(windows) && p.ends_with("lock") {
+                    continue;
+                }
                 let bytes = std::fs::read(&p).unwrap();
                 let body = String::from_utf8_lossy(&bytes).into_owned();
                 assert!(!body.contains("nct_"), "{}", p.display());
