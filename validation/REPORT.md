@@ -1,204 +1,175 @@
-# Validation report — engine 0.3
+# Validation report — engine 0.5
 
-Engine `transit-core 0.3.0`, `Params::default()`. Run on 2026-12-09, release build, 6 jobs. Earlier reports: `REPORT-0.1.md`, `REPORT-0.2.md`.
+Engine `transit-core 0.5.0`, `Params::default()`. Run on 2026-12-10, release build of commit d3301ca, 6 jobs. Earlier reports: `REPORT-0.1.md`, `REPORT-0.2.md`, `REPORT-0.3.md`.
 
-Design, changes and the pre-registered thresholds: `docs/superpowers/specs/2026-12-09-engine-0.3-edges-and-vetting-design.md`. The thresholds were fixed before any of the data below was analysed and have not been changed.
+Design and pre-registered thresholds: `docs/superpowers/specs/2026-12-09-engine-0.4-binaries-and-variables-design.md` (data and criteria) and `docs/superpowers/specs/2026-12-09-engine-0.5-secondary-anywhere-and-phase-locked-design.md` (the two rules added in 0.5; criteria unchanged). The thresholds were fixed before any of the data below was analysed and have not been changed. Engine 0.4 was never run on this data: on already-used data it identified 36 of 50 binaries, so it was not sent to the test.
 
-**Outcome: the engine is not cleared for volunteers.** Nine criteria pass. Two are missed: real eclipsing binaries recognised (32 of 50, need 40), and periodic signals shown without a binary flag (6 per 100 stars, limit 5).
+**Outcome: all twelve criteria pass.** This is the first engine version to do so. What the criteria do not cover is listed under "Limits" and matters for how the engine may be used.
 
 ## Verdict
 
 | Criterion | Measured | Threshold | Verdict |
 |---|---|---|---|
-| Planets C recovered at the catalogue period | 91 of 100 | ≥ 85 | PASS |
-| Recovered planets C flagged as likely eclipsing binaries | 3 of 91 (3.3 %) | ≤ 10 % | PASS |
-| Unfiltered stars with a periodic signal | 9 of 100 | ≤ 15 | PASS |
-| Periodic signals without a binary flag, unfiltered stars | 6 of 100 | ≤ 5 | MISSED |
-| Dips outside the transits of a periodic signal, unfiltered stars | 7 in 100 star-sectors | ≤ 25 | PASS |
-| Periodic injections, depth ≥ 1000 ppm and P ≤ 7 d | 180 of 180 | ≥ 90 % | PASS |
-| Recovered injections flagged as likely binaries | 1 of 312 (0.3 %) | ≤ 5 % | PASS |
-| Single injected dips, depth ≥ 2000 ppm | 40 of 40 | ≥ 80 % | PASS |
-| Single injected dips that become a periodic signal | 0 of 60 | ≤ 5 % | PASS |
-| Agreement with astropy, set C (white search) | 10 of 10 | 10 of 10 | PASS |
-| Eclipsing binaries recognised (Prša 2022) | 32 of 50 | ≥ 40 | MISSED |
+| Planets D recovered at the catalogue period | 96 of 100 | ≥ 85 | PASS |
+| Recovered planets D flagged as likely eclipsing binaries | 5 of 96 (5.2 %) | ≤ 10 % | PASS |
+| Planets D labelled periodic variable instead of recovered | 0 of 100 | ≤ 3 | PASS |
+| Unfiltered stars with a periodic signal | 5 of 100 | ≤ 15 | PASS |
+| Periodic signals without a binary flag, unfiltered stars | 1 of 100 | ≤ 5 | PASS |
+| Dips outside the transits of a periodic signal, unfiltered stars | 3 in 100 star-sectors | ≤ 25 | PASS |
+| Periodic injections, depth ≥ 1000 ppm and P ≤ 7 d | 179 of 180 (99.4 %) | ≥ 90 % | PASS |
+| Recovered injections flagged as likely binaries | 1 of 321 (0.3 %) | ≤ 5 % | PASS |
+| Single injected dips, depth ≥ 2000 ppm | 39 of 40 (97.5 %) | ≥ 80 % | PASS |
+| Single injected dips that become a periodic signal | 1 of 60 (1.7 %) | ≤ 5 % | PASS |
+| Agreement with astropy, set D (white search) | 10 of 10 | 10 of 10 | PASS |
+| Eclipsing binaries B identified as non-planets at the catalogue period or half of it | 42 of 50 | ≥ 40 | PASS |
 
 ## Held-out data
 
-- **Planets C**: `validation/targets/planets-c.csv`, the 100 stars after list B, same recipe. 48 sectors (1 to 107). Results: `validation/results/planets-c.json`.
-- **Unfiltered stars C**: `validation/targets/field-s27.csv`, the first 100 stars of sector 27 with Tmag ≤ 10 and no TOI (308 candidates examined: 202 too faint, 6 in the TOI table). No filter on what the engine reports. Results: `validation/results/field-s27.json`.
-- **Quiet stars C**: `validation/targets/quiet-c.csv`, the first 20 unfiltered stars with nothing reported and a sector noise factor ≤ 2. Results: `validation/results/inject-c.json` (seed 1).
-- **Reference C**: `validation/targets/reference-c.csv`, the first 5 stars of planets C and of the unfiltered list with sector noise factor ≤ 2.
-- **Eclipsing binaries**: `validation/targets/binaries.csv`, 50 stars from Prša et al. 2022 (VizieR `J/ApJS/258/16`), period 0.6–10 d, one ephemeris, first 50 by TIC with a 2-minute file, excluding stars used in any earlier list. The catalogue was read from the CfA mirror of VizieR (`vizier.cfa.harvard.edu`), because the Strasbourg site was still unreachable; it is the same catalogue. Results: `validation/results/binaries.json`. This is the first time this criterion is measured, for any version.
+None of it had been analysed by any engine version before this run.
 
-```
-naturae-transits validate planets --targets validation/targets/planets-c.csv --dir validation/data --out validation/results/planets-c.json
-naturae-transits validate field --sector 27 --count 100 --dir validation/data --out validation/results/field-s27.json --targets-out validation/targets/field-s27.csv --quiet-out validation/targets/quiet-c.csv
-naturae-transits validate inject --targets validation/targets/quiet-c.csv --dir validation/data --seed 1 --out validation/results/inject-c.json --selection validation/results/field-s27.json
-naturae-transits validate binaries --targets validation/targets/binaries.csv --dir validation/data --out validation/results/binaries.json
-uv run tools/reference/make_golden.py bls-list validation/targets/reference-c.csv crates/transit-core/tests/golden/reference-c
-cargo test --release -p naturae-transits --test astropy_agreement -- --ignored --nocapture reference_c_set
-```
+- **Planets D**: `validation/targets/planets-d.csv`, the 100 planets after list C, same recipe. Results: `validation/results/planets-d.json`.
+- **Unfiltered stars**: the first 100 stars of sector 40 with TESSMAG ≤ 10 and no TOI (`validation/targets/field-s40.csv`; 188 candidates examined, 86 too faint, 2 with a TOI). Results: `validation/results/field-s40.json`.
+- **Quiet stars D**: the first 20 of those with nothing reported (no signal, no dip, no variable label) and sector noise factor ≤ 2 (`validation/targets/quiet-d.csv`). Injections with seed 1: `validation/results/inject-d.json`.
+- **Binaries B**: `validation/targets/binaries-b.csv`, the next 50 of the Prša 2022 catalogue, same recipe. Results: `validation/results/binaries-b.json`.
+- **Astropy set D**: `validation/targets/reference-d.csv`, the first 5 by TIC of planets D and the first 5 by TIC of the sector-40 stars, among stars with sector noise factor ≤ 2 (the stricter reading of the note: the noise limit applies to all ten). Golden files: `crates/transit-core/tests/golden/reference-d/`.
 
-## What changed from 0.2
+Before the run, the build was checked to reproduce the archived choice run of 0.5 on the 50 already-used binaries with no difference in any star record. The code was reviewed first; the review found no defect that would change a report.
 
-1. `odd_even_sigma` and `secondary_snr` are divided by the noise factor.
-2. Events and dips centred within 0.5 d of the start or end of a data segment do not count. The value 0.5 was chosen among 0, 0.1, 0.25 and 0.5 by a rule written before the comparison, on data already seen (`validation/diagnosis/edge-choice.md`): on sector 14 the signals labelled as not real go from 47 to 17, at the cost of 3 of 200 planets.
-3. `TooDeep` also looks at the deepest single event.
-4. Each sector reports its noise factor.
+## Planets D
 
-The code was reviewed against the design note; no defect was found (two tests were strengthened afterwards).
+96 recovered, 4 with no signal, none at another period.
 
-## Known planets (list C)
+- Not recovered: TIC 296739893 (5.10 d, 2926 ppm), 363548415 (6.77 d, 2930 ppm), 366411016 (8.87 d, 1700 ppm), 388811663 (9.80 d, 1634 ppm). All four are on stars with noise factor below 2 and periods above 5 d: few transits in one sector.
+- Flagged as likely binaries (5): `VShaped` on 306955329, 358516596, 381856447; `SecondaryEclipse` on 354619337 and 372264750. None is flagged by `PhaseLocked`.
+- 79 of the 100 stars have a sector noise factor ≤ 2.
 
-91 recovered, 1 at another period, 8 with no signal. Relative period error of the 91: median 1.9e-4, largest 3.3e-3. Median 3.1 s per star.
+## Unfiltered stars, sector 40
 
-### Misses (9)
+- Periodic signals on 5 stars. Four carry binary flags (`SecondaryEclipse` with `TooDeep` on 7720507, 7849727, 7854182; `SecondaryEclipse` with `VShaped` on 10490229). One has no flag: TIC 10363353, P = 0.9997 d, snr 7.2, on a star with noise factor 5.0. Looked at by eye afterwards (last section), it is instrumental: a one-day pattern in the sector-40 background.
+- Dips: 13 on 4 stars; 3 do not match a periodic signal.
+- Periodic-variable labels (information): 3 stars (10126300, 10469316, 10589360), noise factors 4.4 to 6.9.
+- Nothing reported on 90 stars. 39 of them have a noise factor above 2, so 51 were eligible as quiet stars.
 
-| TIC | Sector | P_cat (d) | Depth (ppm) | Tmag | Noise factor | Engine |
-|---|---|---|---|---|---|---|
-| 198385543 | 17 | 3.931 | 1637 | 11.8 | 1.2 | no signal; white box at the planet's period, snr 6.4 |
-| 200322593 | 4 | 1.239 | 2319 | 11.5 | 5.1 | 0.724 d, snr 9.4 |
-| 201604954 | 13 | 4.606 | 13793 | 12.0 | 22.6 | no signal; white best box 0.631 d, snr 117 |
-| 203289099 | 44 | 3.356 | 1101 | 11.8 | 1.0 | no signal; white box at the planet's period, snr 5.8 |
-| 207141131 | 2 | 4.137 | 1008 | 8.2 | 6.6 | no signal; white best box 12.62 d, snr 37 |
-| 219698776 | 14 | 4.661 | 1725 | 11.2 | 1.1 | no signal; white box at the planet's period, snr 7.3 |
-| 230055368 | 22 | 1.434 | 1028 | 11.6 | 1.1 | no signal; white box at the planet's period, snr 6.4 |
-| 271169413 | 11 | 3.965 | 1161 | 10.9 | 1.1 | no signal; white box at the planet's period, snr 7.1 |
-| 277833995 | 8 | 2.298 | 1355 | 11.8 | 1.1 | no signal; white box at the planet's period, snr 5.9 |
+The counts above are the engine's; the by-eye classification is in the last section.
 
-Six of the nine are faint stars (Tmag 10.9–11.8) with quiet light curves, where the best box is the planet but its snr is 5.8–7.3 against a threshold of 7.1. Two of those (219698776 at 7.3 and 271169413 at 7.1) pass the white threshold and fall just below after the noise correction or the edge rule; this was not checked further. The other three are on variable stars.
+## Injections on quiet stars D
 
-### Flags on the 91 recovered
+20 stars, 460 trials, seed 1. Recovered / trials:
 
-`VShaped` 2 (shape ratios 1.58 and 1.76), `TooDeep` 1. The `TooDeep` one, TIC 236387002, has a box depth of 4.9 % and a deepest event of 5.0 %: it is flagged by the new deepest-event rule. No planet carries `OddEvenMismatch` or `SecondaryEclipse` (0.2 on list B: 3 and 7).
+| depth ppm | 1 d | 3 d | 7 d | 12 d |
+|---|---|---|---|---|
+| 200 | 13/20 | 4/20 | 1/20 | 0/20 |
+| 500 | 20/20 | 20/20 | 15/20 | 10/20 |
+| 1000 | 20/20 | 20/20 | 19/20 | 19/20 |
+| 2000 | 20/20 | 20/20 | 20/20 | 20/20 |
+| 5000 | 20/20 | 20/20 | 20/20 | 20/20 |
 
-## Unfiltered stars (sector 27)
+Single dips: 15/20 at 1000 ppm, 19/20 at 2000 ppm, 20/20 at 5000 ppm. One single dip (1000 ppm) also gave a periodic signal. The unmodified quiet sectors gave no dip and no periodic signal.
 
-9 stars get a periodic signal (3 flagged as likely binaries). 11 dips on 5 stars, 7 of them outside a periodic signal. 88 stars get nothing.
+## Binaries B
 
-Every signal was plotted and labelled by eye (`validation/diagnosis/field-s27/`, `labels.json`). One sector, one inspection: these are judgments.
+42 identified, all through a flagged signal (30 at the catalogue period, 12 at half of it); none through the variable label. Four of the 42 are identified only by the 0.5 rules (secondary at any phase 2, phase-locked 1, both 1): without them the count would be 38, below the threshold.
 
-| Periodic signals | Count | Flagged as likely binary |
+Not identified (8):
+
+| TIC | catalogue P (d) | result | noise factor |
+|---|---|---|---|
+| 10048801 | 3.699 | right period, no flag | 4.4 |
+| 11561667 | 3.088 | right period, no flag | 1.0 |
+| 13349647 | 1.537 | right period, no flag | 1.2 |
+| 13840107 | 2.766 | right period, no flag | 6.1 |
+| 14091704 | 0.765 | right period, no flag | 1.5 |
+| 14614418 | 0.838 | right period, no flag | 1.3 |
+| 13062697 | 4.849 | other period (5.217 d), no flag | 4.4 |
+| 14709809 | 9.391 | other period (9.187 d), flagged | 86.8 |
+
+Six real binaries are therefore shown as unflagged transit-like signals at the right period. Four of them are on quiet stars (noise factor ≤ 1.5): in one sector they look like planets to every check the engine has.
+
+## Astropy, set D
+
+10 of 10 agree, none by the tie rule. All ten stars have a sector noise factor between 1.00 and 1.73.
+
+## Limits
+
+1. **Noisy stars.** The injection test uses quiet stars only (noise factor ≤ 2). In the sector-40 field, 39 of the 90 stars with nothing reported are above that limit, and the informative test of 0.3 on such stars gave 76 % recovery where quiet stars gave 100 %. Sensitivity on roughly two in five bright stars is lower than the table above and is not covered by a criterion.
+2. **Binaries seen as planets.** 6 of 50 known binaries come out as unflagged signals at the right period. A candidate shown to a volunteer still needs a catalogue cross-match and follow-up; the engine alone does not make a planet.
+3. **Margin on binaries.** 42 against a threshold of 40, with 4 depending on rules written while looking at the previous list. The result is a pass on unseen data, with a small margin.
+4. **One sector, short periods.** All four missed planets have periods above 5 d. The tests say little about periods beyond 12 d.
+5. **Instrumental artefacts still get through.** By eye (last section), the one unflagged periodic signal and the three unmatched dips on the sector-40 field are all instrumental (a one-day background pattern, a momentum-dump step). They are within the criteria, and none is astrophysical.
+6. **Platforms.** Bit-identical results are verified on Apple silicon and on x86_64 under emulation. The pinned digests have not been checked on Linux or Windows hardware.
+7. **Known weakness of the noise mask.** The masked noise factor stays well above 1 on clean stars with short-period deep signals (about 1.9 at 1.7 d in a synthetic test), because detrending lifts the flux around each transit beyond the mask. The binary checks are less sensitive than intended; widening the mask is left for a later version.
+
+## Used data
+
+Sector 40, planets D, binaries B, quiet stars D and reference set D are now used. A later engine version must be judged on another sector, the next 100 planets and the next 50 binaries.
+
+## By-eye classification (added after the verdict)
+
+Informative only: written after the verdict, which does not depend on it. One sector per star, by eye; plots, reasons and scripts in `validation/diagnosis/field-s40/` (labels in `labels.json`, method in its `README.md`). No catalogue was queried.
+
+**Sector 40 field, periodic signals**
+
+| TIC | flags | label | reason |
+|---|---|---|---|
+| 7720507 | SecondaryEclipse, TooDeep | eclipsing_binary | 15 % primary, 4.5 % secondary at phase 0.5, P = 1.577 d |
+| 7849727 | SecondaryEclipse, TooDeep | eclipsing_binary | near-contact, 22 % / 21 % eclipses, true P = 1.987 d (also EB in sector 14) |
+| 7854182 | SecondaryEclipse, TooDeep | eclipsing_binary | 39 % primary, 10 % secondary at phase 0.5 |
+| 10490229 | SecondaryEclipse, VShaped | variable | delta Scuti (13–30 c/d); flags reject it rightly, but it is not a binary |
+| 10363353 | none | instrumental | the 100-ppm dip follows the 1-day pattern of the sector-40 background (same shape and phase; flux tracks background, coefficient 0.22). Host is an M giant of ~110 R☉, so a 1-d orbit would lie inside the star |
+
+**Sector 40 field, dips (13 on 4 stars)**
+
+| TIC | dips | label | reason |
+|---|---|---|---|
+| 7720507 | 5 | part_of_eclipse | primary eclipses of the EB |
+| 7854182 | 5 | part_of_eclipse | primary eclipses of the EB |
+| 7584971 | 1 (2397.52) | instrumental | flux step at the momentum dump at 2397.567, turned into a dip by the 1-d filter |
+| 10474531 | 2 (2397.38, 2397.49) | instrumental | same momentum dump, on another CCD |
+
+**Sector 40 field, periodic-variable labels**
+
+| TIC | labelled P (d) | label | reason |
+|---|---|---|---|
+| 10126300 | 1.683 | variable | multi-periodic gamma Dor-like pulsator (F star), strongest mode 1.665 d |
+| 10469316 | 1.194 | variable | one coherent sinusoid at 0.598 d (half the labelled period); gamma Dor mode or rotation |
+| 10589360 | 5.960 | variable | K giant with stochastic oscillation/granulation at 1–4 c/d; not periodic at 5.96 d |
+
+**Planets D, recovered and flagged (5)**
+
+| TIC | flag | verdict on the flag | reason |
+|---|---|---|---|
+| 306955329 | VShaped | false_flag | transit distorted by delta Scuti pulsation (5.3 c/d) of the host |
+| 358516596 | VShaped | false_flag | 3.2503 d vs catalogue 3.2440 d smears the fold over 1.2 h; host pulsates at 5.1 c/d; single transits are U-shaped |
+| 381856447 | VShaped | understandable | genuinely V-shaped, 1.2 h at P = 1.77 d (high impact parameter) |
+| 354619337 | SecondaryEclipse | real_secondary | ~200-ppm occultation at phase 0.51: dayside of a very hot Jupiter (matches MASCARA-1 b from memory, not checked) |
+| 372264750 | SecondaryEclipse | unclear | real recurring ~250-ppm, 2-h dip at phase 0.36; not a circular-orbit occultation, origin not settled |
+
+**Planets D, not recovered (4)**. The catalogue epoch is not in the repository, so the epochs below come from the best box at the catalogue period.
+
+| TIC | by eye | transits in the data | reason |
+|---|---|---|---|
+| 296739893 | visible | 3 clean + 1 on the orbit-start ramp | ~2950 ppm, ~1 h; the engine reported them as 3 single dips |
+| 363548415 | marginal | 2–4 (4 at the best epoch) | ~2500 ppm box at snr ~8, single events not convincing |
+| 366411016 | not_visible | 2–3 | nothing at 1700 ppm above the noise |
+| 388811663 | not_visible | 1–3 (2 at the best epoch) | nothing convincing at 1634 ppm |
+
+**Binaries B, right period and no flag (6)**
+
+| TIC | appearance | what could catch it |
 |---|---|---|
-| Eclipsing binary | 1 | 1 |
-| Variable star (pulsation folded) | 4 | 2 |
-| Spurious | 3 | 0 |
-| Unclear | 1 | 0 |
-| Transit-like | 0 | — |
+| 10048801 | 0.09 % flat 3-h dip on a K giant (~10.6 R☉) | stellar density: the event is far too short for that star, so these are diluted eclipses of another star. Phase 0.5 is ~5σ low on white noise but under 1σ after the noise factor |
+| 11561667 | 3.2 % flat dip, faint K dwarf, 2.7 % point scatter | none in one sector |
+| 13349647 | 1.6 % U-shaped dip on a G dwarf | ellipsoidal variation at P/2, 160–290 ppm, marginal (3.5–6σ) |
+| 13840107 | 3 % eclipse on a flaring M dwarf | shallow secondary just under threshold: ~0.35 % at phase 0.5, 1.9σ after the noise factor of 6 |
+| 14091704 | 0.14 % V-shaped 1-h dip, P = 0.765 d | V shape just under threshold (shape_ratio 1.28 against 1.3) |
+| 14614418 | 2 % flat dip, P = 0.838 d, faint G dwarf | none in one sector |
 
-| Dips | Count |
-|---|---|
-| Part of an eclipse of the binary | 5 |
-| Instrumental | 5 |
-| Unclear | 1 |
+**Counts.**
+- Field periodic signals: 3 eclipsing_binary, 1 variable, 1 instrumental.
+- Field dips: 10 part_of_eclipse, 3 instrumental.
+- Field variable labels: 3 variable, with the labelled period wrong on 2 of them.
+- Planets D flags: 1 understandable, 1 real_secondary, 2 false_flag, 1 unclear.
+- Planets D misses: 1 visible, 1 marginal, 2 not_visible.
+- Binaries B: 2 with no test possible in one sector, 1 that only a stellar-density check would catch, and 3 that a specific check would catch: an ellipsoidal term (no such test exists yet), and the secondary and the V shape, both just under their thresholds.
 
-The six signals a volunteer would see as planet candidates (no binary flag):
-
-| TIC | P (d) | Depth (ppm) | snr | Noise factor | Transits | Label |
-|---|---|---|---|---|---|---|
-| 1776724 | 1.344 | 380 | 7.7 | 14.5 | 17 | variable: smooth sinusoid |
-| 2211143 | 10.548 | 222 | 7.5 | 5.9 | 3 | spurious: slow trends, no dip at the epochs |
-| 24694579 | 9.415 | 343 | 7.2 | 1.1 | 3 | spurious: noise, two epochs near edges |
-| 29778225 | 1.410 | 2848 | 7.1 | 44.7 | 18 | variable: multi-periodic modulation |
-| 30113151 | 1.371 | 570 | 10.0 | 2.7 | 16 | unclear: repeatable 0.06 % rounded dip, 0.25 d wide |
-| 30504485 | 6.206 | 113 | 12.0 | 8.0 | 3 | spurious: events after momentum dumps, Tmag 2.5 (saturated) |
-
-What this says:
-
-- Compared with sector 14 under 0.2 (17 periodic signals, 43 dips outside transits), the unfiltered field is much cleaner: 9 and 7. The two fields are different stars, so the comparison is indicative; on sector 14 itself the 0.3 rules give 11 and 20 (`edge-choice.md`), but those rules were chosen on that sector.
-- No dip is at an orbit edge, and no group of dips is shared between stars.
-- Four of the six unflagged signals have snr between 7.1 and 7.7, right at the threshold; four sit on stars with a noise factor above 5. None looks like a transit by eye. The one labelled unclear (TIC 30113151) is the only one that repeats cleanly; it could be rotation, ellipsoidal modulation or a diluted binary, and it is too wide for a planet at that period.
-- **Half of the field is noisy**: 51 of the 100 stars have a sector noise factor above 2 (median 2.1, largest 37), and 42 of the 88 stars with nothing reported are among them. Almost all are bright stars (Tmag 8–9) with large variability; the four noisiest look like γ Dor pulsators. On those stars "nothing found" means little: the injection test of 0.2 showed that a 5000 ppm transit can go unseen there.
-
-## Injection and recovery (quiet stars C)
-
-Recovered of 20 stars:
-
-| depth \ period | 1 d | 3 d | 7 d | 12 d |
-|---|---|---|---|---|
-| 200 ppm | 13 | 5 | 1 | 0 |
-| 500 ppm | 20 | 19 | 15 | 9 |
-| 1000 ppm | 20 | 20 | 20 | 16 |
-| 2000 ppm | 20 | 20 | 20 | 16 |
-| 5000 ppm | 20 | 20 | 20 | 18 |
-
-Pooled, depth ≥ 1000 ppm and P ≤ 7 d: 180 of 180. At 12 d some injections are lost at every depth: with two or three transits in a sector, one of them often falls within 0.5 d of an orbit edge and no longer counts. That is the price of the edge rule (on list B, 2000 ppm at 12 d went from 15 to 11 of 20 between `edge_days` 0 and 0.5).
-
-Single dips: 15, 20 and 20 of 20 at 1000, 2000 and 5000 ppm. No single-dip trial produced a periodic signal.
-
-One of the 312 recovered injections is flagged (`VShaped`, shape ratio 1.304 against a limit of 1.3). None is flagged by `OddEvenMismatch` or `SecondaryEclipse` (0.2 on list B: 22 of 238).
-
-These stars were selected with noise factor ≤ 2, so the numbers describe quiet stars only. 42 stars with nothing reported were excluded for a larger noise factor.
-
-### Noisy stars (informative, not a criterion)
-
-After the verdict, the same injections were run on the first 20 unfiltered stars of sector 27 with nothing reported and a sector noise factor above 2 (2.1 to 18.7): `validation/diagnosis/noisy-s27/`. These stars had already been looked at, so this is a measurement, not a test.
-
-| depth \ period | 1 d | 3 d | 7 d | 12 d |
-|---|---|---|---|---|
-| 200 ppm | 1 | 0 | 0 | 0 |
-| 500 ppm | 8 | 4 | 3 | 1 |
-| 1000 ppm | 16 | 9 | 5 | 3 |
-| 2000 ppm | 18 | 16 | 15 | 10 |
-| 5000 ppm | 20 | 20 | 18 | 14 |
-
-Pooled, depth ≥ 1000 ppm and P ≤ 7 d: 137 of 180 (76 %), against 180 of 180 on the quiet stars. Single dips of 2000 ppm or more: 21 of 40 (53 %), against 40 of 40. On the noisy half of a bright field the engine needs transits roughly two to five times deeper to find them.
-
-## Agreement with astropy (set C)
-
-10 of 10, none by the tie rule. Five stars have strong signals (snr 11–150) and agree in period, depth and snr. The other five have no signal above snr 10 in either search and pass on that ground alone; for those the test says little. The set is restricted to stars with noise factor ≤ 2, as the design note states and explains.
-
-## Eclipsing binaries
-
-32 recognised (found at the catalogue period or half of it, and flagged): 19 at the period, 13 at half. Flags on the 32: `TooDeep` 26, `OddEvenMismatch` 12, `SecondaryEclipse` 12, `VShaped` 2.
-
-The other 18:
-
-| Outcome | Count | What they are |
-|---|---|---|
-| Found at the period, not flagged | 11 | box depths 0.2–3.9 %; odd/even and secondary below threshold after the noise correction |
-| No signal | 6 | see below |
-| Found at another period, not flagged | 1 | TIC 4254645: 3.990 d against 4.039 d (1.2 % off) |
-
-The six with no signal:
-
-| TIC | Sector | P_cat (d) | Noise factor | White best box |
-|---|---|---|---|---|
-| 101462 | 11 | 4.174 | 3.5 | 7.18 d, snr 22 |
-| 927579 | 7 | 6.071 | 1.1 | 7.72 d, snr 5.9 |
-| 1129452 | 4 | 0.714 | 372.9 | 0.714 d (the binary), snr 2223 |
-| 2595273 | 19 | 2.113 | 2.2 | 12.45 d, snr 51 |
-| 5506314 | 9 | 8.254 | 1.9 | 11.91 d, snr 134 |
-| 8766412 | 21 | 2.319 | 49.0 | 1.160 d (half the period), snr 305 |
-
-What this says (the curves were not inspected; the reading is from the numbers):
-
-- **Recognition rests on depth.** 26 of the 32 recognised binaries are flagged because the eclipse is deeper than 5 %. The shallower ones mostly pass as planets: 11 are found and not flagged.
-- **Dividing the two vetting statistics by the noise factor has a cost here.** It removed the false flags on planets and injections (see above), but five of the 11 unflagged binaries have noise factors of 7 to 85, and two of them have secondary values of 4.3 and 4.5 after the division, against a limit of 5. The eclipses themselves raise the noise factor, which is measured on the whole curve.
-- **Binaries that vary all the time are not reported at all.** TIC 1129452 and 8766412 have enormous white signals at the right period and noise factors of 373 and 49: the binary's own light curve is counted as noise. The same happened to a clear variable in 0.2. For a transit search this is defensible (it is not a transit), but the star should come out as "strongly variable", not as "nothing found".
-- Three with no signal have a strong white box at a long, unrelated period (TIC 101462, 2595273, 5506314) and noise factors of 2–3.5; guess: one deep eclipse plus an epoch at an orbit edge, rejected by the two-event or edge rule. Not checked.
-
-## What is established and what is not
-
-Established on held-out data, for bright and faint planet hosts and for quiet bright stars:
-- Planets are found (91 of 100) and are not called binaries (3 of 91).
-- Injected transits of 1000 ppm or more with periods up to 7 d are found on quiet stars (180 of 180), and are not called binaries (1 of 312).
-- One isolated event does not become a periodic candidate (0 of 60).
-- Orbit edges no longer produce dips or periodic signals in a new sector.
-
-Not established, or shown to fail:
-- **Real eclipsing binaries are recognised only when deep**: 32 of 50.
-- **About 5 signals per 100 bright stars are shown as planet candidates and are not** (variables, systematics, one unclear). Nearly all are at the detection threshold.
-- **On noisy stars the engine sees little**, and half of a bright field is noisy by its own measure. Sensitivity there was not measured in this round.
-- False signals on faint stars (Tmag > 10): never measured; all unfiltered stars are bright.
-- Long periods: recovery at 12 d is 16–18 of 20 even at 2000–5000 ppm.
-
-## Leads for the next version
-
-Hypotheses from this report. Each needs a design note and new held-out data: sector 27, list C and the 50 binaries have now been looked at.
-
-1. Measure the noise factor with the reported signal masked out, so that a binary's own eclipses do not count as noise. This would act on the binaries with no signal and on those just under the secondary threshold. It has to be weighed against the false flags it may bring back.
-2. A separate label for stars whose variation is continuous and periodic (contact binaries, pulsators) instead of silence, using the sector noise factor and the white periodogram.
-3. For signals near the threshold on stars with a large noise factor (four of the six unflagged ones), require more: a higher threshold when the noise factor is large, or a check that the fold looks like a box rather than a sinusoid.
-4. A depth-independent binary test for shallow eclipses: the 11 unflagged binaries have depths of 0.2–3.9 %, the range of giant planets. With one sector this may not be separable; the limit should then be stated to volunteers rather than hidden.
-5. False-signal rate on faint stars.
+None of the engine's unflagged outputs on the field is astrophysical. The only unflagged periodic signal (10363353) and all 3 unmatched dips are instrumental: a 1-day background pattern and one momentum dump. So the field gives no plausible new candidate, and no catalogue check was needed. The four flagged field signals are three real binaries and one delta Scuti star. Among planets D, two of the five binary flags come from host pulsation that the 1-day filter leaves in the curve. One missed planet (296739893) is plain to the eye but was split into single dips. Two of the six unflagged binaries cannot be told from planets in one sector, and the other four each point to a specific check for the next version: stellar density, ellipsoidal term, a secondary test with less red-noise penalty, and the V-shape threshold.
