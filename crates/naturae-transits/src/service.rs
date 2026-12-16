@@ -353,6 +353,8 @@ mod tests {
         }
     }
 
+    // Units and agents are written on Unix, with its paths and HOME.
+    #[cfg(unix)]
     #[test]
     fn the_unit_runs_work_with_absolute_paths() {
         let a = arguments(&args(Some("token"))).unwrap();
@@ -368,6 +370,7 @@ mod tests {
         assert!(unit.contains("RestartPreventExitStatus=3"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn odd_paths_are_quoted() {
         let unit = systemd_unit(
@@ -380,6 +383,10 @@ mod tests {
         );
         let plist = launchd_plist(Path::new("/Users/a&b/naturae"), &["work".into()]).unwrap();
         assert!(plist.contains("<string>/Users/a&amp;b/naturae</string>"));
+    }
+
+    #[test]
+    fn odd_paths_are_quoted_for_powershell() {
         let ps = windows_task(Path::new(r"C:\It's\naturae.exe"), &["work".into()]);
         assert!(
             ps.contains(r"-Execute 'C:\It''s\naturae.exe' -Argument 'work'"),
