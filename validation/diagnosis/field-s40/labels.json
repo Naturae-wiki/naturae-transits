@@ -1,0 +1,340 @@
+{
+ "note": "By-eye classification after the engine 0.5 verdict; informative only, the verdict does not depend on it. Plots in this folder.",
+ "badflags": [
+  "OddEvenMismatch",
+  "PhaseLocked",
+  "SecondaryEclipse",
+  "TooDeep",
+  "VShaped"
+ ],
+ "field_periodic": [
+  {
+   "tic": 7720507,
+   "label": "eclipsing_binary",
+   "reason": "15% primary and 4.5% secondary at phase 0.5 every 1.577 d, with reflection/ellipsoidal hump between eclipses; textbook EB.",
+   "flags": [
+    "SecondaryEclipse",
+    "TooDeep"
+   ],
+   "period_days": 1.577302812206123,
+   "likely_eclipsing_binary": true,
+   "plot": "periodic_7720507.png"
+  },
+  {
+   "tic": 7849727,
+   "label": "eclipsing_binary",
+   "reason": "Near-contact EB: 22% and 21% eclipses alternating every 0.994 d (true P = 1.987 d), continuous ellipsoidal light curve; same star labelled EB in sector 14.",
+   "flags": [
+    "SecondaryEclipse",
+    "TooDeep"
+   ],
+   "period_days": 0.9935614023201181,
+   "likely_eclipsing_binary": true,
+   "plot": "periodic_7849727.png"
+  },
+  {
+   "tic": 7854182,
+   "label": "eclipsing_binary",
+   "reason": "39% primary and 10% secondary at phase 0.5 every 0.866 d, ellipsoidal out of eclipse; textbook EB.",
+   "flags": [
+    "SecondaryEclipse",
+    "TooDeep"
+   ],
+   "period_days": 0.8661405659523486,
+   "likely_eclipsing_binary": true,
+   "plot": "periodic_7854182.png"
+  },
+  {
+   "tic": 10490229,
+   "label": "variable",
+   "reason": "Delta Scuti pulsator (F star, 7400 K; many modes at 13-30 c/d, strongest 18.5 c/d, ~0.2% amplitude). The 0.756-d fold just samples the beating; no eclipse. Flags (SecondaryEclipse, VShaped) are right to reject it but it is not a binary.",
+   "flags": [
+    "SecondaryEclipse",
+    "VShaped"
+   ],
+   "period_days": 0.7563197618715071,
+   "likely_eclipsing_binary": true,
+   "plot": "periodic_10490229.png"
+  },
+  {
+   "tic": 10363353,
+   "label": "instrumental",
+   "reason": "One-day systematic, not astrophysical. The 100-ppm dip follows the 1-d pattern of the sector-40 background (folded shapes match; phase 150 vs 157 deg; flux tracks the high-passed SAP_BKG with coefficient 0.22, other stars ~0). Host is an M giant (3500 K, R ~ 110 Rsun): an orbit of 1 d would lie inside the star. The background pattern (same phase on all 100 field stars) is common to the sector; two other M giants on the same CCD (10474531, 10581417) show the same coupling, unreported.",
+   "flags": [],
+   "period_days": 0.9996866578203216,
+   "likely_eclipsing_binary": false,
+   "plot": "periodic_10363353.png"
+  }
+ ],
+ "field_dips": [
+  {
+   "tic": 7584971,
+   "t0_btjd": 2397.524,
+   "depth": 0.00155,
+   "snr": 10.1,
+   "matches_periodic": false,
+   "label": "instrumental",
+   "reason": "Ramp into the flux step at the momentum dump at 2397.567 (quality bits 4/32 there, bit 128 before); the 1-d filter turns the step into a dip. Same time as the two dips of 10474531 (other CCD)."
+  },
+  {
+   "tic": 7720507,
+   "t0_btjd": 2399.375,
+   "depth": 0.15007,
+   "snr": 14.3,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.150 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7720507,
+   "t0_btjd": 2402.531,
+   "depth": 0.14919,
+   "snr": 14.5,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.149 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7720507,
+   "t0_btjd": 2415.148,
+   "depth": 0.1502,
+   "snr": 14.3,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.150 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7720507,
+   "t0_btjd": 2416.725,
+   "depth": 0.14954,
+   "snr": 14.4,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.150 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7720507,
+   "t0_btjd": 2418.303,
+   "depth": 0.14998,
+   "snr": 14.6,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.150 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7854182,
+   "t0_btjd": 2402.901,
+   "depth": 0.36999,
+   "snr": 12.7,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.370 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7854182,
+   "t0_btjd": 2403.768,
+   "depth": 0.36814,
+   "snr": 13.0,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.368 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7854182,
+   "t0_btjd": 2415.893,
+   "depth": 0.36934,
+   "snr": 12.6,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.369 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7854182,
+   "t0_btjd": 2416.758,
+   "depth": 0.36923,
+   "snr": 12.9,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.369 deep), matches the periodic signal"
+  },
+  {
+   "tic": 7854182,
+   "t0_btjd": 2417.625,
+   "depth": 0.3697,
+   "snr": 13.1,
+   "matches_periodic": true,
+   "label": "part_of_eclipse",
+   "reason": "primary eclipse of the EB (0.370 deep), matches the periodic signal"
+  },
+  {
+   "tic": 10474531,
+   "t0_btjd": 2397.381,
+   "depth": 0.00098,
+   "snr": 10.0,
+   "matches_periodic": false,
+   "label": "instrumental",
+   "reason": "Slow decline before the +0.4% PDCSAP step at the momentum dump at 2397.567; filter residual of the step. M giant, bright (Tmag 5.5)."
+  },
+  {
+   "tic": 10474531,
+   "t0_btjd": 2397.486,
+   "depth": 0.00146,
+   "snr": 16.5,
+   "matches_periodic": false,
+   "label": "instrumental",
+   "reason": "Same event as 2397.38 (overlapping window): step at the 2397.567 momentum dump."
+  }
+ ],
+ "field_variable": [
+  {
+   "tic": 10126300,
+   "label": "variable",
+   "reason": "Multi-periodic gamma Dor-like pulsator (F star, 6900 K): beating modes at 0.42-2.5 c/d, strongest 0.60 c/d (1.665 d, close to the labelled 1.683 d), ~0.1% amplitude.",
+   "labelled_period_days": 1.6827701255243563,
+   "plot": "variable_10126300.png"
+  },
+  {
+   "tic": 10469316,
+   "label": "variable",
+   "reason": "One coherent sinusoid at 1.673 c/d (P = 0.598 d, half the labelled 1.194 d), ~0.03% amplitude, stable over the sector (F star, 6800 K); single-mode gamma Dor or rotation, cannot tell which.",
+   "labelled_period_days": 1.1943741446875369,
+   "plot": "variable_10469316.png"
+  },
+  {
+   "tic": 10589360,
+   "label": "variable",
+   "reason": "Not periodic at 5.96 d: K giant (4950 K, R ~ 10 Rsun) with stochastic variability, power spread over 1-4 c/d (solar-like oscillations / granulation of a giant) plus slow trends; odd and even folds disagree.",
+   "labelled_period_days": 5.960181472336555,
+   "plot": "variable_10589360.png"
+  }
+ ],
+ "planets_d_flagged": [
+  {
+   "tic": 306955329,
+   "verdict": "false_flag",
+   "reason": "Real 6.37-d transit (~2 ppt, ~4 h, 4 events) on a delta Scuti host (5.27 c/d, ~1 ppt). The pulsation is not removed by the 1-d filter and distorts the folded shape; VShaped (1.38) comes from that, not from a grazing geometry.",
+   "flags": [
+    "VShaped"
+   ],
+   "plot": "planet_306955329.png"
+  },
+  {
+   "tic": 358516596,
+   "verdict": "false_flag",
+   "reason": "Real 1.2-1.5% transit, 8 events, on a pulsating host (5.08 c/d, ~0.3%). Engine period 3.2503 d vs catalogue 3.2440 d: 1.2 h of drift over the sector smears the fold into a V; the pulsation adds to it. Individual transits are U-shaped.",
+   "flags": [
+    "VShaped"
+   ],
+   "plot": "planet_358516596.png"
+  },
+  {
+   "tic": 381856447,
+   "verdict": "understandable",
+   "reason": "Genuinely V-shaped: 1% deep, ~1.2 h total, no flat bottom at 2-min sampling, short for P = 1.77 d (high impact parameter). No secondary, odd = even. The flag is a fair reading of the shape.",
+   "flags": [
+    "VShaped"
+   ],
+   "plot": "planet_381856447.png"
+  },
+  {
+   "tic": 354619337,
+   "verdict": "real_secondary",
+   "reason": "Flat-bottomed 0.7% transit every 2.149 d and a ~200-ppm occultation at phase 0.51 with the transit duration: the dayside of a very hot Jupiter. Period and Tmag 8.1 match MASCARA-1 b (A star) from memory, not checked against a catalogue here.",
+   "flags": [
+    "SecondaryEclipse"
+   ],
+   "plot": "planet_354619337.png"
+  },
+  {
+   "tic": 372264750,
+   "verdict": "unclear",
+   "reason": "Clean 0.5% U-shaped transit; SecondaryEclipse comes from secondary-anywhere: a recurring ~250-ppm, ~2-h dip at phase 0.36, in most of the 11 events (~3 sigma each), not at phase 0.5. Too off-phase for a circular hot-Jupiter occultation; could be an eccentric or blended companion at the same period. Real feature, origin not settled.",
+   "flags": [
+    "SecondaryEclipse"
+   ],
+   "plot": "planet_372264750.png"
+  }
+ ],
+ "planets_d_missed": [
+  {
+   "tic": 296739893,
+   "verdict": "visible",
+   "reason": "Clearly visible: 3 transits of ~2950 ppm (catalogue 2926), ~1 h long, at 1523.105, 1528.203, 1538.401, plus a fourth on the orbit-start ramp at 1518.01; one falls in the mid-sector gap. The engine reported 3 single dips but no periodic signal.",
+   "epochs_in_data_at_best_phase": 3,
+   "plot": "planet_296739893.png",
+   "epochs_plot": "planet_296739893_epochs.png",
+   "note": "catalogue epoch not available locally (no download); epochs are those of the best box at the catalogue period"
+  },
+  {
+   "tic": 363548415,
+   "verdict": "marginal",
+   "reason": "Best box at catalogue P: ~2500 ppm, 2 h, rough white snr 8 over 4 epochs (2528.17, 2534.94, 2541.71, 2548.48); individual events not convincing in a noisy curve (4.7 ppt per point). Data can hold 2-4 transits depending on the epoch.",
+   "epochs_in_data_at_best_phase": 4,
+   "plot": "planet_363548415.png",
+   "epochs_plot": "planet_363548415_epochs.png",
+   "note": "catalogue epoch not available locally (no download); epochs are those of the best box at the catalogue period"
+  },
+  {
+   "tic": 366411016,
+   "verdict": "not_visible",
+   "reason": "Nothing at the catalogue depth (1700 ppm): best box at catalogue P is ~1000 ppm, 6 h, snr 5.8 (noise level). 2-3 transits fit in the data depending on the epoch.",
+   "epochs_in_data_at_best_phase": 3,
+   "plot": "planet_366411016.png",
+   "epochs_plot": "planet_366411016_epochs.png",
+   "note": "catalogue epoch not available locally (no download); epochs are those of the best box at the catalogue period"
+  },
+  {
+   "tic": 388811663,
+   "verdict": "not_visible",
+   "reason": "Nothing convincing: best box ~1500 ppm, 1.5 h, snr 5.0 with only 2 epochs in the data (2452.07, 2461.86; the third falls past the end). 1-3 transits fit depending on the epoch.",
+   "epochs_in_data_at_best_phase": 2,
+   "plot": "planet_388811663.png",
+   "epochs_plot": "planet_388811663_epochs.png",
+   "note": "catalogue epoch not available locally (no download); epochs are those of the best box at the catalogue period"
+  }
+ ],
+ "binaries_b_unflagged": [
+  {
+   "tic": 10048801,
+   "looks_like": "blended_eb",
+   "would_catch": "none in one sector (stellar density would)",
+   "description": "0.09% flat 3-h dip every 3.70 d, odd = even, on a K giant (4950 K, R ~ 10.6 Rsun) with oscillation/granulation noise. A 3-h event at 3.7 d cannot come from that giant (the orbit would be about its radius): diluted eclipses of another star. Phase 0.5 sits ~110-140 ppm low (about 5 sigma white, 0.9 after the noise factor).",
+   "plot": "binary_10048801.png"
+  },
+  {
+   "tic": 11561667,
+   "looks_like": "planet-like",
+   "would_catch": "none in one sector",
+   "description": "3.2% flat-bottomed 2-h dip every 3.09 d on a faint (Tmag 14.9) K dwarf, odd = even; point scatter 2.7% hides any secondary below ~0.5%. Looks like a hot Jupiter.",
+   "plot": "binary_11561667.png"
+  },
+  {
+   "tic": 13349647,
+   "looks_like": "planet-like",
+   "would_catch": "ellipsoidal variation (marginal)",
+   "description": "1.6% U-shaped 1.3-h dip every 1.54 d on a G dwarf, odd = even, no secondary. Out of eclipse a cos(4 pi phase) term of 160-290 ppm (3.5-6 sigma, raw vs cleaned): ellipsoidal from a stellar-mass companion, far above what a planet gives. Otherwise identical to a hot Jupiter.",
+   "plot": "binary_13349647.png"
+  },
+  {
+   "tic": 13840107,
+   "looks_like": "eclipsing_binary",
+   "would_catch": "shallow secondary just under threshold",
+   "description": "3% eclipse every 2.77 d on a flaring, spotted M dwarf (3400 K). A broad ~0.35% dip at phase 0.5, visible in the fold (about 9 sigma white) but 1.9 after the noise factor of 6. Odd 3.4% / even 2.9%. A secondary test with rotation removed locally would catch it.",
+   "plot": "binary_13840107.png"
+  },
+  {
+   "tic": 14091704,
+   "looks_like": "planet-like",
+   "would_catch": "V shape just under threshold",
+   "description": "0.14% V-shaped 1-h dip every 0.765 d on an F star (R ~ 1.65 Rsun), 32 events, odd = even, no secondary, no modulation. shape_ratio 1.28 against a threshold of 1.3; 1 h is short for a central transit there, so grazing or diluted.",
+   "plot": "binary_14091704.png"
+  },
+  {
+   "tic": 14614418,
+   "looks_like": "planet-like",
+   "would_catch": "none in one sector",
+   "description": "2% flat-bottomed 1.3-h dip every 0.838 d on a faint (Tmag 13.4) G dwarf, odd = even; phase 0.5 consistent with flat (raw -180 +- 310 ppm), no ellipsoidal signal above 150 ppm. Indistinguishable from an ultra-short-period hot Jupiter in one sector.",
+   "plot": "binary_14614418.png"
+  }
+ ]
+}

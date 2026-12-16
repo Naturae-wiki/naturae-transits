@@ -6,7 +6,7 @@ The program is `naturae-transits` (the working name; the final name is not decid
 naturae-transits <COMMAND>
 ```
 
-Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo package version of the workspace, not the engine version. The engine version is the `algorithm` string in every report (`transit-core 0.5.0` in the source on this branch). Engine 0.5 passed all twelve pre-registered criteria on data it had never seen, on 2026-12-10; 0.4 was never sent to the held-out test. The report of 0.5 is `validation/REPORT.md` on the branch `engine-false-alarms`.
+Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo package version of the workspace, not the engine version. The engine version is the `algorithm` string in every report (`transit-core 0.5.0` in the source on this branch). Engine 0.5 passed all twelve pre-registered criteria on data it had never seen, on 2026-12-10; 0.4 was never sent to the held-out test. See [validation](validation.md).
 
 | Command | Purpose |
 | --- | --- |

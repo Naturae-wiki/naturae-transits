@@ -1,0 +1,36 @@
+# Quiet stars for the injection test, sector 40. Built by `naturae-transits validate field` on 2026-12-10 (UTC), transit-core 0.5.0.
+# Candidates: TIC ids with a 2-minute light curve (*-s_lc.fits, no fast-lc) in sector 40, in key (= TIC)
+#   order of the paginated bucket listing https://stpubdata.s3.amazonaws.com/?list-type=2&prefix=tess/public/tid/s0040/;
+# Rejected, in this order, when:
+#   the tid is in the NASA Exoplanet Archive `toi` table (select tid from toi: 8175 rows, 7835 distinct tid);
+#   TESSMAG (primary header keyword of the file) is missing or > 10.
+# No filter on the engine's result: every other candidate is analysed (`analyze`, parameters of the JSON record).
+#   Too few points, or a file that fails to download or read: recorded, not counted.
+# The run stops once 100 stars are analysed.
+# Examined: 188. Rejected: in TOI table 2, TESSMAG > 10 86, no TESSMAG 0. Not counted: insufficient data 0, failed 0.
+# Analysed: 100 stars, 5 with a periodic signal (1 without a binary flag), 13 dips (3 not matching a periodic signal) on 4 stars, 3 with a periodic-variable label, 90 with no signal, no dip and no label (39 of them with sector noise_factor > 2.0, not quiet).
+# Rows: the first 20 analysed stars, in listing order, on which the engine reports no periodic
+#   signal, no dip and no variable label and whose sector noise_factor (F of a 2-hour box) is <= 2.0 (20 found). Per-candidate records: validation/results/field-s40.json. The list is fixed once built.
+# Excluded for noise_factor > 2.0 although nothing was reported: 39 of the analysed stars.
+# noise_factor of the rows: 7578878=1.041 7582594=1.382 7619197=1.731 7620095=1.284 7622188=1.000 7622763=1.670 7679733=1.429 7694690=1.263 7719424=1.203 7720786=1.330 7775012=1.893 7778483=1.003 7800253=1.519 7800921=1.181 7802513=1.038 7854743=1.625 7854956=1.209 7857614=1.157 7900693=1.956 7903477=1.123
+tic,sector,tmag
+7578878,40,9.78709984
+7582594,40,8.57048988
+7619197,40,8.08438969
+7620095,40,8.59206963
+7622188,40,9.8011198
+7622763,40,8.11238956
+7679733,40,7.93188
+7694690,40,8.64365005
+7719424,40,9.73293018
+7720786,40,7.92474985
+7775012,40,9.83950043
+7778483,40,9.96823978
+7800253,40,9.5304203
+7800921,40,9.3669796
+7802513,40,9.94777012
+7854743,40,9.34016991
+7854956,40,9.41895962
+7857614,40,9.45370007
+7900693,40,8.83320045
+7903477,40,9.61804962

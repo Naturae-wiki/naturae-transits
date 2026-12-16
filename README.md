@@ -7,7 +7,7 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 ## Status
 
 - **What the engine does (version 0.5, `transit-core 0.5.0`).** It cleans the light curve, searches it for periodic dips with a box search, and looks for single dips. It then runs checks that point to an eclipsing binary: odd and even depths, a dip at half phase, V shape, too deep a dip. Version 0.5 added two checks: a secondary eclipse at any phase, and a variation locked to the orbit (`PhaseLocked`). A flag is a warning; the signal stays in the report. Details are in [`docs/engine.md`](docs/engine.md).
-- **Validation.** Engine 0.5 passed all twelve pre-registered criteria on data it had never seen, on 2026-12-10. The thresholds were fixed before the data was analysed. It is the first version to do so; every earlier version missed at least one criterion. On that data it recovered 96 of 100 known planets, identified 42 of 50 known eclipsing binaries as non-planets (threshold 40), recovered 179 of 180 injected periodic transits of 1000 ppm and deeper with periods up to 7 days, and showed 1 periodic signal without a binary flag per 100 unfiltered bright stars (limit 5).
+- **Validation.** Engine 0.5 passed all twelve pre-registered criteria on data it had never seen, on 2026-12-10. The thresholds were fixed before the data was analysed. It is the first version to do so; every earlier version missed at least one criterion. On that data it recovered 96 of 100 known planets, identified 42 of 50 known eclipsing binaries as non-planets (threshold 40), recovered 179 of 180 injected periodic transits of 1000 ppm and deeper with periods up to 7 days, and showed 1 periodic signal without a binary flag per 100 unfiltered bright stars (limit 5). See [`docs/validation.md`](docs/validation.md) and [`validation/REPORT.md`](validation/REPORT.md).
 - **Limits.** What the criteria do not cover (copied from the validation report of 0.5):
   1. **Noisy stars.** The injection test uses quiet stars only (noise factor <= 2). In the sector-40 field, 39 of the 90 stars with nothing reported are above that limit, and the informative test of 0.3 on such stars gave 76 % recovery where quiet stars gave 100 %. Sensitivity on roughly two in five bright stars is lower than the injection table of the report and is not covered by a criterion.
   2. **Binaries seen as planets.** 6 of 50 known binaries come out as unflagged signals at the right period. A candidate shown to a volunteer still needs a catalogue cross-match and follow-up; the engine alone does not make a planet.
@@ -16,7 +16,6 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
   5. **Instrumental artefacts still get through.** By eye, the one unflagged periodic signal and the three unmatched dips on the sector-40 field are all instrumental (a one-day background pattern, a momentum-dump step). They are within the criteria, and none is astrophysical.
   6. **Platforms.** Bit-identical results are verified on Apple silicon and on x86_64 under emulation. The pinned digests have not been checked on Linux or Windows hardware.
   7. **Known weakness of the noise mask.** The masked noise factor stays well above 1 on clean stars with short-period deep signals (about 1.9 at 1.7 d in a synthetic test), because detrending lifts the flux around each transit beyond the mask. The binary checks are less sensitive than intended; widening the mask is left for a later version.
-- **Where the 0.5 report is.** The report of 0.5 is `validation/REPORT.md` on the branch `engine-false-alarms`. In this branch `validation/REPORT.md` is still the report of 0.3, and `docs/validation.md` and `docs/engine.md` still say that 0.5 is not validated on held-out data.
 - **The volunteer side is not published.** The commands `link`, `work`, `status`, `unlink` and `campaign` (volunteers lend their computer; the site coordinator hands out stars and compares the reports) exist on local branches only. This branch holds the program side; the site coordinator is in the site's own repository. Neither is published, and there is no installer. Every campaign is experimental. A signal in a report is not a planet, and nobody calls it one on the strength of this program. See [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md) and [`docs/compute-runbook.md`](docs/compute-runbook.md).
 - Nothing has been distributed. There is no public release and no candidate from this engine has been checked or published.
 
@@ -32,7 +31,7 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 | `docs/volunteer-quickstart.md` | How a volunteer links a computer and runs `work` (closed test). |
 | `docs/compute-runbook.md` | How the site owner and the verifier run the closed test and its campaigns. |
 | `docs/superpowers/specs/` | Design notes. The overall design and one note per engine version (0.2, 0.3, 0.4, 0.5) with the pass thresholds written before the data was analysed. |
-| `validation/` | Reports (`REPORT.md` for 0.3 in this branch, `REPORT-0.2.md`, `REPORT-0.1.md`; the report of 0.5 is `REPORT.md` on the branch `engine-false-alarms`), target lists (`targets/`), result files (`results/`) and diagnosis notes and scripts (`diagnosis/`). `validation/data/` holds downloaded light curves and is not tracked. |
+| `validation/` | Reports (`REPORT.md` for 0.5, `REPORT-0.3.md`, `REPORT-0.2.md`, `REPORT-0.1.md`), target lists (`targets/`), result files (`results/`) and diagnosis notes and scripts (`diagnosis/`). `validation/data/` holds downloaded light curves and is not tracked. |
 | `tools/reference/make_golden.py` | Python script that makes the reference values from astropy used to check the box search. Python is only for the references, not part of the pipeline. |
 | `.github/workflows/ci.yml` | CI: format check, clippy and `cargo test` on Linux, macOS and Windows. |
 
@@ -69,7 +68,7 @@ All options are in [`docs/cli.md`](docs/cli.md). What the fields of the report m
 
 - [`docs/engine.md`](docs/engine.md): how a signal is found and vetted.
 - [`docs/validation.md`](docs/validation.md): why the numbers can be trusted, and what they say.
-- [`validation/REPORT.md`](validation/REPORT.md): the full report of version 0.3 (the file in this branch). The report of 0.5 is `validation/REPORT.md` on the branch `engine-false-alarms`.
+- [`validation/REPORT.md`](validation/REPORT.md): the full report of the validated version (0.5).
 - [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md): the volunteer commands, for the closed test.
 
 ## Licence
