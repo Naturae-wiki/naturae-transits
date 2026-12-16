@@ -1,6 +1,6 @@
 # The desktop app
 
-`crates/naturae-app` is the volunteer program in a window: the same work loop as `naturae-transits work`, drawn with iced. This page says how to run it, how to try it against a test site, how to build and package it on a Mac, where it keeps its files and how to remove all of it. Paths are relative to the repository.
+`crates/naturae-app` is the volunteer program in a window: the same work loop as `naturae work`, drawn with iced. This page says how to run it, how to try it against a test site, how to build and package it on a Mac, where it keeps its files and how to remove all of it. Paths are relative to the repository.
 
 Nothing here is published. There is no download, no notarised build and no update channel; the packages below are for this computer.
 
@@ -130,7 +130,7 @@ The computer's token is in the keychain, service `wiki.naturae.compute`, shared 
 
 ## Remove everything
 
-1. In the app, *This computer* → disconnect (or `naturae-transits unlink`): the site forgets the computer and the token leaves the keychain. The account page of the site lists the computers and can remove one too.
+1. In the app, *This computer* → disconnect (or `naturae unlink`): the site forgets the computer and the token leaves the keychain. The account page of the site lists the computers and can remove one too.
 2. Turn *Start at login* off (or delete `~/Library/LaunchAgents/wiki.naturae.desktop.plist`).
 3. Quit the app and delete it (the `.app`, wherever it was put, and the `.dmg`).
 4. Delete `~/Library/Application Support/wiki.Naturae.naturae-transits/`.

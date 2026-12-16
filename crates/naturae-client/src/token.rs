@@ -73,7 +73,7 @@ pub fn service_name() -> &'static str {
 
 /// What a build without the keychain says.
 #[cfg(not(feature = "keychain"))]
-const NO_KEYCHAIN: &str = "this build of naturae-transits has no OS keychain support: \
+const NO_KEYCHAIN: &str = "this build of naturae has no OS keychain support: \
                            keep the token in a file with --token-file <path>";
 
 #[cfg(not(feature = "keychain"))]

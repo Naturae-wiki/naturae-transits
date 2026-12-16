@@ -935,7 +935,7 @@ fn e2e_unlink_frees_the_work_and_kills_the_token() {
     write_token_file(&leaver.token_file, false, &leaver.token);
     run(w.connection("status", &leaver))
         .expect_code(1)
-        .expect_stderr("This computer is no longer connected: run `naturae-transits link`");
+        .expect_stderr("This computer is no longer connected: run `naturae link`");
     run(w.work(&leaver, &["--once"]))
         .expect_code(1)
         .expect_stderr("This computer is no longer connected");
@@ -1134,7 +1134,7 @@ fn e2e_link_by_code() {
         .finish()
         .expect_code(0)
         .expect_stdout("This computer will be listed on your account as \"e2e linked\".")
-        .expect_stdout("Connected as e2e linked. Run `naturae-transits work` to start.");
+        .expect_stdout("Connected as e2e linked. Run `naturae work` to start.");
     let volunteer = linked(&token_file, state_dir, false);
     assert_eq!(volunteer.account, reader);
     // The token is on disk and in the Authorization header, nowhere else.
@@ -1172,7 +1172,7 @@ fn e2e_link_by_code() {
     running
         .finish()
         .expect_code(0)
-        .expect_stdout("Run `naturae-transits work --verifier` to start.");
+        .expect_stdout("Run `naturae work --verifier` to start.");
     let verifier = linked(&verifier_file, verifier_state, true);
     run(w.connection("status", &verifier))
         .expect_code(0)

@@ -1,0 +1,85 @@
+# Builds the `naturae` command line for Linux, macOS and Windows and
+# publishes the archives on a GitHub release. Runs on a tag `cli-v*`
+# (`git tag cli-v0.1.0 && git push origin cli-v0.1.0`), or by hand to get
+# the archives as workflow artifacts only.
+#
+# Linux builds have no OS keychain (no D-Bus needed to start): the token is
+# kept in a file in the program's data folder, or the file given with
+# --token-file / NATURAE_TOKEN_FILE. macOS and Windows builds use the keychain.
+name: Release CLI
+on:
+  push:
+    tags: ["cli-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, features: "--no-default-features" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, features: "--no-default-features" }
+          - { target: aarch64-apple-darwin, os: macos-latest, features: "" }
+          - { target: x86_64-apple-darwin, os: macos-latest, features: "" }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, features: "" }
+    runs-on: ${{ matrix.os }}
+    env:
+      # ureq's TLS backend builds aws-lc-sys, which needs NASM on x86_64 Windows unless prebuilt objects are used.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p naturae-transits --bin naturae --target ${{ matrix.target }} ${{ matrix.features }}
+      - name: Check it starts
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/naturae --version
+      - name: Package
+        shell: bash
+        run: |
+          name="naturae-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp LICENSE packaging/README.txt "dist/$name/"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp "target/${{ matrix.target }}/release/naturae.exe" "dist/$name/"
+            (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+          else
+            cp "target/${{ matrix.target }}/release/naturae" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: naturae-${{ matrix.target }}
+          path: dist/naturae-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/cli-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum naturae-* > SHA256SUMS && cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* packaging/install.sh \
+            --title "Naturae CLI ${TAG#cli-v}" \
+            --notes-file packaging/RELEASE-NOTES.md

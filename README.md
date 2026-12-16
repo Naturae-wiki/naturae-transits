@@ -25,7 +25,7 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 | Path | What it holds |
 | --- | --- |
 | `crates/transit-core/` | The engine library: FITS reading, cleaning, box search, vetting, single dips, report. No network, no threads, no files except the bytes you give it. |
-| `crates/naturae-transits/` | The command-line program. It reads files, downloads light curves from the public TESS bucket, runs the engine over many stars and runs the validation. On this branch it also holds the volunteer commands (`link`, `work`, `status`, `unlink`, `campaign`). |
+| `crates/naturae-transits/` | The command-line program, `naturae`. It reads files, downloads light curves from the public TESS bucket, runs the engine over many stars and runs the validation. On this branch it also holds the volunteer commands (`link`, `work`, `status`, `unlink`, `campaign`, `service`) and reads the wiki in a terminal (`search`, `read`, `subjects`, `popular`). |
 | `docs/engine.md` | How the engine works, step by step. |
 | `docs/validation.md` | How the engine is judged, the data each version used, the verdicts. |
 | `docs/cli.md` | Every command and option of the program. |
@@ -52,15 +52,15 @@ The tests of the search run full period searches, so the workspace builds tests 
 The repository holds one small test file (TIC 261136679, sector 1). Analyse it, writing the report to a file:
 
 ```
-./target/release/naturae-transits analyze \
+./target/release/naturae analyze \
     crates/transit-core/tests/fixtures/pimen_s0001_lc.fits --out report.json
 ```
 
 The report goes to the file; the report digest (a SHA-256 of the report) is printed on standard error. Several sector files of one star can be given in any order. Without `--out` the report is printed on standard output. To fetch other files from the public TESS bucket and analyse them:
 
 ```
-./target/release/naturae-transits fetch --tic <TIC> --sectors 1,2 --dir data
-./target/release/naturae-transits analyze data/<TIC>/*.fits --out report.json
+./target/release/naturae fetch --tic <TIC> --sectors 1,2 --dir data
+./target/release/naturae analyze data/<TIC>/*.fits --out report.json
 ```
 
 All options are in [`docs/cli.md`](docs/cli.md). What the fields of the report mean is in [`docs/engine.md`](docs/engine.md).

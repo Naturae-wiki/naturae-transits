@@ -1,9 +1,9 @@
 # Command-line reference
 
-The program is `naturae-transits` (the working name; the final name is not decided). Build it with `cargo build --release`; the binary is `./target/release/naturae-transits`. This page is written from `crates/naturae-transits/src/main.rs` and the program's own `--help`. What the analysis does is in [engine](engine.md); what the validation commands measure is in [validation](validation.md).
+The program is `naturae` (until December 2026 it was called `naturae-transits`; the Cargo package keeps that name, which is also the client name the site records). Ready-made archives for Linux, macOS and Windows are on the repository's GitHub releases (tags `cli-v*`, built by `.github/workflows/release-cli.yml`; `packaging/install.sh` installs one on Linux and macOS). To build it: `cargo build --release -p naturae-transits`; the binary is `./target/release/naturae`. This page is written from `crates/naturae-transits/src/main.rs` and the program's own `--help`. What the analysis does is in [engine](engine.md); what the validation commands measure is in [validation](validation.md).
 
 ```
-naturae-transits <COMMAND>
+naturae <COMMAND>
 ```
 
 Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo package version of the workspace, not the engine version. The engine version is the `algorithm` string in every report (`transit-core 0.5.0` in the source on this branch). Engine 0.5 passed all twelve pre-registered criteria on data it had never seen, on 2026-12-10; 0.4 was never sent to the held-out test. The report of 0.5 is `validation/REPORT.md` on the branch `engine-false-alarms`.
@@ -20,6 +20,11 @@ Global options: `-h, --help`, `-V, --version`. The version printed is the Cargo 
 | `status` | Show this computer and what it has sent. |
 | `work` | Take stars from naturae.wiki, search them and send the reports back. |
 | `campaign` | Build, upload and manage campaigns (a verifier connection). |
+| `service` | Run `work` in the background at every start of this computer. |
+| `search` | Search the pages of the wiki. |
+| `read` | Read a page of the wiki in the terminal. |
+| `subjects` | List the wiki's subjects, or the pages of one. |
+| `popular` | The most read pages of the wiki in the last 30 days. |
 
 Commands that download use the public TESS bucket `https://stpubdata.s3.amazonaws.com/`. The volunteer commands (`link`, `unlink`, `status`, `work` and `campaign upload`, `pause`, `resume`, `close`) also talk to `https://naturae.wiki/`. Only 2-minute light-curve files (`*-s_lc.fits`, not `fast-lc`) are used.
 
@@ -30,8 +35,8 @@ Commands that download use the public TESS bucket `https://stpubdata.s3.amazonaw
 ## `analyze`
 
 ```
-naturae-transits analyze [OPTIONS] [FILES]...
-naturae-transits analyze --tic-dir <DIR> [--out-dir <DIR>] [--jobs <N>] [--params <FILE>]
+naturae analyze [OPTIONS] [FILES]...
+naturae analyze --tic-dir <DIR> [--out-dir <DIR>] [--jobs <N>] [--params <FILE>]
 ```
 
 Files mode: give the SPOC light-curve files of **one** star, in any order. One report is written.
@@ -52,14 +57,14 @@ Output. The report is pretty-printed JSON (fields in [engine](engine.md), sectio
 Examples:
 
 ```
-naturae-transits analyze data/261136679/*.fits --out report.json
-naturae-transits analyze --tic-dir data --out-dir reports --jobs 4
+naturae analyze data/261136679/*.fits --out report.json
+naturae analyze --tic-dir data --out-dir reports --jobs 4
 ```
 
 ## `dump`
 
 ```
-naturae-transits dump <FILE> --csv <CSV>
+naturae dump <FILE> --csv <CSV>
 ```
 
 Cleans one file with the default parameters ([engine](engine.md), section 1) and writes `time,flux,flux_err` rows to `<CSV>`. Fails if fewer than `min_points` usable points remain. Used for plots and for the astropy reference script.
@@ -67,7 +72,7 @@ Cleans one file with the default parameters ([engine](engine.md), section 1) and
 ## `fetch`
 
 ```
-naturae-transits fetch --tic <TIC> --sectors <S,S,...> --dir <DIR>
+naturae fetch --tic <TIC> --sectors <S,S,...> --dir <DIR>
 ```
 
 | Option | Meaning |
@@ -81,7 +86,7 @@ For each sector the command looks up the 2-minute light curve in the bucket and 
 ## `grid`
 
 ```
-naturae-transits grid --baseline <DAYS>
+naturae grid --baseline <DAYS>
 ```
 
 Prints the engine's trial periods, one per line, for a sector baseline (last minus first time of the cleaned curve) in days, using the default parameters. Used by the astropy reference script so both searches use the same grid.
@@ -89,7 +94,7 @@ Prints the engine's trial periods, one per line, for a sector baseline (last min
 ## `validate`
 
 ```
-naturae-transits validate [--params <FILE>] <KIND> [OPTIONS]
+naturae validate [--params <FILE>] <KIND> [OPTIONS]
 ```
 
 `--params` is global to all `validate` kinds. Every kind that analyses stars downloads missing files into `<DIR>/<tic>/`, writes a JSON result file and prints the pass criteria with PASS or MISSED. A run completes whatever the counts are. In all of them `--jobs <N>` sets the number of parallel stars, trials or candidates (default half the cores, at least 1). Target lists are CSV files with `#` comment lines, a header line and rows ([`validation/targets/`](../validation/targets/)).
@@ -97,7 +102,7 @@ naturae-transits validate [--params <FILE>] <KIND> [OPTIONS]
 ### `validate planets`
 
 ```
-naturae-transits validate planets --targets <CSV> --dir <DIR> --out <JSON> [--jobs <N>]
+naturae validate planets --targets <CSV> --dir <DIR> --out <JSON> [--jobs <N>]
 ```
 
 Known planets. List columns: `tic,sector,period_days,depth_ppm,tmag`. Each star's listed sector is analysed. A planet is recovered if the periodic signal has a period within 1 % of the catalogue period. "Flagged as a likely binary" means any of `OddEvenMismatch`, `SecondaryEclipse`, `VShaped`, `TooDeep` and, since engine 0.5, `PhaseLocked`; the same set is used by `binaries`, `field` and `inject`. Each record carries the engine's signal with all its fields. Criteria printed: planets recovered (at least 85), recovered planets flagged as likely binaries (at most 10 %) and, since engine 0.4, planets with a periodic-variable label instead of a recovered signal (at most 3 per 100 listed, and at most 3).
@@ -105,7 +110,7 @@ Known planets. List columns: `tic,sector,period_days,depth_ppm,tmag`. Each star'
 ### `validate binaries`
 
 ```
-naturae-transits validate binaries --targets <CSV> --dir <DIR> --out <JSON> [--jobs <N>]
+naturae validate binaries --targets <CSV> --dir <DIR> --out <JSON> [--jobs <N>]
 ```
 
 Known eclipsing binaries. List columns: `tic,sector,period_days`. Since engine 0.4 the criterion is "identified as a non-planet at the catalogue period": a binary-flagged signal or a periodic-variable label at the catalogue period or half of it (within 1 %), at least 40. The old count, "recognised" (a binary-flagged signal at the period or half of it), is printed and recorded as information. Since engine 0.5 the summary also records, as information, the binaries identified only through the new rules: `identified_only_by_secondary_anywhere` (the signal would carry no binary flag without the `secondary_anywhere` rule: its only binary flag is `SecondaryEclipse` and the half-phase `secondary_snr` is not above `secondary_snr_max`), `identified_only_by_phase_locked` (its only binary flag is `PhaseLocked`) and `identified_only_by_0_5_rules` (no binary flag without both rules).
@@ -113,7 +118,7 @@ Known eclipsing binaries. List columns: `tic,sector,period_days`. Since engine 0
 ### `validate field`
 
 ```
-naturae-transits validate field --sector <N> --count <N> --dir <DIR> --out <JSON> \
+naturae validate field --sector <N> --count <N> --dir <DIR> --out <JSON> \
     --targets-out <CSV> --quiet-out <CSV> [--jobs <N>]
 ```
 
@@ -132,7 +137,7 @@ Criteria printed, per 100 stars: periodic signals (at most 15), periodic signals
 ### `validate quiet`
 
 ```
-naturae-transits validate quiet --dir <DIR> --out <CSV> --candidates <JSON> [--jobs <N>]
+naturae validate quiet --dir <DIR> --out <CSV> --candidates <JSON> [--jobs <N>]
 ```
 
 The first way of building quiet stars: sectors 1 and 2, filtered by what the engine reports. Superseded by `validate field`; kept for the version 0.1 validation. Since engine 0.4 it applies the same quiet-star rule as `validate field` (no signal, no dip, no variable label, sector noise factor 2 or less), so it no longer reproduces the 0.1 list. `--out` is the list (`tic,sector,tmag`); `--candidates` is a JSON file with every examined candidate.
@@ -140,7 +145,7 @@ The first way of building quiet stars: sectors 1 and 2, filtered by what the eng
 ### `validate inject`
 
 ```
-naturae-transits validate inject --targets <CSV> --dir <DIR> --seed <N> --out <JSON> \
+naturae validate inject --targets <CSV> --dir <DIR> --seed <N> --out <JSON> \
     [--selection <JSON>] [--jobs <N>]
 ```
 
@@ -165,11 +170,11 @@ A computer holds one token for the volunteer connection and, if it is a verifier
 | Option | Meaning |
 | --- | --- |
 | `--verifier` | Use the verifier connection instead of the volunteer one. |
-| `--token-file <FILE>` | Keep the token in this file (created private, mode 0600) instead of the OS keychain, for computers that have none (and the only choice in a build without the keychain). One file per connection. |
+| `--token-file <FILE>` | Keep the token in this file (created private, mode 0600) instead of the OS keychain, for computers that have none. One file per connection. Also read from the environment variable `NATURAE_TOKEN_FILE`. |
 
 Where things are kept:
 
-- **The token**: the OS keychain, or the `--token-file`. A build made with `--no-default-features` has no keychain; there `--token-file` is needed on every command. The first line of a token file names the connection (`volunteer` or `verifier`) and the second holds the token. Asking a file for the other connection is an error. On Unix the file is refused if it belongs to another user, if group or others can read it, or if it is a link.
+- **The token**: the OS keychain, or the `--token-file`. A build made with `--no-default-features` (the Linux release archives are) has no keychain; there a token file is always used: the one named, or else `token` (`verifier-token` for the verifier connection) in the program's data folder, beside `work`. The first line of a token file names the connection (`volunteer` or `verifier`) and the second holds the token. Asking a file for the other connection is an error. On Unix the file is refused if it belongs to another user, if group or others can read it, or if it is a link.
 - **The work in progress** (downloads not yet searched, finished results not yet sent, `state.json`): a private folder, `work` for a volunteer and `verify` for the verifier, under the program's data folder. `--state-dir` names another folder.
   - macOS: `~/Library/Application Support/wiki.Naturae.naturae-transits/`
   - Linux: `~/.local/share/naturae-transits/`
@@ -180,7 +185,7 @@ Where things are kept:
 ### `link`
 
 ```
-naturae-transits link [--verifier] [--token-file <FILE>] [--name <NAME>] [--no-browser]
+naturae link [--verifier] [--token-file <FILE>] [--name <NAME>] [--no-browser]
 ```
 
 Prints a short code and opens `https://naturae.wiki/link` in your browser. Sign in there, check the code and confirm. The computer then shows on your account page, and the token the site gives it is kept as described above.
@@ -195,7 +200,7 @@ Prints a short code and opens `https://naturae.wiki/link` in your browser. Sign 
 ### `unlink`
 
 ```
-naturae-transits unlink [--verifier] [--token-file <FILE>] [--local] [--state-dir <DIR>]
+naturae unlink [--verifier] [--token-file <FILE>] [--local] [--state-dir <DIR>]
 ```
 
 Tells the site to forget this computer (the site gives back any star it held) and deletes the token here. You can also remove the computer from your account page at any time. Results not sent by then are not sent with another link; `unlink` says where they are.
@@ -209,7 +214,7 @@ Tells the site to forget this computer (the site gives back any star it held) an
 ### `status`
 
 ```
-naturae-transits status [--verifier] [--token-file <FILE>] [--state-dir <DIR>]
+naturae status [--verifier] [--token-file <FILE>] [--state-dir <DIR>]
 ```
 
 Shows this computer and what it has sent: the account, stars analysed, results waiting for comparison, agreed and outvoted, signals found (experimental: not candidates) and the campaigns. It also says how many results are still waiting to be sent from this computer. `--state-dir` is the same as for `unlink`. The computer must be linked.
@@ -217,7 +222,7 @@ Shows this computer and what it has sent: the account, stars analysed, results w
 ### `work`
 
 ```
-naturae-transits work [OPTIONS]
+naturae work [OPTIONS]
 ```
 
 Asks the site for a star, downloads that star's public 2-minute light curves from the TESS bucket, searches them with the engine and sends the report back. It repeats until you stop it, or until a limit below is reached. The computer must be linked.
@@ -241,7 +246,7 @@ What it downloads: only the 2-minute light-curve files of the star it was given,
 ### `campaign`
 
 ```
-naturae-transits campaign <build|upload|pause|resume|close>
+naturae campaign <build|upload|pause|resume|close>
 ```
 
 For the verifier. `upload`, `pause`, `resume` and `close` use the verifier connection by themselves (they have no `--verifier`) and need a computer linked with `link --verifier`. `build` needs no link. A campaign is a list of stars and the engine version and parameters to search them with. Every campaign is experimental for now: `build` writes `"experimental": true`, and `upload` refuses a file that is not.
@@ -249,7 +254,7 @@ For the verifier. `upload`, `pause`, `resume` and `close` use the verifier conne
 **`campaign build`**
 
 ```
-naturae-transits campaign build --name <NAME> --title <TITLE> --targets <CSV> --out <FILE> \
+naturae campaign build --name <NAME> --title <TITLE> --targets <CSV> --out <FILE> \
     [--all-sectors --max-sector <N>] [--copies <N>] [--verify-permille <N>] \
     [--deadline-hours <N>] [--priority <N>]
 ```
@@ -285,3 +290,41 @@ naturae-transits campaign build --name <NAME> --title <TITLE> --targets <CSV> --
 ## Tests that are not commands
 
 The agreement with astropy is a test, not a command; see [validation](validation.md) for how to run it.
+
+## `service`
+
+```
+naturae service install [--jobs <N>] [--max-mbps <X>] [--token-file <FILE>] [--state-dir <DIR>]
+naturae service show    [same options]
+naturae service uninstall
+```
+
+Runs `naturae work` in the background at every start, with the options given (paths made absolute). `install` writes the file and prints the commands that start it; nothing is started by itself, and nothing runs as root. `show` prints the file without writing it.
+
+- **Linux**: a systemd user unit, `~/.config/systemd/user/naturae.service`. Start it with `systemctl --user daemon-reload && systemctl --user enable --now naturae`; on a server, `loginctl enable-linger $USER` keeps it running while you are logged out. Output: `journalctl --user -u naturae`.
+- **macOS**: a launchd agent, `~/Library/LaunchAgents/wiki.naturae.work.plist`, started with `launchctl bootstrap gui/$(id -u) <file>`. Output: `~/Library/Logs/naturae.log`.
+- **Windows**: no file; `install` prints the PowerShell commands that register a Task Scheduler task `Naturae` at logon.
+
+The service runs the program file that wrote it at the lowest priority (nice 19, idle I/O) and restarts it two minutes after a failure, but not after exit code 3 (the site needs a newer program). Stopping it sends SIGTERM: `work` finishes its current step, keeps its state and stops. After moving or updating the program file, run `install` again.
+
+## The wiki: `search`, `read`, `subjects`, `popular`
+
+```
+naturae search <WORDS>... [--limit <N>]
+naturae read <PAGE> [--links] [--no-pager]
+naturae subjects [<SUBJECT>]
+naturae popular [--subject <SUBJECT>]
+```
+
+They read `https://naturae.wiki/` with the desktop app's reading client (crate `naturae-wiki`): the same rules on request rate and sizes, and the `User-Agent` `Naturae-cli/<version>`. Opening a page with `read` may count as a reading of it on the site, as on the website.
+
+| Command | Output |
+| --- | --- |
+| `search` | Matching pages, best first: title, id, review status and summary. `--limit` at most 20 (the site's cap), default 10. |
+| `read` | The page as wrapped text: title, where it sits, review status, reading time, address, summary, body, then "Read first" and "Leads to". `<PAGE>` is a page id as `search` prints it, or the page's address (`https://naturae.wiki/...`). |
+| `subjects` | Every subject with its slug and number of pages; with a slug, its areas and pages. |
+| `popular` | The most read pages of the last 30 days, with their reads; `--subject` limits them to one subject. |
+
+Drawing a page: formulas are shown as their TeX source, inline as `$...$` and display formulas on an indented line of their own (the wiki's macros, such as `\dd`, are left as written); figures as `[caption] address` (nothing is downloaded); tables as columns, or as `column: value` lines when too wide; a part the reader does not know as `[This part is only on the website.]`. `--links` numbers the links in the text and lists their addresses at the end (links to pages not written yet are not listed).
+
+All four take `--width <N>` (default: the terminal's width, at most 100; 80 when the output is not a terminal) and `--plain` (no colour or bold; also when `NO_COLOR` is set or the output is not a terminal). `read` and `subjects` open the text in a pager when the output is a terminal: `NATURAE_PAGER`, else `PAGER`, else `less -FRX`; `read --no-pager` prints it instead.

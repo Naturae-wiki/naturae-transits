@@ -20,7 +20,7 @@ const TOKEN: &str = "nct_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0";
 
 /// The program, with no proxy or test variable inherited from the caller.
 fn program() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_naturae-transits"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_naturae"));
     for name in [
         "ALL_PROXY",
         "all_proxy",

@@ -305,7 +305,7 @@ mod tests {
             None
         );
         // One part much shorter than the other: the shorter one counts.
-        let short = keep(&eb(12, 0.004), |t| t < 1329.0 || t > 1339.0);
+        let short = keep(&eb(12, 0.004), |t| !(1329.0..=1339.0).contains(&t));
         assert_eq!(run(&short), None);
         let loose = Params {
             phase_locked_min_cycles: 1.5,

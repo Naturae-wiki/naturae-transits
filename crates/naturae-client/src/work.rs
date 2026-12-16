@@ -353,7 +353,7 @@ pub fn closing_line(summary: &Summary) -> String {
     let waiting = match summary.waiting {
         0 => "nothing is waiting to be sent".to_string(),
         n => format!(
-            "{} waiting to be sent (at the next start of `naturae-transits work`)",
+            "{} waiting to be sent (at the next start of `naturae work`)",
             plural(n, "result is", "results are")
         ),
     };
@@ -596,7 +596,7 @@ fn refuse_foreign(root: &Path) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "{} is not a state directory of naturae-transits: it holds other files and no \
+        "{} is not a state directory of naturae: it holds other files and no \
          state.json. Choose a new or empty folder with --state-dir.",
         root.display()
     )
@@ -1894,7 +1894,7 @@ impl Worker<'_> {
             return match refused {
                 Refused::Engine(engine) => Err(anyhow::Error::new(UpdateRequired(format!(
                     "This server sent a star for engine {engine}; this program has {}. \
-                     Update naturae-transits.",
+                     Update naturae.",
                     transit_core::ALGORITHM
                 )))),
                 Refused::Other(why) => {
@@ -2098,7 +2098,7 @@ impl Worker<'_> {
                     self.forget(id)?;
                     return Err(anyhow!(
                         "the result for TIC {} fails this program's own check ({code}). This is \
-                         a bug in naturae-transits: please report it. The star was given back \
+                         a bug in naturae: please report it. The star was given back \
                          and the result kept as results/{id}.json.refused.",
                         task.tic
                     ));
@@ -3161,7 +3161,7 @@ mod tests {
         let error = run_once(&fake, &stub, &settings(&dir)).unwrap_err();
         // "Update required": exit code 3.
         let update = error.downcast_ref::<UpdateRequired>().expect("update");
-        assert!(update.to_string().contains("Update naturae-transits"));
+        assert!(update.to_string().contains("Update naturae"));
         assert_refused_before_download(&t, &stub, &fake);
         assert!(accept_task(&t).unwrap_err().contains("transit-core 9.9.9"));
     }
@@ -3422,7 +3422,7 @@ mod tests {
             .borrow_mut()
             .push_back(Err(http(401, r#"{"error":"invalid_token"}"#)));
         let message = text(run_once(&fake, &stub, &settings(&dir)));
-        assert!(message.contains("naturae-transits link"), "{message}");
+        assert!(message.contains("naturae link"), "{message}");
         // Nothing is lost: the result and its entry stay for after the link.
         assert_eq!(dir.names("results"), vec![format!("{}.json", t.id)]);
         assert_eq!(state_entries(&dir), 1);
@@ -4973,7 +4973,7 @@ mod tests {
         assert_eq!(
             closing_line(&summary),
             "This run: 3 stars analysed, 2 results sent; 2 results are waiting to be sent \
-             (at the next start of `naturae-transits work`)."
+             (at the next start of `naturae work`)."
         );
     }
 
@@ -5720,7 +5720,7 @@ mod tests {
         let Err(LoopError::UpdateRequired(text)) = result else {
             panic!("{result:?}");
         };
-        assert!(text.contains("Update naturae-transits"), "{text}");
+        assert!(text.contains("Update naturae"), "{text}");
         // Another loop holds the folder.
         let dir = TempDir::new("typed-busy");
         let dirs = Dirs::prepare(&dir.state()).unwrap();

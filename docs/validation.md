@@ -96,23 +96,23 @@ The weaknesses are those the reports state.
 
 ## How to reproduce each run
 
-Commands are copied from the reports. Each needs downloaded light curves under `validation/data/` (the `--dir`; missing files are downloaded from the public TESS bucket). `validation/data/` is not tracked. `validate field` also fetches the TOI table from the NASA Exoplanet Archive. Use a release build: `cargo build --release`, then `./target/release/naturae-transits` (written `naturae-transits` below). The commands use the current source. The stored results in [`validation/results/`](../validation/results/) were made by the engine version of each report; to reproduce a given report's numbers, build the commit whose engine reports that version string. Running them on this branch now gives output from the in-progress 0.4 source, whose defaults are not final.
+Commands are copied from the reports. Each needs downloaded light curves under `validation/data/` (the `--dir`; missing files are downloaded from the public TESS bucket). `validation/data/` is not tracked. `validate field` also fetches the TOI table from the NASA Exoplanet Archive. Use a release build: `cargo build --release`, then `./target/release/naturae` (written `naturae-transits` below). The commands use the current source. The stored results in [`validation/results/`](../validation/results/) were made by the engine version of each report; to reproduce a given report's numbers, build the commit whose engine reports that version string. Running them on this branch now gives output from the in-progress 0.4 source, whose defaults are not final.
 
 **Version 0.1** (`planets.csv`, `quiet.csv`, `reference.csv`):
 
 ```
-naturae-transits validate planets --targets validation/targets/planets.csv --dir validation/data --out validation/results/planets.json
-naturae-transits validate quiet --dir validation/data --out validation/targets/quiet.csv --candidates validation/results/quiet-candidates.json
-naturae-transits validate inject --targets validation/targets/quiet.csv --dir validation/data --seed 1 --selection validation/results/quiet-candidates.json --out validation/results/inject.json
+naturae validate planets --targets validation/targets/planets.csv --dir validation/data --out validation/results/planets.json
+naturae validate quiet --dir validation/data --out validation/targets/quiet.csv --candidates validation/results/quiet-candidates.json
+naturae validate inject --targets validation/targets/quiet.csv --dir validation/data --seed 1 --selection validation/results/quiet-candidates.json --out validation/results/inject.json
 cargo test -p naturae-transits --test astropy_agreement -- --ignored --nocapture
 ```
 
 **Version 0.2** (set B):
 
 ```
-naturae-transits validate planets --targets validation/targets/planets-b.csv --dir validation/data --out validation/results/planets-b.json
-naturae-transits validate field --sector 14 --count 100 --dir validation/data --out validation/results/field-s14.json --targets-out validation/targets/field-s14.csv --quiet-out validation/targets/quiet-b.csv
-naturae-transits validate inject --targets validation/targets/quiet-b.csv --dir validation/data --seed 1 --out validation/results/inject-b.json --selection validation/results/field-s14.json
+naturae validate planets --targets validation/targets/planets-b.csv --dir validation/data --out validation/results/planets-b.json
+naturae validate field --sector 14 --count 100 --dir validation/data --out validation/results/field-s14.json --targets-out validation/targets/field-s14.csv --quiet-out validation/targets/quiet-b.csv
+naturae validate inject --targets validation/targets/quiet-b.csv --dir validation/data --seed 1 --out validation/results/inject-b.json --selection validation/results/field-s14.json
 uv run tools/reference/make_golden.py bls-list validation/targets/reference-b.csv crates/transit-core/tests/golden/reference-b
 cargo test --release -p naturae-transits --test astropy_agreement -- --ignored --nocapture reference_b_set
 ```
@@ -120,10 +120,10 @@ cargo test --release -p naturae-transits --test astropy_agreement -- --ignored -
 **Version 0.3** (set C and binaries):
 
 ```
-naturae-transits validate planets --targets validation/targets/planets-c.csv --dir validation/data --out validation/results/planets-c.json
-naturae-transits validate field --sector 27 --count 100 --dir validation/data --out validation/results/field-s27.json --targets-out validation/targets/field-s27.csv --quiet-out validation/targets/quiet-c.csv
-naturae-transits validate inject --targets validation/targets/quiet-c.csv --dir validation/data --seed 1 --out validation/results/inject-c.json --selection validation/results/field-s27.json
-naturae-transits validate binaries --targets validation/targets/binaries.csv --dir validation/data --out validation/results/binaries.json
+naturae validate planets --targets validation/targets/planets-c.csv --dir validation/data --out validation/results/planets-c.json
+naturae validate field --sector 27 --count 100 --dir validation/data --out validation/results/field-s27.json --targets-out validation/targets/field-s27.csv --quiet-out validation/targets/quiet-c.csv
+naturae validate inject --targets validation/targets/quiet-c.csv --dir validation/data --seed 1 --out validation/results/inject-c.json --selection validation/results/field-s27.json
+naturae validate binaries --targets validation/targets/binaries.csv --dir validation/data --out validation/results/binaries.json
 uv run tools/reference/make_golden.py bls-list validation/targets/reference-c.csv crates/transit-core/tests/golden/reference-c
 cargo test --release -p naturae-transits --test astropy_agreement -- --ignored --nocapture reference_c_set
 ```
