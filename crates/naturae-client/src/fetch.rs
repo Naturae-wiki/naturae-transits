@@ -1196,6 +1196,7 @@ mod tests {
         (dir, victim_dir, victim)
     }
 
+    #[cfg(unix)]
     fn is_link(path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
     }
@@ -1327,6 +1328,7 @@ mod tests {
     #[test]
     fn stale_parts_are_removed() {
         let stub = pimen_stub(Reply::ok(fixture()));
+        #[cfg_attr(not(unix), expect(unused_variables))]
         let (dir, _victim_dir, victim) = dir_and_victim("stale");
         let token = |n: u64| format!("{n:016x}");
         let old = format!("{NAME}.{}.part", token(7));
@@ -1350,6 +1352,7 @@ mod tests {
         for name in [&old, &old_other_star].into_iter().chain(&old_foreign) {
             age(&dir.0.join(name), STALE);
         }
+        #[cfg(unix)]
         let link = format!("{NAME}.{}.part", token(9));
         #[cfg(unix)]
         {
