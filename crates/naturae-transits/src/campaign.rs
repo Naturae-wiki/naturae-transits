@@ -1,10 +1,14 @@
 //! The `campaign` commands: build a campaign file from a list of stars, and
 //! send it (or change its state) with a verifier token.
 //!
-//! In phase 2 every campaign is experimental: `build` writes
-//! `experimental: true` and `upload` refuses a file that says otherwise. The
-//! site must enforce the same rule on what it receives; this program's check
-//! only protects its own users from a mistake.
+//! A campaign is experimental unless its maker says otherwise twice: `build`
+//! writes `experimental: false` only with `--public`, and `upload` sends such
+//! a file only with `--confirm-public` and only when its engine is this
+//! program's own (`transit_core::ALGORITHM`). Whether that engine passed its
+//! validation is not something this program can know: docs/validation.md says
+//! it, and the site keeps the list of cleared engines. The site must enforce
+//! its rule on what it receives; this program's checks only protect its own
+//! users from a mistake.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -29,6 +33,8 @@ pub struct BuildSpec {
     pub verify_permille: u16,
     pub deadline_hours: u16,
     pub priority: i32,
+    /// Write a public campaign (`experimental: false`).
+    pub public: bool,
 }
 
 /// Where a task's sectors come from.
@@ -93,7 +99,7 @@ fn parse_list(text: &str) -> Result<Vec<(u64, Vec<u16>)>> {
 /// Builds the campaign of the stars in `csv`. Returns it and the number of
 /// stars left out because no sector had a light curve (only when probing).
 /// The engine is this program's and the parameters are its defaults; the
-/// campaign is always experimental in phase 2. A bucket error stops the
+/// campaign is experimental unless `spec.public`. A bucket error stops the
 /// build: a star is never dropped because the network failed.
 pub fn build(csv: &str, spec: &BuildSpec, sectors: Sectors<'_>) -> Result<(CampaignFile, usize)> {
     let stars = parse_list(csv)?;
@@ -144,7 +150,7 @@ pub fn build(csv: &str, spec: &BuildSpec, sectors: Sectors<'_>) -> Result<(Campa
         verify_permille: spec.verify_permille,
         deadline_hours: spec.deadline_hours,
         priority: spec.priority,
-        experimental: true,
+        experimental: !spec.public,
         tasks,
     };
     campaign
@@ -171,10 +177,11 @@ pub fn build_file(
     std::fs::write(out, json + "\n").with_context(|| format!("writing {}", out.display()))?;
     writeln!(
         stdout,
-        "Campaign {}: {} tasks written to {}",
+        "Campaign {}: {} tasks written to {} ({})",
         campaign.name,
         campaign.tasks.len(),
-        out.display()
+        out.display(),
+        kind(&campaign)
     )?;
     if left_out > 0 {
         writeln!(
@@ -188,8 +195,23 @@ pub fn build_file(
     Ok(())
 }
 
-/// `campaign upload`: validates the file, then sends it.
-pub fn upload(api: &dyn Coordinator, file: &Path, stdout: &mut dyn Write) -> Result<()> {
+/// What a campaign is called in a summary.
+fn kind(campaign: &CampaignFile) -> &'static str {
+    if campaign.experimental {
+        "experimental"
+    } else {
+        "public"
+    }
+}
+
+/// `campaign upload`: validates the file, then sends it. A campaign that is
+/// not experimental needs `confirm_public` and this program's own engine.
+pub fn upload(
+    api: &dyn Coordinator,
+    file: &Path,
+    confirm_public: bool,
+    stdout: &mut dyn Write,
+) -> Result<()> {
     let bytes = read_regular_file(file, MAX_FILE_BYTES)?;
     let campaign: CampaignFile =
         serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", file.display()))?;
@@ -197,22 +219,29 @@ pub fn upload(api: &dyn Coordinator, file: &Path, stdout: &mut dyn Write) -> Res
         .validate()
         .map_err(|e| anyhow!("{} is not a valid campaign: {e}", file.display()))?;
     if !campaign.experimental {
-        bail!(
-            "{} is not marked experimental; every campaign is experimental for now",
-            file.display()
-        );
+        if campaign.engine != ALGORITHM {
+            bail!(
+                "{} is not marked experimental and is for engine {}; a public campaign is sent \
+                 only for this program's own engine, {ALGORITHM}",
+                file.display(),
+                campaign.engine
+            );
+        }
+        if !confirm_public {
+            bail!(
+                "{} is not marked experimental: its results would count in the site's public \
+                 numbers. To send it as a public campaign, add --confirm-public",
+                file.display()
+            );
+        }
     }
     api.upload_campaign(&campaign).map_err(user_error)?;
     writeln!(
         stdout,
-        "Uploaded campaign {}: {} tasks{}",
+        "Uploaded campaign {}: {} tasks ({})",
         campaign.name,
         campaign.tasks.len(),
-        if campaign.experimental {
-            " (experimental)"
-        } else {
-            ""
-        }
+        kind(&campaign)
     )?;
     Ok(())
 }
@@ -253,6 +282,7 @@ mod tests {
             verify_permille: 100,
             deadline_hours: 48,
             priority: 0,
+            public: false,
         }
     }
 
@@ -281,6 +311,7 @@ mod tests {
             verify_permille: 100,
             deadline_hours: 48,
             priority: 0,
+            public: false,
         };
         let (built, left_out) = build(&list, &spec, Sectors::AsListed).unwrap();
         assert_eq!(left_out, 0);
@@ -462,17 +493,93 @@ mod tests {
     }
 
     #[test]
-    fn upload_refuses_a_campaign_that_is_not_experimental() {
+    fn build_writes_a_public_campaign_only_when_asked() {
+        let mut public = spec();
+        public.public = true;
+        let dir = temp_dir();
+        let list = dir.join("list.csv");
+        let file = dir.join("campaign.json");
+        std::fs::write(&list, CSV).unwrap();
+        let mut summaries = Vec::new();
+        let mut written = Vec::new();
+        for spec in [&spec(), &public] {
+            let mut out = Vec::new();
+            build_file(&list, &file, spec, Sectors::AsListed, &mut out).unwrap();
+            summaries.push(String::from_utf8(out).unwrap());
+            let campaign: CampaignFile =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            written.push(campaign);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(written[0].experimental);
+        assert!(!written[1].experimental);
+        assert_eq!(written[1].engine, ALGORITHM);
+        assert!(summaries[0].contains("(experimental)"), "{}", summaries[0]);
+        assert!(summaries[1].contains("(public)"), "{}", summaries[1]);
+    }
+
+    /// Uploads a public campaign for `engine`; returns what `upload` said and
+    /// the campaigns that reached the coordinator.
+    fn upload_public(engine: &str, confirm: bool) -> (Result<String>, Vec<CampaignFile>) {
         let dir = temp_dir();
         let file = dir.join("campaign.json");
-        let (mut campaign, _) = build(CSV, &spec(), Sectors::AsListed).unwrap();
-        campaign.experimental = false;
+        let mut public = spec();
+        public.public = true;
+        let (mut campaign, _) = build(CSV, &public, Sectors::AsListed).unwrap();
+        campaign.engine = engine.into();
         std::fs::write(&file, serde_json::to_string(&campaign).unwrap()).unwrap();
         let api = Recording::default();
-        let err = upload(&api, &file, &mut Vec::new()).unwrap_err();
+        let mut out = Vec::new();
+        let said = upload(&api, &file, confirm, &mut out).map(|()| String::from_utf8(out).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(err.to_string().contains("experimental"), "{err}");
-        assert!(api.uploaded.borrow().is_empty());
+        (said, api.uploaded.into_inner())
+    }
+
+    #[test]
+    fn upload_refuses_a_public_campaign_that_is_not_confirmed() {
+        let (said, sent) = upload_public(ALGORITHM, false);
+        let err = said.unwrap_err().to_string();
+        assert!(
+            err.contains("not marked experimental") && err.contains("--confirm-public"),
+            "{err}"
+        );
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn upload_refuses_a_public_campaign_of_another_engine_even_confirmed() {
+        for confirm in [false, true] {
+            let (said, sent) = upload_public("transit-core 9.9.9", confirm);
+            let err = said.unwrap_err().to_string();
+            assert!(
+                err.contains("not marked experimental")
+                    && err.contains("transit-core 9.9.9")
+                    && err.contains(ALGORITHM),
+                "{err}"
+            );
+            assert!(sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn upload_sends_a_confirmed_public_campaign_of_this_engine() {
+        let (said, sent) = upload_public(ALGORITHM, true);
+        let said = said.unwrap();
+        assert!(said.contains("(public)"), "{said}");
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].experimental);
+    }
+
+    #[test]
+    fn confirm_public_does_not_make_an_experimental_campaign_public() {
+        let dir = temp_dir();
+        let file = dir.join("campaign.json");
+        let (campaign, _) = build(CSV, &spec(), Sectors::AsListed).unwrap();
+        std::fs::write(&file, serde_json::to_string(&campaign).unwrap()).unwrap();
+        let api = Recording::default();
+        upload(&api, &file, true, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(api.uploaded.borrow()[0].experimental);
     }
 
     #[derive(Default)]
@@ -539,7 +646,7 @@ mod tests {
             "{summary}"
         );
         let api = Recording::default();
-        upload(&api, &file, &mut Vec::new()).unwrap();
+        upload(&api, &file, false, &mut Vec::new()).unwrap();
         let sent = api.uploaded.borrow();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].name, "test-1");
@@ -556,10 +663,10 @@ mod tests {
         campaign.tasks[0].tic = 0;
         std::fs::write(&file, serde_json::to_string(&campaign).unwrap()).unwrap();
         let api = Recording::default();
-        assert!(upload(&api, &file, &mut Vec::new()).is_err());
+        assert!(upload(&api, &file, false, &mut Vec::new()).is_err());
         assert!(api.uploaded.borrow().is_empty());
         std::fs::write(&file, "{not json").unwrap();
-        assert!(upload(&api, &file, &mut Vec::new()).is_err());
+        assert!(upload(&api, &file, false, &mut Vec::new()).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

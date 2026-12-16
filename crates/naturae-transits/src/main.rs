@@ -250,6 +250,9 @@ struct CampaignBuildArgs {
     /// Campaigns with a higher number are served first.
     #[arg(long, default_value_t = 0)]
     priority: i32,
+    /// Write a public campaign instead of an experimental one.
+    #[arg(long)]
+    public: bool,
     /// The campaign file to write.
     #[arg(long)]
     out: PathBuf,
@@ -259,6 +262,10 @@ struct CampaignBuildArgs {
 struct CampaignUploadArgs {
     /// The campaign file written by `campaign build`.
     file: PathBuf,
+    /// Yes, send a campaign that is not experimental: its results count in
+    /// the site's public numbers.
+    #[arg(long)]
+    confirm_public: bool,
     /// Keep the token in this file instead of the OS keychain.
     #[arg(long)]
     token_file: Option<PathBuf>,
@@ -640,6 +647,7 @@ fn run_campaign(cli: &Cli, command: &CampaignCommand) -> anyhow::Result<()> {
                 verify_permille: a.verify_permille,
                 deadline_hours: a.deadline_hours,
                 priority: a.priority,
+                public: a.public,
             };
             let bucket = fetch::Bucket::public();
             let sectors = match (a.all_sectors, a.max_sector) {
@@ -655,7 +663,7 @@ fn run_campaign(cli: &Cli, command: &CampaignCommand) -> anyhow::Result<()> {
             let conn = verifier_connection(&a.token_file);
             let store = token_store(&conn);
             let api = coordinator(cli, &conn, &*store, Needs::Token)?;
-            return campaign::upload(&api, &a.file, out);
+            return campaign::upload(&api, &a.file, a.confirm_public, out);
         }
         CampaignCommand::Pause(a) => (&a.token_file, &a.name, "paused"),
         CampaignCommand::Resume(a) => (&a.token_file, &a.name, "active"),
@@ -819,6 +827,36 @@ mod tests {
             Command::Work(a) => assert!(a.once && !a.no_wait),
             _ => panic!("not work"),
         }
+    }
+
+    #[test]
+    fn public_campaigns_are_asked_for_by_name() {
+        let build = [
+            "campaign",
+            "build",
+            "--name",
+            "a",
+            "--title",
+            "A",
+            "--targets",
+            "a.csv",
+            "--out",
+            "a.json",
+        ];
+        let public = |args: &[&str]| match parse(args).command {
+            Command::Campaign(CampaignCommand::Build(a)) => a.public,
+            Command::Campaign(CampaignCommand::Upload(a)) => a.confirm_public,
+            _ => panic!("not campaign build or upload"),
+        };
+        assert!(!public(&build));
+        assert!(public(&[&build[..], &["--public"]].concat()));
+        assert!(!public(&["campaign", "upload", "a.json"]));
+        assert!(public(&[
+            "campaign",
+            "upload",
+            "a.json",
+            "--confirm-public"
+        ]));
     }
 
     #[test]
