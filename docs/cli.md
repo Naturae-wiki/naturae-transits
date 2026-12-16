@@ -156,7 +156,7 @@ The injection grid is fixed in the code: periodic depths 200, 500, 1000, 2000, 5
 
 ## Volunteer commands
 
-These commands lend your computer to naturae.wiki, which gives out stars, compares the reports of several volunteers and keeps the result. This is a closed test. **Every campaign is experimental: a signal in a report is not a planet.** The steps for a volunteer are in [volunteer quick start](volunteer-quickstart.md); the steps for the site owner and the verifier are in [compute runbook](compute-runbook.md).
+These commands lend your computer to naturae.wiki, which gives out stars, compares the reports of several volunteers and keeps the result. This is a closed test. **Campaigns are experimental unless the verifier makes one public on purpose. In both, a signal in a report is not a planet.** The steps for a volunteer are in [volunteer quick start](volunteer-quickstart.md); the steps for the site owner and the verifier are in [compute runbook](compute-runbook.md).
 
 ### The connection: `--verifier` and `--token-file`
 
@@ -244,14 +244,14 @@ What it downloads: only the 2-minute light-curve files of the star it was given,
 naturae-transits campaign <build|upload|pause|resume|close>
 ```
 
-For the verifier. `upload`, `pause`, `resume` and `close` use the verifier connection by themselves (they have no `--verifier`) and need a computer linked with `link --verifier`. `build` needs no link. A campaign is a list of stars and the engine version and parameters to search them with. Every campaign is experimental for now: `build` writes `"experimental": true`, and `upload` refuses a file that is not.
+For the verifier. `upload`, `pause`, `resume` and `close` use the verifier connection by themselves (they have no `--verifier`) and need a computer linked with `link --verifier`. `build` needs no link. A campaign is a list of stars and the engine version and parameters to search them with. A campaign is experimental unless you say otherwise twice: `build` writes `"experimental": true` without `--public`, and `upload` refuses a file that is not experimental without `--confirm-public`.
 
 **`campaign build`**
 
 ```
 naturae-transits campaign build --name <NAME> --title <TITLE> --targets <CSV> --out <FILE> \
     [--all-sectors --max-sector <N>] [--copies <N>] [--verify-permille <N>] \
-    [--deadline-hours <N>] [--priority <N>]
+    [--deadline-hours <N>] [--priority <N>] [--public]
 ```
 
 | Option | Meaning |
@@ -265,9 +265,15 @@ naturae-transits campaign build --name <NAME> --title <TITLE> --targets <CSV> --
 | `--verify-permille <N>` | Share of agreed stars sent to a trusted verifier anyway, per thousand, 0 to 1000. Default 100. |
 | `--deadline-hours <N>` | Hours a volunteer has to return a copy, 1 to 336. Default 48. |
 | `--priority <N>` | Campaigns with a higher number are served first. Default 0. |
+| `--public` | Write a public campaign (`"experimental": false`) instead of an experimental one. |
 | `--out <FILE>` | The campaign file to write. |
 
-**`campaign upload <FILE>`** sends a campaign file written by `build` to the site.
+**`campaign upload <FILE> [--confirm-public]`** sends a campaign file written by `build` to the site. A file that is not experimental is sent only when both are true:
+
+- its engine is the engine of this program (`transit-core 0.5.0` today);
+- you pass `--confirm-public`.
+
+Otherwise nothing is sent and the program says which one is missing. The option changes nothing for an experimental file: it stays experimental. The program does not know whether its engine passed the validation; read [validation](validation.md) first. The site decides too: it refuses a public campaign whose engine is not on its cleared list.
 
 **`campaign pause <NAME>`** stops handing out the stars of a campaign, for now. **`campaign resume <NAME>`** hands out the stars of a paused campaign again. **`campaign close <NAME>`** closes a campaign for good: the program has no command to open it again.
 

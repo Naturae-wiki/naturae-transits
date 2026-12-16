@@ -118,7 +118,7 @@ Rules for the verifier:
 
 ## 4. Campaigns
 
-A campaign is a list of stars (TIC numbers, with the sectors to search) and the engine version and parameters to search them with. Every campaign is experimental for now: `campaign build` writes `"experimental": true`, and `campaign upload` refuses a file that is not.
+A campaign is a list of stars (TIC numbers, with the sectors to search) and the engine version and parameters to search them with. Every campaign of the closed test is experimental: that is what `campaign build` writes unless it is given `--public`, and `campaign upload` refuses any other file without `--confirm-public`. Do not use those two options before stage 4 (section 6).
 
 ### Before you upload
 
@@ -403,11 +403,28 @@ Move on (to the report, not to stage 4) when all are true.
 Not in phase 2. To open beyond the closed list, all of these are needed:
 
 - [ ] The engine's validation verdict is cleared for the campaign's engine version: `validation/REPORT.md` for that version says every criterion passes, and `NATURAE_COMPUTE_CLEARED_ENGINES` lists that engine string.
-- [ ] A campaign that is not experimental.
-- [ ] Signed installers (phase 3).
+- [ ] A campaign that is not experimental (below).
+- [ ] Signed installers (phase 3). `.github/workflows/release.yml` builds the programs for macOS, Windows and Linux into a draft release, but **unsigned**: that does not tick this box.
 - [ ] The owner's decision.
 
-Until then the site runs every campaign as experimental, and every signal is shown only to its finder as "experimental engine, not a candidate".
+For engine `transit-core 0.5.0` the report says all twelve criteria pass. That report (2026-12-10) is on the branch `engine-false-alarms`; until it is merged, `validation/REPORT.md` here is still the one of engine 0.3, which was not cleared.
+
+When the report, the installers and the owner's decision are in place, in this order:
+
+1. On the site, set `NATURAE_COMPUTE_CLEARED_ENGINES=transit-core 0.5.0` and restart (section 1). Without it the site refuses the campaign with 422 `engine_not_cleared`. Opening to every signed-in account is a separate step: it means removing `NATURAE_COMPUTE_ACCOUNTS`.
+2. Build the campaign with `--public` and read the file: `"experimental"` is `false`, `"engine"` is the cleared string. The checks of section 4, "Before you upload", hold here too.
+3. Upload it with `--confirm-public`. The program refuses a public campaign of any engine but its own, confirmed or not.
+
+```bash
+naturae-transits campaign build --name my-public-campaign --title "TESS: first search" \
+  --targets stars.csv --copies 2 --verify-permille 100 --deadline-hours 48 \
+  --public --out my-public-campaign.json
+naturae-transits campaign upload my-public-campaign.json --confirm-public
+```
+
+From then on the campaign is in the public statistics (section 4). A signal is still not a planet.
+
+Before stage 4 every campaign is experimental, and every signal is shown only to its finder as "experimental engine, not a candidate".
 
 ## 7. Problems, and what to do
 
