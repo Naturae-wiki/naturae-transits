@@ -1,6 +1,6 @@
 # Command-line reference
 
-The program is `naturae` (until December 2026 it was called `naturae-transits`; the Cargo package keeps that name, which is also the client name the site records). Ready-made archives for Linux, macOS and Windows are on the repository's GitHub releases (tags `cli-v*`, built by `.github/workflows/release-cli.yml`; `packaging/install.sh` installs one on Linux and macOS). To build it: `cargo build --release -p naturae-transits`; the binary is `./target/release/naturae`. This page is written from `crates/naturae-transits/src/main.rs` and the program's own `--help`. What the analysis does is in [engine](engine.md); what the validation commands measure is in [validation](validation.md).
+The program is `naturae` (until December 2026 it was called `naturae-transits`; the Cargo package keeps that name, which is also the client name the site records). Ready-made archives for Linux, macOS and Windows are on the releases of `Naturae-wiki/naturae-downloads` (tags `cli-v*`, built by `.github/workflows/release-cli.yml`; `packaging/install.sh` installs one on Linux and macOS). To build it: `cargo build --release -p naturae-transits`; the binary is `./target/release/naturae`. This page is written from `crates/naturae-transits/src/main.rs` and the program's own `--help`. What the analysis does is in [engine](engine.md); what the validation commands measure is in [validation](validation.md).
 
 ```
 naturae <COMMAND>
