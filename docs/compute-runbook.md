@@ -416,10 +416,10 @@ When the report, the installers and the owner's decision are in place, in this o
 3. Upload it with `--confirm-public`. The program refuses a public campaign of any engine but its own, confirmed or not.
 
 ```bash
-naturae-transits campaign build --name my-public-campaign --title "TESS: first search" \
+naturae campaign build --name my-public-campaign --title "TESS: first search" \
   --targets stars.csv --copies 2 --verify-permille 100 --deadline-hours 48 \
   --public --out my-public-campaign.json
-naturae-transits campaign upload my-public-campaign.json --confirm-public
+naturae campaign upload my-public-campaign.json --confirm-public
 ```
 
 From then on the campaign is in the public statistics (section 4). A signal is still not a planet.
@@ -478,23 +478,23 @@ There is no installer and nothing is signed. A program you build on your own mac
 **macOS.** If the system says the program "cannot be opened" or "is damaged", remove the quarantine mark by hand. In Terminal, in the folder with the program:
 
 ```sh
-xattr -d com.apple.quarantine ./naturae-transits
-chmod +x ./naturae-transits
-./naturae-transits --version
+xattr -d com.apple.quarantine ./naturae
+chmod +x ./naturae
+./naturae --version
 ```
 
-For a whole folder: `xattr -dr com.apple.quarantine <folder>`. Only do this for a build you got from the owner and that matches the checksum the owner gave you (`shasum -a 256 naturae-transits`). The same program also runs if you build it yourself.
+For a whole folder: `xattr -dr com.apple.quarantine <folder>`. Only do this for a build you got from the owner and that matches the checksum the owner gave you (`shasum -a 256 naturae`). The same program also runs if you build it yourself.
 
-**Windows.** SmartScreen may say "Windows protected your PC". Click "More info", check the name is `naturae-transits.exe`, then "Run anyway". Or open PowerShell in the folder and run:
+**Windows.** SmartScreen may say "Windows protected your PC". Click "More info", check the name is `naturae.exe`, then "Run anyway". Or open PowerShell in the folder and run:
 
 ```powershell
-Unblock-File .\naturae-transits.exe
-.\naturae-transits.exe --version
+Unblock-File .\naturae.exe
+.\naturae.exe --version
 ```
 
-Check the file first: `Get-FileHash .\naturae-transits.exe -Algorithm SHA256` must equal the checksum the owner gave you. If your antivirus program deletes it, tell the owner; do not switch the antivirus off.
+Check the file first: `Get-FileHash .\naturae.exe -Algorithm SHA256` must equal the checksum the owner gave you. If your antivirus program deletes it, tell the owner; do not switch the antivirus off.
 
-**Linux.** Nothing to unblock: `chmod +x naturae-transits`.
+**Linux.** Nothing to unblock: `chmod +x naturae`.
 
 Then `naturae link` and `naturae work` as in `docs/volunteer-quickstart.md`.
 

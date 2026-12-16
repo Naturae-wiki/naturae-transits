@@ -59,7 +59,7 @@ jobs:
           exe=
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir -p "dist/$NAME/licenses"
-          cp "target/$TARGET/release/naturae-transits$exe" "target/$TARGET/release/naturae-app$exe" "dist/$NAME/"
+          cp "target/$TARGET/release/naturae$exe" "target/$TARGET/release/naturae-app$exe" "dist/$NAME/"
           # The licences of what the programs carry inside (as in Packager.toml and macos.sh).
           cp LICENSE "dist/$NAME/licenses/LICENSE.txt"
           cp crates/naturae-app/assets/fonts/*-OFL.txt crates/naturae-wiki/licenses/*-OFL.txt "dist/$NAME/licenses/"
