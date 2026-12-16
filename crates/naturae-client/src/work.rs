@@ -5046,6 +5046,7 @@ mod tests {
                 }
                 // Windows lets nobody read a file while it is locked.
                 if cfg!(windows) && p.ends_with("lock") {
+                    seen.lock().unwrap().push(p.display().to_string());
                     continue;
                 }
                 let bytes = std::fs::read(&p).unwrap();

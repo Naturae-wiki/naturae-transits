@@ -1554,7 +1554,13 @@ mod tests {
         let err = err_text(read_regular_file(&big, MAX_FILE_BYTES));
         assert!(err.contains("more than the limit"), "{err}");
         let err = err_text(read_regular_file(&dir.0, MAX_FILE_BYTES));
-        assert!(err.contains("not a regular file"), "{err}");
+        // Windows does not even open a folder as a file.
+        let refused = if cfg!(windows) {
+            "opening"
+        } else {
+            "not a regular file"
+        };
+        assert!(err.contains(refused), "{err}");
     }
 
     #[cfg(unix)]
