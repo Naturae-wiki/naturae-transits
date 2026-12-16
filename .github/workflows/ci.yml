@@ -3,6 +3,8 @@ on: [push, pull_request]
 jobs:
   check:
     strategy:
+      # Every platform reports, also when another one fails.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -14,6 +16,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The keychain of Linux is reached over D-Bus, through the system's libdbus.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --all-targets --keep-going -- -D warnings
+      # Also when clippy complains: one run says everything.
+      - if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast

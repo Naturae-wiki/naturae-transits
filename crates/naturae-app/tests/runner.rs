@@ -279,7 +279,8 @@ fn files(dir: &std::path::Path) -> Vec<String> {
             if path.is_dir() {
                 walk(&path, from, out);
             } else {
-                out.push(path.strip_prefix(from).unwrap().display().to_string());
+                let name = path.strip_prefix(from).unwrap().display().to_string();
+                out.push(name.replace(std::path::MAIN_SEPARATOR, "/"));
             }
         }
     }

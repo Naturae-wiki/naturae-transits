@@ -1196,6 +1196,7 @@ mod tests {
         (dir, victim_dir, victim)
     }
 
+    #[cfg(unix)]
     fn is_link(path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
     }
@@ -1327,6 +1328,7 @@ mod tests {
     #[test]
     fn stale_parts_are_removed() {
         let stub = pimen_stub(Reply::ok(fixture()));
+        #[cfg_attr(not(unix), expect(unused_variables))]
         let (dir, _victim_dir, victim) = dir_and_victim("stale");
         let token = |n: u64| format!("{n:016x}");
         let old = format!("{NAME}.{}.part", token(7));
@@ -1350,6 +1352,7 @@ mod tests {
         for name in [&old, &old_other_star].into_iter().chain(&old_foreign) {
             age(&dir.0.join(name), STALE);
         }
+        #[cfg(unix)]
         let link = format!("{NAME}.{}.part", token(9));
         #[cfg(unix)]
         {
@@ -1539,13 +1542,25 @@ mod tests {
         assert_eq!(read_regular_file(&path, 5).unwrap(), b"12345");
         let err = err_text(read_regular_file(&path, 4));
         assert!(err.contains("5 bytes, more than the limit of 4"), "{err}");
-        // A sparse file far over the limit is refused from its size alone.
+        // A file over the limit is refused from its size alone. Windows
+        // reserves the whole size on the disk, so it is only just over.
         let big = dir.0.join("big");
-        File::create(&big).unwrap().set_len(1 << 40).unwrap();
+        let size = if cfg!(windows) {
+            MAX_FILE_BYTES + 1
+        } else {
+            1 << 40
+        };
+        File::create(&big).unwrap().set_len(size).unwrap();
         let err = err_text(read_regular_file(&big, MAX_FILE_BYTES));
         assert!(err.contains("more than the limit"), "{err}");
         let err = err_text(read_regular_file(&dir.0, MAX_FILE_BYTES));
-        assert!(err.contains("not a regular file"), "{err}");
+        // Windows does not even open a folder as a file.
+        let refused = if cfg!(windows) {
+            "opening"
+        } else {
+            "not a regular file"
+        };
+        assert!(err.contains(refused), "{err}");
     }
 
     #[cfg(unix)]
