@@ -333,9 +333,9 @@ impl Builder<'_> {
             // A bracket goes where what it opens starts: with the brackets
             // after it, if any, and the first thing that is not one.
             let mut next = 0.0;
-            for c in k + 1..end {
-                next += self.items[c].gap + self.items[c].width;
-                if !self.items[c].opens {
+            for inner in &self.items[k + 1..end] {
+                next += inner.gap + inner.width;
+                if !inner.opens {
                     break;
                 }
             }
