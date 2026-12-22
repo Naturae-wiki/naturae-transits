@@ -6,13 +6,10 @@ jobs:
       # Every platform reports, also when another one fails.
       fail-fast: false
       matrix:
-        # macOS on Intel: GitHub has not once given this organisation an Apple
-        # silicon runner (macos-latest, macos-15), only "not acquired".
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        # macOS is in macos.yml: its runners are seldom given to this
+        # organisation, and a missing runner would fail every pull request.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Even the Intel runner is often "not acquired" after 15 minutes. When it
-    # runs, a failure is shown on the job; it does not fail the whole run.
-    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     env:
       # ureq's TLS backend builds aws-lc-sys, which needs NASM on x86_64 Windows unless prebuilt objects are used.
       AWS_LC_SYS_PREBUILT_NASM: "1"

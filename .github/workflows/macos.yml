@@ -1,0 +1,31 @@
+# The CI checks on macOS. GitHub has never given this organisation an Apple
+# silicon runner, and gives an Intel one only now and then (a job waits 15
+# minutes, then ends "not acquired"), so this runs apart from ci.yml: after
+# each push to app-prototype or main, every Monday, and by hand. Re-run it
+# when it ends without a runner. GitHub runs the Monday run and the button
+# only from the default branch (main).
+name: CI macOS
+on:
+  push:
+    branches: [app-prototype, main]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --keep-going -- -D warnings
+      # Also when clippy complains: one run says everything.
+      - if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast
