@@ -279,9 +279,14 @@ impl Operation<(Id, f32)> for FindRing {
     }
 }
 
+/// Finds the part to scroll and where to, when the ring is out of sight.
+pub fn find_ring() -> impl Operation<(Id, f32)> {
+    FindRing::default()
+}
+
 /// Scrolls the part the ring is in, when the ring is out of its sight.
 pub fn bring_into_view<T: Send + 'static>() -> Task<T> {
-    operate(FindRing::default()).then(|(id, y)| {
+    operate(find_ring()).then(|(id, y)| {
         operation::scroll_to(
             id,
             AbsoluteOffset {

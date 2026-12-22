@@ -251,6 +251,31 @@ fn the_ring_is_drawn_on_its_action_and_moves_nothing() {
 }
 
 #[test]
+fn the_ring_is_in_sight_wherever_it_goes() {
+    // This computer and a page are higher than the window: every action of
+    // theirs, and of the side bar, is scrolled to.
+    let blue = naturae_app::style::DAY.blue.into_rgba8();
+    for state in ["this-computer", "page-kepler", "read-home"] {
+        let mut app = shot::fixture_app(state, Mode::Day).unwrap();
+        app.reading.reader.anchor = None;
+        let size = shot::size_of(state);
+        let ringed = |app: &naturae_app::app::App| {
+            let picture = shot::render(app, size, 1.0, None).unwrap();
+            let ring = picture.rgba.as_chunks::<4>().0;
+            ring.iter().filter(|p| **p == blue).count()
+        };
+        let none = ringed(&app);
+        let actions = naturae_app::keys::count(false);
+        assert!(actions > 8, "{state}: {actions}");
+        for at in 0..actions {
+            app.ring = Some(at);
+            let drawn = ringed(&app);
+            assert!(drawn > none + 20, "{state}: action {at} is out of sight");
+        }
+    }
+}
+
+#[test]
 fn a_missing_or_different_golden_fails() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden-wrapper");
     let _ = std::fs::remove_dir_all(&dir);
