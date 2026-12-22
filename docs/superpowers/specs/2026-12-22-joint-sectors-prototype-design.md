@@ -28,3 +28,17 @@ Il prototipo merita una nota di progetto vera (una 0.6 da provare su dati nuovi)
 3. il tempo per stella resta sotto i 120 secondi su questo Mac con 10 processi in parallelo (oggi un settore costa circa 5 secondi).
 
 Altrimenti si riportano solo i numeri misurati e il perché.
+
+## Seconda prova: settori consecutivi (aggiunta il 2026-12-22 alle 23:20 UTC, prima di misurare)
+
+La prima prova (settori lontani due anni) non rispetta la regola: `validation/diagnosis/joint-sectors-prototype/`. Si prova lo stesso codice su **settori consecutivi**, dove la griglia dei periodi resta vicina a quella di un settore.
+
+Dati, tutti stelle di elenchi già usati, quindi niente vale come prova: le 100 stelle del campo del settore 40 (`validation/targets/field-s40.csv`), con il loro settore 41 scaricato ora dal bucket pubblico, dove c'è. Le curve del settore 41 di queste stelle non sono mai state analizzate, ma le stelle sì, e qui non si giudica nessuna versione.
+
+Stesse misure della prima prova: iniezioni a 300 e 500 ppm, 7 e 12 giorni, seme 1, sulle stelle quiete in tutti e due i settori; segnali senza avviso sulle stelle senza iniezione; tempo per stella.
+
+Regola, fissata ora, come la prima:
+
+1. a 500 ppm, 7 e 12 giorni insieme, almeno 25 punti percentuali sopra il settore 41 da solo;
+2. segnali senza avviso con la ricerca congiunta non più della somma dei due settori da soli;
+3. tempo per stella sotto i 120 secondi su questo Mac con 10 processi in parallelo.
