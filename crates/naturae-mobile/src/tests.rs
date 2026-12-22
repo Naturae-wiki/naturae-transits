@@ -349,3 +349,54 @@ fn the_json_calls_speak_camel_case_with_kinds() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_log_speaks_to_a_phone_not_a_terminal() {
+    let events = [
+        Event::Stopping {
+            after_current: true,
+        },
+        Event::Stopping {
+            after_current: false,
+        },
+        Event::NoStar {
+            retry_in: Duration::from_secs(60),
+            ending: true,
+        },
+        Event::NoStar {
+            retry_in: Duration::from_secs(60),
+            ending: false,
+        },
+    ];
+    let ends = [
+        Ok(Summary {
+            analysed: 3,
+            sent: 2,
+            waiting: 1,
+            ..Summary::default()
+        }),
+        Ok(Summary::default()),
+        Err(LoopError::Disconnected),
+        Err(LoopError::Busy),
+        Err(LoopError::NotInTest),
+    ];
+    let lines: Vec<String> = events
+        .iter()
+        .filter_map(log_line)
+        .chain(ends.iter().map(closing_line))
+        .collect();
+    assert_eq!(lines.len(), events.len() + ends.len());
+    for line in &lines {
+        for word in ["Ctrl-C", "--", "`", "directory"] {
+            assert!(!line.contains(word), "{line}");
+        }
+    }
+    assert_eq!(
+        closing_line(&ends[0]),
+        "this run: 3 stars searched, 2 results sent; 1 waits for the next search"
+    );
+    assert_eq!(
+        closing_line(&ends[1]),
+        "this run: 0 stars searched, 0 results sent"
+    );
+}

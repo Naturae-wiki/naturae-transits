@@ -505,9 +505,7 @@ impl Compute {
                     let _ = inner.token.delete(Slot::Volunteer);
                 }
                 let ended = ended_of(&result, budget.load(Ordering::SeqCst));
-                if let Some(line) = closing_line(&result) {
-                    inner.log(line);
-                }
+                inner.log(closing_line(&result));
                 *lock(&inner.run_stop) = None;
                 let mut shared = lock(&inner.shared);
                 shared.status.running = false;
@@ -726,7 +724,7 @@ fn run(
             lock(&inner.shared).status.today_bytes = today;
         }
         observe(&mut lock(&inner.shared).status, event);
-        if let Some(line) = event.line() {
+        if let Some(line) = log_line(event) {
             inner.log(line);
         }
     };
@@ -812,11 +810,40 @@ fn ended_of(result: &Result<Summary, LoopError>, budget_spent: bool) -> Ended {
     }
 }
 
-fn closing_line(result: &Result<Summary, LoopError>) -> Option<String> {
+/// The line the phone's log shows for an event: the command line's own,
+/// except where that names its keys and options.
+fn log_line(event: &Event) -> Option<String> {
+    match event {
+        Event::Stopping {
+            after_current: true,
+        } => Some("stopping after the current star".to_string()),
+        Event::NoStar { ending: true, .. } => Some("no star to search right now".to_string()),
+        _ => event.line(),
+    }
+}
+
+/// The last line of a run in the phone's log.
+fn closing_line(result: &Result<Summary, LoopError>) -> String {
+    let count = |n: u64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     match result {
-        Ok(summary) => Some(work::closing_line(summary)),
-        Err(LoopError::Other(error)) => Some(format!("stopped: {error:#}")),
-        Err(error) => Some(format!("stopped: {error}")),
+        Ok(summary) => {
+            let waiting = match summary.waiting {
+                0 => String::new(),
+                1 => "; 1 waits for the next search".to_string(),
+                n => format!("; {n} wait for the next search"),
+            };
+            format!(
+                "this run: {} searched, {} sent{waiting}",
+                count(summary.analysed, "star"),
+                count(summary.sent, "result")
+            )
+        }
+        Err(LoopError::Disconnected) => {
+            "stopped: naturae.wiki no longer knows this phone".to_string()
+        }
+        Err(LoopError::Busy) => "stopped: the search is already running".to_string(),
+        Err(LoopError::Other(error)) => format!("stopped: {error:#}"),
+        Err(error) => format!("stopped: {error}"),
     }
 }
 
