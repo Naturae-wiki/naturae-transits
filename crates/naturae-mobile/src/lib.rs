@@ -230,8 +230,9 @@ pub enum MobileError {
     AlreadyRunning,
     /// The day's download budget is already spent.
     BudgetSpent,
+    // Not `message`: Kotlin's exceptions have one of their own.
     Failed {
-        message: String,
+        reason: String,
     },
 }
 
@@ -241,7 +242,7 @@ impl std::fmt::Display for MobileError {
             MobileError::NotLinked => f.write_str("this phone is not linked"),
             MobileError::AlreadyRunning => f.write_str("the search is already running"),
             MobileError::BudgetSpent => f.write_str("today's download budget is spent"),
-            MobileError::Failed { message } => f.write_str(message),
+            MobileError::Failed { reason } => f.write_str(reason),
         }
     }
 }
@@ -250,7 +251,7 @@ impl std::error::Error for MobileError {}
 
 fn failed(e: impl std::fmt::Display) -> MobileError {
     MobileError::Failed {
-        message: e.to_string(),
+        reason: e.to_string(),
     }
 }
 
