@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/transit-core", "crates/naturae-transits", "crates/naturae-client", "crates/transit-protocol", "crates/naturae-app", "crates/naturae-wiki"]
+members = ["crates/transit-core", "crates/naturae-transits", "crates/naturae-client", "crates/transit-protocol", "crates/naturae-app", "crates/naturae-wiki", "crates/naturae-mobile"]
 
 [workspace.package]
 edition = "2024"
