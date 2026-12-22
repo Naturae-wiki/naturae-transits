@@ -39,6 +39,8 @@ Stesse misure della prima prova: iniezioni a 300 e 500 ppm, 7 e 12 giorni, seme 
 
 Regola, fissata ora, come la prima:
 
-1. a 500 ppm, 7 e 12 giorni insieme, almeno 25 punti percentuali sopra il settore 41 da solo;
+1. a 500 ppm, 7 e 12 giorni insieme, almeno 25 punti percentuali sopra il secondo settore da solo;
 2. segnali senza avviso con la ricerca congiunta non più della somma dei due settori da soli;
 3. tempo per stella sotto i 120 secondi su questo Mac con 10 processi in parallelo.
+
+**Correzione dei dati (23:15 UTC, prima di vedere i risultati):** il settore 41 ha la curva a 2 minuti per 7 delle 100 stelle soltanto. Si aggiungono allo stesso modo i campi già usati dei settori 14 (con il 15: 46 stelle) e 27 (con il 28: 53 stelle). Il settore "da solo" del confronto è il secondo di ogni coppia (15, 28, 41). La regola non cambia.
