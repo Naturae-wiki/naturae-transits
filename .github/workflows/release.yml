@@ -12,6 +12,10 @@ on:
     tags: ["v*"]
   # From a branch: a draft named after the version and the commit. The tag
   # itself is only made if a person publishes that draft.
+  # A pull request that changes how the programs are built builds them,
+  # and publishes nothing.
+  pull_request:
+    paths: [".github/workflows/release*.yml", "packaging/**", "Cargo.lock"]
   workflow_dispatch:
 
 permissions:
@@ -85,6 +89,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     env:
