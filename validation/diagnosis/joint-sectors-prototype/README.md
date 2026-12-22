@@ -1,5 +1,7 @@
 # Prototype: one search over several sectors of a star
 
+Two trials of the same code. The first used sectors two years apart and failed the rule. The second used **consecutive sectors** and met all three points; it is described in the last section.
+
 Measured on 2026-12-22, following `docs/superpowers/specs/2026-12-22-joint-sectors-prototype-design.md`. That note was committed before any measurement (commit a162c1a). **Everything here is on already-used data**: the 49 stars that have two sectors downloaded among the validation's sets. None of it is evidence about new stars.
 
 ## Outcome
@@ -51,3 +53,47 @@ Possible next steps, each needing a design note and a held-out test of its own:
 - `crates/transit-core/examples/joint_proto.rs`: the measuring program. Run it with `cargo run --release -p transit-core --example joint_proto -- DATA_DIR 10 > results.jsonl`, then `python3 summ.py results.jsonl`.
 
 `results.jsonl` has one line per star.
+
+## Second trial: consecutive sectors (2026-12-22, 23:13–23:19 UTC)
+
+The rule and the data were added to the design note before measuring (commits 7afd6cc and e561966). The stars are the already-used unfiltered fields of sectors 14, 27 and 40. Each is paired with its next sector where that sector has a 2-minute light curve in the public bucket: 46 stars with 14 and 15, 53 with 27 and 28, 7 with 40 and 41. The light curves of sectors 15, 28 and 41 were downloaded for this trial and had never been analysed. The stars had, so **this is not evidence**. "One sector" is the second sector of each pair (15, 28 or 41) searched alone by 0.5.
+
+| Rule (fixed before measuring) | Measured | Met |
+|---|---|---|
+| 500 ppm at 7 and 12 d: at least 25 points above one sector | 39 % → 89 % (+50 points) | yes |
+| Unflagged signals not above the two sectors alone | 3 joint, against 5 in the two sectors alone | yes |
+| Under 120 s per star | median 9 s, max 15 s (one sector: 3.1 s) | yes |
+
+**Injections**, on the 27 stars quiet in both sectors:
+
+| Depth, period | One sector | Joint |
+|---|---|---|
+| 300 ppm, 7 d | 8 / 27 | 13 / 27 |
+| 300 ppm, 12 d | 1 / 27 | 8 / 27 |
+| 500 ppm, 7 d | 19 / 27 | 25 / 27 |
+| 500 ppm, 12 d | 2 / 27 | 23 / 27 |
+
+At 500 ppm and 12 d, one sector alone finds only 2 of 27. These second sectors often hold just one or two transits of a 12-day orbit, so the two-event check cannot pass. Joined to the first sector, there are enough.
+
+**False alarms**, the 106 stars with no injection:
+
+| | Periodic signals | Unflagged |
+|---|---|---|
+| 0.5, each sector alone (212 star-sectors) | 21 | 5 |
+| Joint (106 stars) | 20 | 3 |
+
+- **Signals lost jointly:** the five unflagged one-sector signals were each seen in one sector only (30113151, 30110465, 24694579, 12149245; and 29778225, which the joint search flags as a binary). None is found jointly.
+- **New unflagged joint signals:** 25195623 at 0.649 d, 12486276 at 1.155 d and 12145778 at 0.688 d. Not checked by eye.
+- **Binaries:** the joint search flags 10 more stars as binaries than either sector alone did (`SecondaryEclipse`, mostly at short periods).
+
+**Consequence under the note's rule:** the consecutive-sector joint search deserves a real design note for an engine 0.6, to be judged on data no version has seen. That note would need:
+
+- the sectors to use (only consecutive ones, or a maximum gap);
+- the period cap;
+- what the report says for several sectors;
+- the twelve criteria of 0.5 measured on multi-sector stars;
+- the shallow-transit criterion of the 0.6 note (pull request 10).
+
+The campaigns would also need to hand out several sectors per star (`campaign build --all-sectors`). Not started: it is the owner's choice.
+
+`results-consecutive.jsonl` has one line per star, and `summary-consecutive.txt` the summary.
