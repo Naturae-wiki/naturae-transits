@@ -68,7 +68,7 @@ impl Appearance {
     }
 }
 
-/// The layout of the main screen (D8). Kept; only the first exists yet.
+/// The layout of the main screen (D8): every number, or plain sentences.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Layout {
     #[default]
@@ -77,6 +77,8 @@ pub enum Layout {
 }
 
 impl Layout {
+    pub const ALL: [Layout; 2] = [Layout::Observatory, Layout::Simple];
+
     fn key(self) -> &'static str {
         match self {
             Layout::Observatory => "observatory",
@@ -85,9 +87,7 @@ impl Layout {
     }
 
     fn from_key(key: &str) -> Option<Self> {
-        [Layout::Observatory, Layout::Simple]
-            .into_iter()
-            .find(|l| l.key() == key)
+        Self::ALL.into_iter().find(|l| l.key() == key)
     }
 }
 

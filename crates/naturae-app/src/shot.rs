@@ -132,6 +132,7 @@ pub fn start(state: &str, recording: &Recording, path: PathBuf) -> Result<Start,
         screen: scene.screen,
         records: scene.records,
         open: scene.open,
+        layout: scene.layout,
         panel,
     })
 }

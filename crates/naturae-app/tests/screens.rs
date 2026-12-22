@@ -20,7 +20,7 @@ use naturae_app::style::Mode;
 
 /// The computing states with a picture: the plan's list, by the names of
 /// `fixtures::STATES`.
-const COMPUTE: [&str; 19] = [
+const COMPUTE: [&str; 22] = [
     "not-connected",
     "connect-code",
     "first-star",
@@ -32,6 +32,9 @@ const COMPUTE: [&str; 19] = [
     "compute-off",
     "update-needed",
     "disconnected",
+    "simple",
+    "simple-first",
+    "simple-paused",
     "my-stars-empty",
     "my-stars",
     "my-star",
@@ -43,15 +46,17 @@ const COMPUTE: [&str; 19] = [
 ];
 
 /// The Read screens (W5).
-const READ: [&str; 4] = [
+const READ: [&str; 6] = [
     "read-home",
     "read-subject",
     "read-search",
     "read-search-none",
+    "read-saved",
+    "read-saved-empty",
 ];
 
 /// The reader: four pages, each from its top and at a heading (W12).
-const READER: [&str; 8] = [
+const READER: [&str; 9] = [
     "page-clausius",
     "page-clausius-middle",
     "page-ideal-gas",
@@ -60,6 +65,7 @@ const READER: [&str; 8] = [
     "page-kepler-middle",
     "page-noether",
     "page-noether-middle",
+    "page-saved-offline",
 ];
 
 /// The folders of goldens (`true`: the wiki's) and the states of each.

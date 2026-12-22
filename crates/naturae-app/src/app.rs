@@ -42,6 +42,10 @@ use crate::text;
 use crate::tray;
 use crate::wiki::{self, Failure, Group, Place, Reading, opening_group};
 
+/// The rows of My stars and of Signals drawn at first, and added by each
+/// "Show more".
+pub const ROWS: usize = 200;
+
 /// Frames to wait before taking a screenshot, so fonts and layout settle.
 const SCREENSHOT_AFTER_FRAMES: u32 = 8;
 /// How often the search field's clock is looked at while a search waits
@@ -112,6 +116,7 @@ pub enum Start {
         screen: Screen,
         records: Vec<history::Record>,
         open: Option<uuid::Uuid>,
+        layout: settings::Layout,
         /// The picture is of the panel under the icon, not of the window;
         /// with `true`, of the panel as it comes down the first time the
         /// window is closed.
@@ -267,6 +272,9 @@ pub struct App {
     /// The star opened on My stars, and the sector chosen for its chart.
     star_open: Option<uuid::Uuid>,
     star_sector: Option<u16>,
+    /// How many rows of My stars or of Signals are drawn: a list of ten
+    /// thousand would be slow to lay out.
+    pub rows_shown: usize,
     pub mark_clock: mark::Clock,
     /// The system asks for less motion (read at start).
     system_calm: bool,
@@ -421,6 +429,8 @@ pub enum Message {
     ShowSector(u16),
     /// A click on a star of My stars: it is opened.
     OpenStar(uuid::Uuid),
+    /// "Show more", under a long list.
+    ShowMore,
     /// "All stars": back to the list.
     CloseStar,
     /// A star opened from another screen (a signal of Signals): My stars
@@ -469,6 +479,7 @@ pub enum Message {
     SetRule(RuleChange),
     /// and the palette.
     SetAppearance(Appearance),
+    SetLayout(settings::Layout),
     /// Everything a quarter larger, or not.
     SetLargerText(bool),
     /// The mark without movement, or as the system says.
@@ -563,6 +574,7 @@ impl App {
         let mut group = Some(Group::Compute);
         let mut wiki_site = None;
         let mut screen = Screen::Now;
+        let mut picture_layout = settings::Layout::default();
         let mut star_open = None;
         let mut history = History::memory();
         let mut tour = None;
@@ -601,8 +613,10 @@ impl App {
                 screen: on,
                 records,
                 open,
+                layout,
                 panel,
             } => {
+                picture_layout = layout;
                 panel_picture = panel.is_some();
                 panel_notice = panel == Some(true);
                 screen = on;
@@ -638,12 +652,15 @@ impl App {
                 None
             }
         });
-        let (settings, notes) = app_dir
+        let (mut settings, notes) = app_dir
             .as_deref()
             .map(settings::load_noted)
             .unwrap_or_default();
         for note in notes {
             eprintln!("{note}");
+        }
+        if screenshot.is_some() {
+            settings.layout = picture_layout;
         }
         // The history is kept beside the settings. A folder that cannot be
         // used leaves it in memory, and My stars says so.
@@ -812,6 +829,7 @@ impl App {
             history,
             star_open,
             star_sector: None,
+            rows_shown: ROWS,
             mark_clock,
             system_calm,
             mark_fixed,
@@ -1180,6 +1198,12 @@ impl App {
                 _ => Task::none(),
             },
             Msg::Page(id, result) => {
+                let came = matches!(result, Ok(Some(_)));
+                // A page the site has no more is still read from its copy.
+                let result = match result {
+                    Ok(None) if self.reading.saved.has(&id) => Err(Failure::Other),
+                    other => other,
+                };
                 let figures = self.reading.reader.arrived(&id, result, now);
                 let mut tasks = Vec::new();
                 if let Some(client) = &self.wiki {
@@ -1198,6 +1222,9 @@ impl App {
                         ));
                     }
                 }
+                if came {
+                    tasks.push(self.refresh_kept(&id));
+                }
                 if *self.reading.history.current() == Place::Page(id) {
                     tasks.push(self.settle_page());
                 }
@@ -1210,7 +1237,63 @@ impl App {
                 if let Some(awaited @ Figure::Loading) = self.reading.reader.figures.get_mut(&src) {
                     *awaited = figure.map_or(Figure::Missing, Figure::Ready);
                 }
+                let shows: Vec<String> = self
+                    .reading
+                    .reader
+                    .pages
+                    .iter()
+                    .filter(|(_, page)| {
+                        matches!(&page.value, Some(Some(doc)) if doc.figures.contains(&src))
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                Task::batch(shows.iter().map(|id| self.refresh_kept(id)))
+            }
+            Msg::CopyLink => match self.reading.history.current() {
+                Place::Page(id) => self
+                    .wiki
+                    .as_ref()
+                    .and_then(|client| client.page_url(id))
+                    .map_or_else(Task::none, iced::clipboard::write),
+                _ => Task::none(),
+            },
+            Msg::Save => match self.reading.history.current().clone() {
+                // Not before the folder was read: the list would lose it.
+                Place::Page(id)
+                    if self.reading.saved.entries.is_some() && !self.reading.saved.full() =>
+                {
+                    self.keep_page(&id)
+                }
+                _ => Task::none(),
+            },
+            Msg::Unsave(id) => {
+                let change = self.reading.saved.remove(&id);
+                self.write_saved(change)
+            }
+            Msg::SavedList(entries) => {
+                self.reading.saved.listed(entries);
+                // The page on screen may be one of them: its copy is read,
+                // or made anew when the site answered first.
+                let refreshed = match self.reading.history.current().clone() {
+                    Place::Page(id) => self.refresh_kept(&id),
+                    _ => Task::none(),
+                };
+                Task::batch([self.load_saved(), refreshed])
+            }
+            Msg::SavedWritten(written) => {
+                self.reading.saved.failed = !written;
                 Task::none()
+            }
+            Msg::Kept(id, opened) => {
+                let Some(opened) = opened else {
+                    return Task::none();
+                };
+                self.reading.reader.kept(&id, opened);
+                if *self.reading.history.current() == Place::Page(id) {
+                    self.settle_page()
+                } else {
+                    Task::none()
+                }
             }
             Msg::Again => {
                 // The lists of the screen, or the search that failed.
@@ -1308,12 +1391,13 @@ impl App {
         if !self.window_open || self.group != Group::Read {
             return Task::none();
         }
+        let saved = self.load_saved();
         let Some(client) = self.wiki.clone() else {
-            return Task::none();
+            return saved;
         };
         let now = (self.outside.now)();
         let read = |msg: wiki::Msg| Message::Read(msg);
-        let mut tasks = Vec::new();
+        let mut tasks = vec![saved];
         match self.reading.history.current().clone() {
             Place::Home => {
                 if self.reading.subjects.start(now) {
@@ -1379,6 +1463,87 @@ impl App {
             Place::Search | Place::Saved => {}
         }
         Task::batch(tasks)
+    }
+
+    /// Reads what is kept on this computer: the list of the saved pages,
+    /// once, and the page on screen when it is one of them and is not in
+    /// hand. No network.
+    fn load_saved(&mut self) -> Task<Message> {
+        let Some(dir) = self.app_dir.clone() else {
+            // Nowhere to keep a page (a picture): the list is as it is.
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        let place = self.reading.history.current().clone();
+        if self.reading.saved.entries.is_none()
+            && !self.reading.saved.loading
+            && matches!(place, Place::Saved | Place::Page(_))
+        {
+            self.reading.saved.loading = true;
+            let dir = dir.clone();
+            tasks.push(Task::perform(
+                runner::blocking(move || wiki::saved::list(&dir)),
+                |entries| Message::Read(wiki::Msg::SavedList(entries)),
+            ));
+        }
+        if let Place::Page(id) = place
+            && self.reading.saved.has(&id)
+            && self.reading.reader.doc(&id).is_none()
+        {
+            let asked = id.clone();
+            tasks.push(Task::perform(
+                runner::guarded(move || wiki::saved::open(&dir, &asked)),
+                move |opened| Message::Read(wiki::Msg::Kept(id.clone(), opened.flatten())),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Writes a change of the saved pages, off the window's thread.
+    fn write_saved(&mut self, change: wiki::saved::Change) -> Task<Message> {
+        let Some(dir) = self.app_dir.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            self.writes.run(move || match change.apply(&dir) {
+                Ok(()) => true,
+                Err(why) => {
+                    eprintln!("the saved pages could not be written: {why}");
+                    false
+                }
+            }),
+            |written| Message::Read(wiki::Msg::SavedWritten(written)),
+        )
+    }
+
+    /// Keeps the page opened as `id` as it is in hand now.
+    fn keep_page(&mut self, id: &str) -> Task<Message> {
+        match wiki::saved::Kept::of(&self.reading.reader, id, now()) {
+            Some(kept) => {
+                let change = self.reading.saved.keep(kept);
+                self.write_saved(change)
+            }
+            None => Task::none(),
+        }
+    }
+
+    /// A page that is saved was read anew: once it and its figures are
+    /// here, they take the place of the copy.
+    fn refresh_kept(&mut self, id: &str) -> Task<Message> {
+        use wiki::page::Figure;
+        let reader = &self.reading.reader;
+        let Some(doc) = reader.doc(id) else {
+            return Task::none();
+        };
+        let whole = doc
+            .figures
+            .iter()
+            .all(|src| matches!(reader.figures.get(src), Some(Figure::Ready(_))));
+        if whole && self.reading.saved.has(&doc.page.id) {
+            self.keep_page(id)
+        } else {
+            Task::none()
+        }
     }
 
     /// Asks the site for the pages that match `query`: search number
@@ -2212,6 +2377,7 @@ impl App {
                 }
             }
             Message::ShowSector(sector) => self.model.show_sector(sector),
+            Message::ShowMore => self.rows_shown = self.rows_shown.saturating_add(ROWS),
             Message::OpenStar(id) => {
                 if self.history.get(id).is_some() {
                     self.star_open = Some(id);
@@ -2261,6 +2427,7 @@ impl App {
                 self.screen = screen;
                 // The entry of the side bar is the list, not a star of it.
                 self.star_open = None;
+                self.rows_shown = ROWS;
                 let group = self.choose_group(Group::Compute);
                 let measure = match screen {
                     Screen::Computer => Task::batch([self.measure(), self.ask_devices()]),
@@ -2300,6 +2467,10 @@ impl App {
                     self.settings.appearance = appearance;
                     return self.save_settings();
                 }
+            }
+            Message::SetLayout(layout) => {
+                self.settings.layout = layout;
+                return self.save_settings();
             }
             Message::SetLargerText(on) => {
                 self.settings.larger_text = on;
@@ -2704,7 +2875,14 @@ impl App {
             }
             Shortcut::Next | Shortcut::Previous => {
                 moved = keys::step(ring, keys::count(panel), shortcut == Shortcut::Next);
-                Task::none()
+                keys::bring_into_view()
+            }
+            Shortcut::Scroll(_) if panel => Task::none(),
+            Shortcut::Scroll(how) => {
+                let page = self.group == Group::Read
+                    && matches!(self.reading.history.current(), Place::Page(_));
+                let part = if page { wiki::page::SCROLL } else { keys::MAIN };
+                keys::scroll(part, how)
             }
             Shortcut::Activate => match ring.and_then(|at| keys::action(panel, at)) {
                 Some(message) => self.handle(message),

@@ -17,7 +17,7 @@ use naturae_client::api::{ApiError, Coordinator};
 use naturae_client::events::Event;
 use naturae_client::fetch::{Bucket, Limits};
 use naturae_client::mast::query_escape;
-use naturae_client::work::{self, Engine, Pause, Settings};
+use naturae_client::work::{Engine, Pause, Settings};
 use transit_core::Params;
 use transit_protocol::{
     CampaignFile, ClaimRequest, ClaimResponse, LinkGranted, LinkRequest, LinkStart, MeResponse,
@@ -145,7 +145,7 @@ fn make(
     site: &Arc<Site>,
     bucket: &Stub,
     state: &TempDir,
-    engine: Engine,
+    engine: Option<Engine>,
 ) -> impl FnOnce() -> Result<Parts, naturae_client::events::LoopError> + Send + 'static {
     let (site, base, dir) = (Arc::clone(site), bucket.base(), state.0.clone());
     move || {
@@ -229,7 +229,7 @@ fn pause_then_resume_runs_twice_and_keeps_the_work() {
     let stub = bucket();
     let state = TempDir::new("pause");
 
-    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, work::default_engine()));
+    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, None));
     let (first, end) = read(&mut rx, |event| {
         if let Event::Downloaded { .. } = event {
             control.stop();
@@ -244,7 +244,7 @@ fn pause_then_resume_runs_twice_and_keeps_the_work() {
     assert!(kinds(&first).contains(&"downloaded"), "{:?}", kinds(&first));
 
     // Resume: a new run on the same folder.
-    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, work::default_engine()));
+    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, None));
     let (second, end) = read(&mut rx, |event| {
         if let Event::NoStar { .. } = event {
             control.stop();
@@ -305,13 +305,12 @@ fn quit_leaves_the_star_in_hand_as_pause_does() {
         let state = TempDir::new(tag);
         // An analysis long enough for the stop to come in the middle.
         let engine = || -> Engine {
-            let search = work::default_engine();
             Arc::new(move |files: &[&[u8]]| {
                 std::thread::sleep(Duration::from_millis(400));
-                search(files)
+                (naturae_client::searches::TESS.run)(files)
             })
         };
-        let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, engine()));
+        let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, Some(engine())));
         let shutdown = runner::Shutdown::new(runner::Writes::default());
         shutdown.watch(Some(control.clone()));
         let (first, end) = read(&mut rx, |event| {
@@ -334,7 +333,7 @@ fn quit_leaves_the_star_in_hand_as_pause_does() {
         let left = files(&state.0);
 
         // The next start, on the same folder.
-        let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, engine()));
+        let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, Some(engine())));
         let (second, end) = read(&mut rx, |event| {
             if let Event::NoStar { .. } = event {
                 control.stop();
@@ -387,7 +386,7 @@ fn quit_waits_at_most_two_seconds() {
         std::thread::sleep(Duration::from_secs(8));
         Err("never finished".to_string())
     });
-    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, slow));
+    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, Some(slow)));
     let mut searching = false;
     while let Some(item) = next(&mut rx) {
         if let FromLoop::Event(Event::Searching { .. }) = item {
@@ -423,7 +422,7 @@ fn quit_while_waiting_is_quick() {
     let site = Arc::new(Site::default());
     let stub = bucket();
     let state = TempDir::new("idle");
-    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, work::default_engine()));
+    let (control, mut rx) = runner::spawn_loop(make(&site, &stub, &state, None));
     while let Some(item) = next(&mut rx) {
         if let FromLoop::Event(Event::NoStar { .. }) = item {
             break;

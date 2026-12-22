@@ -269,14 +269,14 @@ fn signals_list_only_sent_reports() {
         .expect("recorded");
     assert_eq!(record.outcome, Some(Outcome::Analysed));
     assert!(record.periodic().count() > 0, "its report has a signal");
-    let content = signals::content(&history, None, UtcOffset::UTC, false);
+    let content = signals::content(&history, None, UtcOffset::UTC, false, usize::MAX);
     assert_eq!(content.rows, Vec::new(), "not sent, not listed");
     assert_eq!(content.empty, Some(words::SIGNALS_EMPTY));
 
     // Sent: every signal and single dip of the report, and nothing else.
     let mut history = History::memory();
     tell(&mut history, &events);
-    let content = signals::content(&history, None, UtcOffset::UTC, false);
+    let content = signals::content(&history, None, UtcOffset::UTC, false, usize::MAX);
     let record = history.records().find(|r| r.tic == signal_star).unwrap();
     let in_report = record.signals.as_ref().unwrap();
     assert_eq!(content.rows.len(), in_report.len());
@@ -299,7 +299,7 @@ fn signals_list_only_sent_reports() {
         .filter(|r| r.is_sent())
         .map(|r| r.tic)
         .collect();
-    let content = signals::content(&history, None, UtcOffset::UTC, false);
+    let content = signals::content(&history, None, UtcOffset::UTC, false, usize::MAX);
     assert!(history.records().any(|r| !r.is_sent()));
     assert!(content.rows.iter().all(|row| sent.contains(&row.tic)));
 }
@@ -314,7 +314,7 @@ fn signals_screen_always_has_the_paragraph() {
     for history in [History::memory(), full] {
         for me in [None, Some(&recording.me)] {
             for demo in [false, true] {
-                let content = signals::content(&history, me, UtcOffset::UTC, demo);
+                let content = signals::content(&history, me, UtcOffset::UTC, demo, usize::MAX);
                 assert_eq!(content.about, PARAGRAPH);
                 assert!(!content.confirmed.to_lowercase().contains("planet found"));
                 // The count is the account's, or words when it is not known.
@@ -342,7 +342,14 @@ fn signals_screen_always_has_the_paragraph() {
 #[test]
 fn my_stars_empty_text() {
     let recording = Recording::repository().unwrap();
-    let content = stars::content(&History::memory(), None, None, UtcOffset::UTC, false);
+    let content = stars::content(
+        &History::memory(),
+        None,
+        None,
+        UtcOffset::UTC,
+        false,
+        usize::MAX,
+    );
     assert_eq!(content.rows, Vec::new());
     assert_eq!(
         content.empty,
@@ -357,6 +364,7 @@ fn my_stars_empty_text() {
         Some(recording.me.stars_analysed),
         UtcOffset::UTC,
         false,
+        usize::MAX,
     );
     assert_eq!(
         content.header,
@@ -375,6 +383,7 @@ fn my_stars_empty_text() {
         Some(3),
         UtcOffset::UTC,
         false,
+        usize::MAX,
     );
     assert_eq!(content.empty, None);
     assert!(
@@ -459,7 +468,7 @@ fn sent_stars_are_asked_about_until_their_standing_is_final() {
     ]);
     assert!(history.get(uuid::Uuid::from_u128(7)).is_none());
     let row = |history: &History, id| {
-        stars::content(history, None, None, UtcOffset::UTC, false)
+        stars::content(history, None, None, UtcOffset::UTC, false, usize::MAX)
             .rows
             .into_iter()
             .find(|r| r.id == id)
@@ -565,4 +574,17 @@ fn the_accounts_computers_come_from_the_site() {
     assert_eq!(stub.requests()[0].method, "GET");
     let old = Stub::start(HashMap::from([(PATH.to_string(), Reply::new(404, ""))]));
     assert_eq!(ask(&old), Err(CallFailure::Unsupported));
+}
+
+#[test]
+fn a_long_list_is_drawn_in_parts() {
+    let mut history = History::memory();
+    tell(&mut history, &Recording::repository().unwrap().events());
+    let all = history.len();
+    assert!(all >= 2);
+    let list = |most| stars::content(&history, None, None, UtcOffset::UTC, false, most);
+    assert_eq!((list(1).rows.len(), list(1).left), (1, all - 1));
+    assert_eq!((list(all).rows.len(), list(all).left), (all, 0));
+    // The first ones shown are the newest, as in the whole list.
+    assert_eq!(list(1).rows[0].id, list(all).rows[0].id);
 }

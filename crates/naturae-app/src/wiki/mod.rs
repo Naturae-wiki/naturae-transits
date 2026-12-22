@@ -21,6 +21,7 @@ pub mod fixtures;
 pub mod flow;
 pub mod home;
 pub mod page;
+pub mod saved;
 pub mod search;
 pub mod view;
 
@@ -129,7 +130,7 @@ impl History {
     }
 
     /// The entry of the side bar to highlight: a subject is under Home; a
-    /// page under Search when the person came to it from the search
+    /// page under Search or Saved when the person came to it from there
     /// (through other pages too), under nothing otherwise.
     pub fn entry(&self) -> Option<Place> {
         match self.current() {
@@ -138,7 +139,7 @@ impl History {
                 .iter()
                 .rev()
                 .find(|place| !matches!(place, Place::Page(_)))
-                .filter(|place| **place == Place::Search)
+                .filter(|place| matches!(place, Place::Search | Place::Saved))
                 .cloned(),
             other => Some(other.clone()),
         }
@@ -273,6 +274,8 @@ pub struct Reading {
     pub search: Search,
     /// The pages opened, their formulas and figures.
     pub reader: page::Reader,
+    /// The pages kept on this computer.
+    pub saved: saved::Saved,
     /// The address of a page the browser could not be opened on.
     pub unopened: Option<String>,
 }
@@ -383,6 +386,18 @@ pub enum Msg {
     Outside(bool),
     /// "Open in browser": the page on screen, on the website.
     Browse,
+    /// "Copy link": the address of the page on screen, on the website.
+    CopyLink,
+    /// "Save": the page on screen is kept on this computer.
+    Save,
+    /// "Remove": the page of this id is kept no longer.
+    Unsave(String),
+    /// The saved pages, as the folder has them.
+    SavedList(Vec<saved::Entry>),
+    /// A page or its removal was written, or could not be.
+    SavedWritten(bool),
+    /// The page of this id, from this computer.
+    Kept(String, Option<saved::Opened>),
     /// The site's answer for the page opened as this id.
     Page(String, Result<Option<Arc<page::Arrived>>, Failure>),
     /// A figure came (its address in the page), or could not be had.

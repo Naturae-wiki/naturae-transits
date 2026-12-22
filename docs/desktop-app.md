@@ -46,10 +46,19 @@ iced 0.14 has no order of focus across buttons and no accessibility tree, so the
 
 - Cmd/Ctrl-1 to 4: Now, My stars, Signals, This computer. Cmd/Ctrl-comma: This computer. Cmd/Ctrl-[ and ]: back and forward among the Read screens.
 - Space: Pause or Resume (on the computing screens and in the panel, not while a field is typed in or a page is read). Esc: closes the panel.
-- Tab and Shift-Tab move a blue ring, Enter presses what it is on. The ring reaches: the entries of the side bar, Night and Day, the button beside the state on Now, the buttons of the first run, the chips of This computer, "Try again" of a list that failed, the panel's Pause, Quit and Open window, and the three answers when the window is closed where no icon can be shown.
-- Not reachable by keyboard yet: the links inside a page and its list of contents, the lists of Read (subjects, pages, search results; the search field itself takes the keyboard when Search opens), Back, Forward and Open in browser as buttons, the rows of My stars and the sector chips of a star, the "How this works" links, "Show" beside a folder, the first run's "start at login" switch, and scrolling (the mouse or the trackpad scrolls).
+- Tab and Shift-Tab move a blue ring, Enter presses what it is on. The ring reaches every button, row and chip of the window and of the panel: the side bar, the contents of a page, Save, Copy link and Open in browser, the lists of Read, the stars and signals, the choices of This computer. When it goes to something out of sight, the list scrolls to it (`keys::bring_into_view`).
+- The up and down arrows, Page Up, Page Down, Home and End scroll the screen or the page being read.
+- Not reachable by keyboard yet: the links inside the text of a page. A new button must be drawn through `keys::focusable`, or it is not reachable either.
 
-"This computer" has two switches under Appearance: Larger text (everything a quarter larger) and Reduce motion (the mark stops moving and only grows dimmer and brighter; the system's own setting is followed too, read at start on macOS and GNOME, not on Windows).
+"This computer" has a choice and two switches under Appearance: how the Now screen looks (Full, or Simple: the same data in sentences, `screens/simple.rs`; Full until the person changes it), Larger text (everything a quarter larger) and Reduce motion (the mark stops moving and only grows dimmer and brighter; the system's own setting is followed too, read at start on macOS and GNOME, not on Windows).
+
+## Saved pages
+
+"Save" on a page of the wiki keeps it, with its figures, in `app/saved/`: one JSON file for each page, named by a digest of the page's id (`wiki/saved.rs`). Saving asks the site for nothing. A saved page opens from its file at once; the site is still asked, its answer takes the place of the copy, and when it does not answer the copy stays with a line that says so. At most 1,000 pages, 32 MB each. Papers cannot be saved: the site keeps those for signed-in readers, and the app has no sign-in for the wiki.
+
+## Searches
+
+The app does one search, dips in the light of stars from TESS. What it can do is a list with one entry; `docs/adding-a-search.md` says how to add another.
 
 ## Golden pictures
 
@@ -81,7 +90,7 @@ The script redraws the icon, builds the release program in a target folder of it
 | Identifier | `wiki.naturae.desktop` | `wiki.naturae.desktop.e2e` |
 | Disk image | `Naturae-<version>-arm64.dmg` | `Naturae-test-site-<version>-arm64.dmg` |
 
-What is in the bundle: the program (`Contents/MacOS/naturae-app`; fonts and the brand mark are inside it), the icon, and `Contents/Resources/licenses/` with the project's licence, the licence of each font (Newsreader, Hanken Grotesk, JetBrains Mono, STIX Two Math) and `THIRD-PARTY-CRATES.txt`, the name, version and licence of every Rust library built in.
+What is in the bundle: the program (`Contents/MacOS/naturae-app`; fonts and the brand mark are inside it), the icon, and `Contents/Resources/licenses/` with the project's licence, the licence of each font (Newsreader, Hanken Grotesk, JetBrains Mono, STIX Two Math) `THIRD-PARTY-CRATES.txt`, the name, version and licence of every Rust library built in, and `THIRD-PARTY-LICENSES.txt`, their texts (`tools/package/licences.py`).
 
 Things to know:
 
@@ -90,7 +99,7 @@ Things to know:
 - **The name, identifier and version** in `Packager.toml` are checked against the program's own constants by `crates/naturae-app/tests/packaging.rs`. The identifier does not follow the name: macOS ties the keychain's permission and login items to it.
 - **Two steps are the script's, not cargo-packager's.** Its signing step always asks Apple's timestamp server, and its `.dmg` step arranges the window by scripting Finder; the script signs with `codesign` and packs with `hdiutil` instead, so the disk image has the app and a link to Applications but no arranged background.
 - **The program should not name this computer's folders.** The script replaces the home folder and the checkout in every path the compiler records. Two paths are still inside: `crates/naturae-app/src/fixtures.rs` compiles in where the checkout's light-curve fixture is (for `--screenshot`), which also means that option only works where the program was built.
-- **The list of Rust libraries gives each licence's name, not its text.** A release for other people needs the texts as well.
+- **Some Rust libraries carry no licence file in their package.** `THIRD-PARTY-LICENSES.txt` then has the common text of the licence they name, with their authors, and says so.
 
 To check a package without starting it:
 
@@ -103,7 +112,7 @@ hdiutil attach -readonly -nobrowse target/package/plain/bundle/Naturae-0.1.0-arm
 
 ### The icon
 
-`tools/package/icon.sh` draws it from the brand mark (`crates/naturae-app/assets/mark.svg`, the site's small symbol) with `crates/naturae-app/examples/icon.rs`: the mark at rest, in the night theme's colours, on a rounded square of the night background. It writes `crates/naturae-app/assets/icon/` (`icon.icns`, `icon-1024.png`, and the menu-bar template images `tray-template.png` and `tray-template@2x.png`) and the sheet `docs/design/prototype/icon/preview.png`. Those files are tracked; run the script again after the mark changes and commit the result. The template images are not used yet: the app has no menu-bar icon.
+`tools/package/icon.sh` draws it from the brand mark (`crates/naturae-app/assets/mark.svg`, the site's small symbol) with `crates/naturae-app/examples/icon.rs`: the mark at rest, in the night theme's colours, on a rounded square of the night background. It writes `crates/naturae-app/assets/icon/` (`icon.icns`, `icon-1024.png`, and the menu-bar template images `tray-template.png` and `tray-template@2x.png`) and the sheet `docs/design/prototype/icon/preview.png`. Those files are tracked; run the script again after the mark changes and commit the result. The program carries `tray-template@2x.png` and draws the menu-bar icon's states on it (`tray.rs`).
 
 ## Start at login
 
@@ -124,7 +133,7 @@ On macOS, under `~/Library/Application Support/wiki.Naturae.naturae-transits/`:
 | Folder | What | Whose |
 | --- | --- | --- |
 | `work/` | the star in hand, results not sent yet, downloaded light curves (deleted after each analysis) | shared with the command line; the app writes nothing of its own here |
-| `app/` | `settings.json`, `history.jsonl` | the app's |
+| `app/` | `settings.json`, `history.jsonl`, `saved/` (the pages kept to read offline) | the app's |
 
 The computer's token is in the keychain, service `wiki.naturae.compute`, shared with the command line. The demo build keeps everything in the folders it is given and its token in a file.
 

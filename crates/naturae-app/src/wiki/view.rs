@@ -11,7 +11,7 @@ use crate::app::{App, Message};
 use crate::style::{SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, eyebrow, half, rounded};
-use crate::wiki::{Failure, Msg, Place, home, page, search};
+use crate::wiki::{Failure, Msg, Place, home, page, saved, search};
 
 /// Text of the Read screens starts this far inside their column, so that
 /// the rows of a list, which light up under the pointer, line up with it.
@@ -23,7 +23,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         Place::Home => home::view(app, t),
         Place::Subject(slug) => home::subject(app, slug, t),
         Place::Search => search::view(app, t),
-        Place::Saved => inset(later(place, t)),
+        Place::Saved => saved::view(app, t),
         Place::Page(id) => page::view(app, id, t),
     };
     let mut screen = column![inset(head(app, place, t)), space().height(12)].width(Fill);
@@ -32,6 +32,16 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             .push(inset(
                 text(words::read::not_opened(address))
                     .size(13)
+                    .color(t.accent),
+            ))
+            .push(space().height(10));
+    }
+    if app.reading.saved.failed {
+        screen = screen
+            .push(inset(
+                text(words::saved::FAILED)
+                    .size(13)
+                    .line_height(1.4)
                     .color(t.accent),
             ))
             .push(space().height(10));
@@ -60,7 +70,28 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
 pub fn head<'a>(app: &'a App, place: &Place, t: &'static Tokens) -> El<'a> {
     let history = &app.reading.history;
     let browser: El<'a> = match place {
-        Place::Page(_) => step(words::reader::OPEN_IN_BROWSER, Some(Msg::Browse), t),
+        Place::Page(id) => {
+            let mut steps = row![].spacing(4);
+            // The page itself, once it is there: under its own id, which
+            // an old address may not be.
+            if let Some(doc) = app.reading.reader.doc(id) {
+                let kept = &app.reading.saved;
+                steps = steps.push(if kept.has(&doc.page.id) {
+                    step(
+                        words::saved::UNSAVE,
+                        Some(Msg::Unsave(doc.page.id.clone())),
+                        t,
+                    )
+                } else {
+                    let can = kept.entries.is_some() && !kept.full();
+                    step(words::saved::SAVE, can.then_some(Msg::Save), t)
+                });
+            }
+            steps
+                .push(step(words::reader::COPY_LINK, Some(Msg::CopyLink), t))
+                .push(step(words::reader::OPEN_IN_BROWSER, Some(Msg::Browse), t))
+                .into()
+        }
         _ => space().into(),
     };
     let nested = matches!(place, Place::Page(_) | Place::Subject(_));
@@ -94,7 +125,8 @@ pub fn head<'a>(app: &'a App, place: &Place, t: &'static Tokens) -> El<'a> {
 /// Back or Forward: words only, faint when there is nowhere to go.
 fn step<'a>(label: &'static str, msg: Option<Msg>, t: &'static Tokens) -> El<'a> {
     let can = msg.is_some();
-    button(
+    let press = msg.clone().map(Message::Read);
+    let step = button(
         text(label)
             .size(13)
             .color(if can { t.soft } else { t.faint }),
@@ -107,19 +139,11 @@ fn step<'a>(label: &'static str, msg: Option<Msg>, t: &'static Tokens) -> El<'a>
         text_color: t.soft,
         border: rounded(999.0),
         ..button::Style::default()
-    })
-    .into()
-}
-
-/// A screen that a later version of the app fills.
-fn later<'a>(place: &Place, t: &'static Tokens) -> El<'a> {
-    column![
-        text(words::read_later(place)).size(15).color(t.soft),
-        space().height(4),
-        text(words::LATER).size(13).color(t.faint),
-    ]
-    .max_width(520)
-    .into()
+    });
+    match press {
+        Some(message) => crate::keys::focusable(message, 999.0, t, step),
+        None => step.into(),
+    }
 }
 
 // ----------------------------------------------------------------- pieces
@@ -160,6 +184,7 @@ pub fn scroll<'a>(content: impl Into<El<'a>>, t: &'static Tokens) -> El<'a> {
                 .margin(2),
         ))
         .style(scroll_style(t))
+        .id(crate::keys::MAIN)
         .width(Fill)
         .height(Fill)
         .into()
@@ -226,18 +251,19 @@ pub fn page_row<'a>(
                 .color(t.soft),
         );
     }
-    button(content.width(Fill))
+    let open = Message::Read(Msg::Open(id.to_string()));
+    let page = button(content.width(Fill))
         .width(Fill)
         .padding([8.0, INSET])
-        .on_press(Message::Read(Msg::Open(id.to_string())))
+        .on_press(open.clone())
         .style(move |_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then(|| Background::from(half(t.pill))),
             text_color: t.strong,
             border: rounded(10.0),
             ..button::Style::default()
-        })
-        .into()
+        });
+    crate::keys::focusable(open, 10.0, t, page)
 }
 
 /// The status of a page, in the site's words, as a small tag.

@@ -48,6 +48,8 @@ pub struct Content {
     /// In place of the list, when it is empty.
     pub empty: Option<&'static str>,
     pub rows: Vec<Row>,
+    /// The stars after those of `rows`.
+    pub left: usize,
 }
 
 /// The campaign's title as the site lists it, else its name.
@@ -94,16 +96,18 @@ fn fate(record: &Record) -> String {
 
 /// What the list shows. `account` is the count of stars the account has
 /// searched, as the Now screen's "All time" has it: the site's answer and
-/// what this computer sent since.
+/// what this computer sent since. `most` is how many stars are listed.
 pub fn content(
     history: &History,
     me: Option<&MeResponse>,
     account: Option<u64>,
     offset: UtcOffset,
     demo: bool,
+    most: usize,
 ) -> Content {
     let rows: Vec<Row> = history
         .records()
+        .take(most)
         .map(|record| Row {
             id: record.id,
             tic: record.tic,
@@ -116,6 +120,7 @@ pub fn content(
     Content {
         header: words::history::stars_header(account, demo),
         empty: rows.is_empty().then_some(words::history::STARS_EMPTY),
+        left: history.len() - rows.len(),
         rows,
     }
 }
@@ -156,6 +161,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         model.account_stars(),
         model.offset,
         model.demo,
+        app.rows_shown,
     );
     let mut body = column![
         eyebrow("My stars", t.faint),
@@ -182,7 +188,22 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 body.push(column(content.rows.into_iter().map(|star| star_row(star, t))).spacing(2))
         }
     }
+    if content.left > 0 {
+        body = body.push(more(content.left, t));
+    }
     frame(scroll(clear(body), t))
+}
+
+/// The way to the rows after those shown.
+pub(crate) fn more<'a>(left: usize, t: &'static Tokens) -> El<'a> {
+    container(quiet_button(
+        words::show_more(left),
+        false,
+        Message::ShowMore,
+        t,
+    ))
+    .padding([14, 12])
+    .into()
 }
 
 /// A star of the list; a click opens it.
@@ -204,22 +225,23 @@ fn star_row<'a>(star: Row, t: &'static Tokens) -> El<'a> {
     .align_x(Alignment::End)
     .max_width(280);
     let icon = star_icon::icon(star.look, t);
-    button(
+    let open = Message::OpenStar(star.id);
+    let star = button(
         row![icon, left, right]
             .spacing(14)
             .align_y(Alignment::Center),
     )
     .width(Fill)
     .padding([9, 12])
-    .on_press(Message::OpenStar(star.id))
+    .on_press(open.clone())
     .style(move |_, status| button::Style {
         background: matches!(status, button::Status::Hovered | button::Status::Pressed)
             .then(|| Background::from(half(t.pill))),
         text_color: t.strong,
         border: rounded(10.0),
         ..button::Style::default()
-    })
-    .into()
+    });
+    crate::keys::focusable(open, 10.0, t, star)
 }
 
 // ------------------------------------------------------------ one star
