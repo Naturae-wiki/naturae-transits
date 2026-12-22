@@ -511,6 +511,7 @@ mod tests {
                 phase_locked_corr: None,
                 phase_locked_amplitude: None,
                 flags: vec![],
+                joint_sectors: Vec::new(),
             }),
             dips: dips
                 .iter()

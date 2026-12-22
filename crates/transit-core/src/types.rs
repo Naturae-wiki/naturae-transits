@@ -92,6 +92,15 @@ pub struct Params {
     pub phase_locked_bins: usize,
     /// `PhaseLocked`: fewest bins filled in both parts for the correlation.
     pub phase_locked_min_common_bins: usize,
+    /// Engine 0.6: search each run of consecutive sectors as one curve
+    /// ([`crate::joint`]). Off by default; when off it is absent from the
+    /// JSON, so 0.5 parameters and reports are unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub joint_consecutive: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Which noise factor divides the detection `snr` ([`crate::noise`]).
@@ -154,6 +163,7 @@ impl Default for Params {
             phase_locked_min_cycles: 2.0,
             phase_locked_bins: 10,
             phase_locked_min_common_bins: 6,
+            joint_consecutive: false,
         }
     }
 }
@@ -236,6 +246,11 @@ pub struct PeriodicSignal {
     /// Peak-to-peak of the pooled phase-bin means; `None` as above.
     pub phase_locked_amplitude: Option<f64>,
     pub flags: Vec<Flag>,
+    /// The sectors searched together for this signal (engine 0.6 with
+    /// `joint_consecutive`, [`crate::joint`]); empty, and absent from the
+    /// JSON, for a signal of one sector.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joint_sectors: Vec<u16>,
 }
 
 impl PeriodicSignal {
@@ -333,6 +348,7 @@ mod tests {
             phase_locked_corr: None,
             phase_locked_amplitude: None,
             flags,
+            joint_sectors: Vec::new(),
         }
     }
 
@@ -375,6 +391,13 @@ mod tests {
         assert_eq!(p.phase_locked_min_cycles, 2.0);
         assert_eq!(p.phase_locked_bins, 10);
         assert_eq!(p.phase_locked_min_common_bins, 6);
+        assert!(!p.joint_consecutive);
+        // Off, it is absent from the JSON: 0.5 parameter files and the
+        // params of 0.5 reports and campaigns stay byte for byte the same,
+        // and a 0.5 parameter file still reads.
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("joint"));
+        assert_eq!(serde_json::from_str::<Params>(&json).unwrap(), p);
     }
 
     #[test]

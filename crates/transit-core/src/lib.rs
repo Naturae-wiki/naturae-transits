@@ -20,3 +20,8 @@ pub use types::*;
 
 /// Identifies the algorithm version in every report.
 pub const ALGORITHM: &str = "transit-core 0.5.0";
+
+/// The engine string of a report made with `joint_consecutive` on
+/// (design note `docs/superpowers/specs/2026-12-22-engine-0.6-consecutive-sectors-design.md`).
+/// Not cleared for any campaign: releases and campaigns use [`ALGORITHM`].
+pub const ALGORITHM_JOINT: &str = "transit-core 0.6.0";

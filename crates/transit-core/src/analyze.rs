@@ -190,9 +190,18 @@ pub fn analyze(files: &[&[u8]], p: &Params) -> Result<Report, AnalyzeError> {
         periodic.extend(a.signal);
         variables.extend(a.variable);
     }
+    if p.joint_consecutive {
+        let raws: Vec<SectorData> = sectors.iter().map(|(d, _)| d.clone()).collect();
+        periodic = crate::joint::replace_with_joint(&raws, periodic, p);
+    }
 
     Ok(Report {
-        algorithm: crate::ALGORITHM.to_string(),
+        algorithm: if p.joint_consecutive {
+            crate::ALGORITHM_JOINT
+        } else {
+            crate::ALGORITHM
+        }
+        .to_string(),
         params: p.clone(),
         tic,
         sectors: summaries,
@@ -301,6 +310,32 @@ mod tests {
         let b = nan_file(8, 2);
         let err = analyze(&[&a, &b], &Params::default()).unwrap_err();
         assert_eq!(err, AnalyzeError::MixedStars);
+    }
+
+    #[test]
+    fn joint_consecutive_off_leaves_the_05_report_and_on_names_06() {
+        let nan = nan_file(42, 1);
+        let box_file = sector_file(42, 2, 1325.0, 11, true);
+        let flat = sector_file(42, 3, 1354.0, 12, false);
+        let off = analyze(&[&nan, &box_file, &flat], &Params::default()).unwrap();
+        assert_eq!(off.algorithm, crate::ALGORITHM);
+        assert!(!off.canonical_json().contains("joint"));
+        assert_eq!(off.digest(), SYNTHETIC_DIGEST);
+
+        let p = Params {
+            joint_consecutive: true,
+            ..Params::default()
+        };
+        let on = analyze(&[&nan, &box_file, &flat], &p).unwrap();
+        assert_eq!(on.algorithm, crate::ALGORITHM_JOINT);
+        assert!(on.canonical_json().contains("\"joint_consecutive\":true"));
+        // Sectors 2 and 3 are consecutive: the one signal is theirs together.
+        assert_eq!(on.periodic.len(), 1, "{:?}", on.periodic);
+        assert_eq!(on.periodic[0].joint_sectors, vec![2, 3]);
+        assert!((on.periodic[0].period_days - 3.7).abs() / 3.7 < 0.01);
+        // Dips and variables are still per sector.
+        assert_eq!(on.dips, off.dips);
+        assert_eq!(on.variables, off.variables);
     }
 
     #[test]

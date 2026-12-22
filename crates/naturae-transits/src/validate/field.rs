@@ -749,6 +749,7 @@ mod tests {
             phase_locked_corr: None,
             phase_locked_amplitude: None,
             flags,
+            joint_sectors: Vec::new(),
         }
     }
 
