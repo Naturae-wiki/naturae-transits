@@ -33,6 +33,7 @@ use naturae_client::fetch::{Bucket, Limits};
 use naturae_client::link::{self, AlreadyLinked, PollOutcome};
 use naturae_client::token::{Slot, TokenFile, TokenStore};
 use naturae_client::work::{self, Hooks, Pause, Settings, Stopped, Summary};
+use serde::{Deserialize, Serialize};
 
 mod background;
 mod usage;
@@ -79,7 +80,8 @@ pub struct Config {
 }
 
 /// What one run may use.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
 pub struct Share {
     /// Stars searched at once; brought within `1..=max_jobs(cores)`.
     pub jobs: u32,
@@ -99,7 +101,8 @@ pub struct Share {
 }
 
 /// What the loop is doing now.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, uniffi::Enum)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Phase {
     Idle,
     /// Reading the work folder, asking the site for a star.
@@ -120,7 +123,8 @@ pub enum Phase {
 }
 
 /// Why the last run ended.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, uniffi::Enum)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Ended {
     /// Stopped by the app, or its time or star limit was reached.
     Stopped,
@@ -153,7 +157,8 @@ pub enum Ended {
 }
 
 /// A snapshot of the work, for the screen.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     pub running: bool,
     pub phase: Phase,
@@ -177,7 +182,7 @@ pub struct Status {
 }
 
 /// One line of what the loop did, in the command line's words.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, uniffi::Record)]
 pub struct LogLine {
     pub seq: u64,
     /// Unix seconds.
@@ -186,7 +191,12 @@ pub struct LogLine {
 }
 
 /// Where linking this phone stands.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, uniffi::Enum)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum LinkState {
     Idle,
     /// Asking the site for a code.
@@ -561,6 +571,42 @@ impl Compute {
     pub fn results_waiting(&self) -> u32 {
         link::unsent_results(&self.inner.state_dir) as u32
     }
+}
+
+/// The same calls with JSON in and out, for the React Native module: the
+/// Swift and Kotlin halves pass strings through and TypeScript holds the
+/// types (`modules/naturae-compute/src/types.ts` in the app), so the shape
+/// is written once, here. Keys are camelCase; enums carry a `kind`.
+#[uniffi::export]
+impl Compute {
+    pub fn status_json(&self) -> String {
+        to_json(&self.status())
+    }
+
+    pub fn link_state_json(&self) -> String {
+        to_json(&self.link_state())
+    }
+
+    pub fn log_since_json(&self, seq: u64) -> String {
+        to_json(&self.log_since(seq))
+    }
+
+    pub fn background_json(&self) -> String {
+        to_json(&self.background())
+    }
+
+    pub fn set_background_json(&self, prefs: String) -> Result<(), MobileError> {
+        self.set_background(serde_json::from_str(&prefs).map_err(failed)?)
+    }
+
+    pub fn start_json(&self, share: String) -> Result<(), MobileError> {
+        self.start(serde_json::from_str(&share).map_err(failed)?)
+    }
+}
+
+fn to_json(value: &impl Serialize) -> String {
+    // These types always serialise.
+    serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
 
 impl Inner {

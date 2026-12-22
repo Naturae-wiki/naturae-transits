@@ -299,3 +299,53 @@ fn the_site_hears_the_phone_s_name() {
     assert_eq!(engine(), transit_core::ALGORITHM);
     assert!(max_jobs(8) >= 1 && max_jobs(1) == 1);
 }
+
+#[test]
+fn the_json_calls_speak_camel_case_with_kinds() {
+    let (compute, dir) = compute("json", None);
+    let status: serde_json::Value = serde_json::from_str(&compute.status_json()).unwrap();
+    assert_eq!(status["phase"]["kind"], "idle");
+    assert_eq!(status["todayBytes"], 0);
+    assert!(status["ended"].is_null());
+    let link: serde_json::Value = serde_json::from_str(&compute.link_state_json()).unwrap();
+    assert_eq!(link["kind"], "idle");
+    assert_eq!(compute.log_since_json(0), "[]");
+    let code = serde_json::to_value(LinkState::Code {
+        user_code: "ABCD-1234".into(),
+        page: "p".into(),
+        page_with_code: "q".into(),
+        expires_in_seconds: 600,
+    })
+    .unwrap();
+    assert_eq!(code["kind"], "code");
+    assert_eq!(code["userCode"], "ABCD-1234");
+    assert_eq!(code["expiresInSeconds"], 600);
+    let ended = serde_json::to_value(Ended::UpdateRequired {
+        message: "m".into(),
+    })
+    .unwrap();
+    assert_eq!(ended["kind"], "updateRequired");
+    let waiting = serde_json::to_value(Phase::Waiting { seconds: 30 }).unwrap();
+    assert_eq!(
+        waiting,
+        serde_json::json!({"kind": "waiting", "seconds": 30})
+    );
+    compute
+        .set_background_json(r#"{"enabled":true,"jobs":2,"maxMbps":null,"dailyBytes":5}"#.into())
+        .unwrap();
+    let prefs: serde_json::Value = serde_json::from_str(&compute.background_json()).unwrap();
+    assert_eq!(prefs["enabled"], true);
+    assert_eq!(prefs["dailyBytes"], 5);
+    assert!(matches!(
+        compute.start_json("{not json".into()),
+        Err(MobileError::Failed { .. })
+    ));
+    assert_eq!(
+        compute.start_json(
+            r#"{"jobs":1,"maxMbps":null,"maxSeconds":null,"maxStars":null,"dailyBytes":null,"noWait":false}"#
+                .into()
+        ),
+        Err(MobileError::NotLinked)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

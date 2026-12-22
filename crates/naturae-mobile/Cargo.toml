@@ -27,12 +27,16 @@ uniffi = "=0.31"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The entry point of the Android background job (a WorkManager worker in
-# Kotlin), called through JNI with no generated bindings.
-[target.'cfg(target_os = "android")'.dependencies]
-jni-sys = "0.4.1"
+# Writes the Kotlin and Swift bindings from the built library:
+# `cargo run -p naturae-mobile --features bindgen --bin uniffi-bindgen -- generate ...`
+# (see the app's modules/naturae-compute/scripts).
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
 
 [features]
+bindgen = ["uniffi/cli"]
 # The demo and end-to-end build: `Config.server` and `Config.bucket` may name a
 # loopback site and bucket. A build without it always uses naturae.wiki and
 # the public TESS bucket.
