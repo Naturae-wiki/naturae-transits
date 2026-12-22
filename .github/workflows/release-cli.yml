@@ -28,8 +28,9 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, features: "--no-default-features" }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, features: "--no-default-features" }
-          - { target: aarch64-apple-darwin, os: macos-latest, features: "" }
-          - { target: x86_64-apple-darwin, os: macos-latest, features: "" }
+          # Both on Intel (see ci.yml); the Apple silicon build is cross-compiled.
+          - { target: aarch64-apple-darwin, os: macos-15-intel, features: "" }
+          - { target: x86_64-apple-darwin, os: macos-15-intel, features: "" }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, features: "" }
     runs-on: ${{ matrix.os }}
     env:
@@ -44,7 +45,7 @@ jobs:
         shell: bash
         run: cargo build --release --locked -p naturae-transits --bin naturae --target ${{ matrix.target }} ${{ matrix.features }}
       - name: Check it starts
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'aarch64-apple-darwin'
         shell: bash
         run: ./target/${{ matrix.target }}/release/naturae --version
       - name: Package

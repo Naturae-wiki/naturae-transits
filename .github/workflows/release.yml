@@ -25,12 +25,12 @@ jobs:
     strategy:
       matrix:
         include:
+          # Both on Intel (see ci.yml); the Apple silicon build is cross-compiled.
           - name: macos-aarch64
-            os: macos-latest
+            os: macos-15-intel
             target: aarch64-apple-darwin
-          # Cross-compiled on Apple silicon.
           - name: macos-x86_64
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
           - name: windows-x86_64
             os: windows-latest
