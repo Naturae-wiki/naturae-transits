@@ -1,0 +1,4 @@
+base: periodic signals 5 (4 likely binaries, 1 without a flag); dips 13 on 4 stars (3 not matching a periodic signal); variable labels 3 (information); nothing reported 90 (39 excluded for noise factor > 2.0); quiet 51
+snr65: periodic signals 11 (7 likely binaries, 4 without a flag); dips 13 on 4 stars (3 not matching a periodic signal); variable labels 3 (information); nothing reported 84 (35 excluded for noise factor > 2.0); quiet 49
+dur15: periodic signals 5 (4 likely binaries, 1 without a flag); dips 13 on 4 stars (3 not matching a periodic signal); variable labels 3 (information); nothing reported 90 (39 excluded for noise factor > 2.0); quiet 51
+snr65dur15: periodic signals 11 (7 likely binaries, 4 without a flag); dips 13 on 4 stars (3 not matching a periodic signal); variable labels 3 (information); nothing reported 84 (35 excluded for noise factor > 2.0); quiet 49
