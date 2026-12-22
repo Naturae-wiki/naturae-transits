@@ -34,7 +34,10 @@ use naturae_client::link::{self, AlreadyLinked, PollOutcome};
 use naturae_client::token::{Slot, TokenFile, TokenStore};
 use naturae_client::work::{self, Hooks, Pause, Settings, Stopped, Summary};
 
+mod background;
 mod usage;
+
+pub use background::{BackgroundOutcome, BackgroundPrefs, run_in_background, stop_background};
 
 uniffi::setup_scaffolding!();
 
@@ -245,8 +248,12 @@ fn failed(e: impl std::fmt::Display) -> MobileError {
 /// it once and shares it between the screen and the background job.
 #[derive(uniffi::Object)]
 pub struct Compute {
+    app_dir: PathBuf,
     inner: Arc<Inner>,
 }
+
+/// See [`Compute::shared`].
+static SHARED: Mutex<Option<Arc<Compute>>> = Mutex::new(None);
 
 struct Inner {
     server: String,
@@ -284,6 +291,7 @@ impl Compute {
         let usage = app_dir.join("usage.json");
         let today_bytes = usage::today(&usage).bytes;
         Ok(Arc::new(Self {
+            app_dir: app_dir.clone(),
             inner: Arc::new(Inner {
                 server,
                 bucket,
@@ -312,6 +320,33 @@ impl Compute {
                 link_cancel: Mutex::new(None),
             }),
         }))
+    }
+
+    /// The one `Compute` of this process for `config.app_dir`: the screen
+    /// and the background job get the same object, so they never run two
+    /// loops on one work folder. A `config` naming another folder replaces
+    /// it (only tests do that).
+    #[uniffi::constructor]
+    pub fn shared(config: Config) -> Result<Arc<Self>, MobileError> {
+        let mut shared = lock(&SHARED);
+        if let Some(compute) = shared.as_ref()
+            && compute.app_dir.as_os_str() == config.app_dir.as_str()
+        {
+            return Ok(Arc::clone(compute));
+        }
+        let compute = Self::new(config)?;
+        *shared = Some(Arc::clone(&compute));
+        Ok(compute)
+    }
+
+    /// What the background job may use; it reads them at each start.
+    pub fn background(&self) -> BackgroundPrefs {
+        background::read_prefs(&self.app_dir)
+    }
+
+    /// Saves what the background job may use.
+    pub fn set_background(&self, prefs: BackgroundPrefs) -> Result<(), MobileError> {
+        background::write_prefs(&self.app_dir, &prefs).map_err(failed)
     }
 
     /// Whether this phone holds a token.

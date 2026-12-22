@@ -2574,6 +2574,7 @@ name = "naturae-mobile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jni-sys 0.4.1",
  "libc",
  "naturae-client",
  "serde",
