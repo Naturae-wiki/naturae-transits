@@ -2592,6 +2592,7 @@ dependencies = [
  "clap",
  "libc",
  "naturae-client",
+ "naturae-mobile",
  "naturae-wiki",
  "rayon",
  "serde",

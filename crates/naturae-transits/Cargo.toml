@@ -17,6 +17,9 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 # The volunteer client (link, token, API, fetcher, work loop). Its features
 # are this crate's own, passed on below.
 naturae-client = { version = "0.1.0", path = "../naturae-client", default-features = false }
+# Only in the e2e build: the phone app's library, driven by its scenario in
+# tests/e2e.rs against the same local site. Never in a build people get.
+naturae-mobile = { version = "0.1.0", path = "../naturae-mobile", optional = true }
 # The wiki's reading client and its HTML reader (the desktop app's).
 naturae-wiki = { version = "0.1.0", path = "../naturae-wiki" }
 rayon = "1.12.0"
@@ -49,4 +52,5 @@ default = ["keychain"]
 keychain = ["naturae-client/keychain"]
 # The end-to-end build: the hidden `--server` and `--bucket` options, the
 # local bucket and the e2e keychain service (tests/keychain_service.rs).
-e2e = ["naturae-client/e2e"]
+# It also brings the phone's library, for its scenario in tests/e2e.rs.
+e2e = ["naturae-client/e2e", "dep:naturae-mobile", "naturae-mobile/e2e"]
