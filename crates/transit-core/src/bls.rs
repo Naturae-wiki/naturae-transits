@@ -296,12 +296,18 @@ struct Scan {
 /// Across periods ties keep the shorter (earlier) period.
 fn scan(d: &Weighted, p: &Params) -> Option<Scan> {
     let t_last = *d.time.last()?;
+    let t_first = *d.time.first()?;
+    scan_grid(d, p, &period_grid(t_last - t_first, p))
+}
+
+/// [`scan`] over a given grid of trial periods (prototype of the joint
+/// multi-sector search, [`crate::joint`]).
+fn scan_grid(d: &Weighted, p: &Params, grid: &[f64]) -> Option<Scan> {
     let (t_first, mut folder) = Folder::new(d, p)?;
-    let grid = period_grid(t_last - t_first, p);
     let mut scores: Vec<f64> = Vec::with_capacity(grid.len());
     let mut best: Option<Found> = None;
     let mut per_duration: Vec<Option<Found>> = vec![None; p.duration_bins.len()];
-    for &period in &grid {
+    for &period in grid {
         let Some(nb_f) = folder.fold(period, &p.duration_bins) else {
             continue;
         };
@@ -477,6 +483,25 @@ pub fn search_both(lc: &LightCurve, p: &Params) -> Searches {
         return none;
     };
     let Some(scan) = scan(&d, p) else {
+        return none;
+    };
+    Searches {
+        white: scan.best.map(|f| scan.peak(f)),
+        noise_aware: noise_aware_of(&d, &scan, p),
+    }
+}
+
+/// [`search_both`] over a given grid of trial periods instead of
+/// [`period_grid`] (prototype of the joint multi-sector search).
+pub fn search_both_grid(lc: &LightCurve, p: &Params, grid: &[f64]) -> Searches {
+    let none = Searches {
+        white: None,
+        noise_aware: None,
+    };
+    let Some(d) = weighted(lc) else {
+        return none;
+    };
+    let Some(scan) = scan_grid(&d, p, grid) else {
         return none;
     };
     Searches {

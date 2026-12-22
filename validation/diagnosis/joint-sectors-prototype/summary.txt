@@ -1,0 +1,18 @@
+stars 49 pairs Counter({(14, 40): 28, (1, 27): 20, (25, 40): 1})
+quiet in all sectors 22
+inject 300 ppm 7 d: single 6/22 joint 12/22
+inject 300 ppm 12 d: single 2/22 joint 8/22
+inject 500 ppm 7 d: single 16/22 joint 20/22
+inject 500 ppm 12 d: single 10/22 joint 15/22
+500 ppm 7+12: single 26/44 (59%) joint 35/44 (80%)
+uninjected: single-sector periodic signals 5 (unflagged 1) over 98 star-sectors; joint 8 (unflagged 2) over 49 stars
+   7854182 [25, 40] single: [(0.866, True), (0.866, True)] joint: (0.866, True, '[SecondaryEclipse, TooDeep, NearGaps]')
+   7849727 [14, 40] single: [(0.993, True), (0.994, True)] joint: (0.9933, True, '[SecondaryEclipse, TooDeep, NearGaps]')
+   7679229 [14, 40] single: [None, None] joint: (14.5854, False, '[NearGaps]')
+   7720786 [14, 40] single: [None, None] joint: (13.9853, False, '[NearGaps]')
+   25132314 [1, 27] single: [None, None] joint: (1.0497, True, '[SecondaryEclipse, NearGaps]')
+   25117273 [1, 27] single: [None, None] joint: (0.6508, True, '[SecondaryEclipse, VShaped, NearGaps]')
+   24706359 [1, 27] single: [None, None] joint: (0.7467, True, '[SecondaryEclipse, NearGaps]')
+   24694579 [1, 27] single: [None, (9.415, False)] joint: None
+   10224317 [14, 40] single: [None, None] joint: (0.6243, True, '[SecondaryEclipse, NearGaps]')
+time per star, joint: median 205 s, max 289 s; one sector alone: median 5.0 s
