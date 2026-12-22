@@ -424,6 +424,24 @@ naturae campaign upload my-public-campaign.json --confirm-public
 
 From then on the campaign is in the public statistics (section 4). A signal is still not a planet.
 
+#### The first public campaign, ready: `tess-s80-bright-1`
+
+The file is built and checked, and **not uploaded**: `campaigns/tess-s80-bright/tess-s80-bright.json`. 200 bright stars of sector 80 that are not in the TOI table, chosen by a method written before the list was built (`campaigns/tess-s80-bright/README.md`). Engine `transit-core 0.5.0`, `"experimental": false`, `copies` 2, `verify_permille` 100, `deadline_hours` 48. Every star has its sector-80 2-minute light curve in the bucket: each one was downloaded and read when the list was made.
+
+The steps, in this order, once the owner has decided to open stage 4:
+
+1. Read `campaigns/tess-s80-bright/README.md`, then the head of the file: `jq '{name, engine, experimental, copies, verify_permille, deadline_hours, stars: (.tasks | length)}' campaigns/tess-s80-bright/tess-s80-bright.json` must show `tess-s80-bright-1`, `transit-core 0.5.0`, `false`, `2`, `100`, `48`, `200`.
+2. On the server, add `NATURAE_COMPUTE_CLEARED_ENGINES=transit-core 0.5.0` to the site's settings file, restart as in section 1 ("Restart, then read the log") and do the checks after every restart. Leave `NATURAE_COMPUTE_ACCOUNTS` as it is unless you also want to open to every signed-in account.
+3. On the verifier's computer, with a program of engine `transit-core 0.5.0`, from the repository's folder:
+
+   ```bash
+   naturae campaign upload campaigns/tess-s80-bright/tess-s80-bright.json --confirm-public
+   ```
+
+4. Watch the first results with the queries of section 5. If something is wrong, `naturae campaign pause tess-s80-bright-1` (not `close`, which is final).
+
+When the agreed results are in, compare them with the records made when the list was built (`campaigns/tess-s80-bright/records.json`): a star whose agreed result differs from its record is a reproducibility problem to look into.
+
 Before stage 4 every campaign is experimental, and every signal is shown only to its finder as "experimental engine, not a candidate".
 
 ## 7. Problems, and what to do
