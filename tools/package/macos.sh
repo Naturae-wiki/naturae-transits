@@ -8,7 +8,7 @@
 #
 # It redraws the icon (icon.sh), builds the release program, lets
 # cargo-packager assemble the `.app` from crates/naturae-app/Packager.toml,
-# adds the list of the Rust libraries built in, signs the bundle ad hoc
+# adds the list of the Rust libraries built in and their licence texts, signs the bundle ad hoc
 # (`codesign -s -`: no identity, valid on this computer only), checks the
 # signature, packs a `.dmg` with hdiutil and prints the two paths.
 #
@@ -20,7 +20,7 @@
 #
 # Needs: cargo, cargo-packager 0.11.8
 # (`cargo install cargo-packager --locked --version 0.11.8`), and macOS's
-# codesign, hdiutil, iconutil and plutil.
+# codesign, hdiutil, iconutil, plutil and python3.
 #
 # Two things are done here and not by cargo-packager: its signing step
 # always asks Apple's timestamp server, and its `.dmg` step lays the window
@@ -42,7 +42,7 @@ config=$root/crates/naturae-app/Packager.toml
 target=$root/target/package/$variant
 out=$target/bundle
 
-for tool in cargo codesign hdiutil iconutil plutil; do
+for tool in cargo codesign hdiutil iconutil plutil python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "error: $tool is needed" >&2
         exit 1
@@ -102,6 +102,9 @@ plist=$app/Contents/Info.plist
 (cd "$root" && CARGO_TARGET_DIR=$target cargo tree --locked -p naturae-app \
     ${features:+--features "$features"} -e normal --prefix none --format '{p}  {l}') |
     sed -E 's/ \([^)]*\)//g' | sort -u >"$app/Contents/Resources/licenses/THIRD-PARTY-CRATES.txt"
+# And the texts themselves, which most of those licences ask to pass on.
+(cd "$root" && python3 tools/package/licences.py \
+    "$app/Contents/Resources/licenses/THIRD-PARTY-LICENSES.txt" ${features:+--features "$features"})
 
 dmg_name=$name
 if [ "$variant" = test-site ]; then

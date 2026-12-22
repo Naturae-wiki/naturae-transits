@@ -315,6 +315,7 @@ fn live_read(args: &Args, offset: UtcOffset) -> Option<Result<Start, String>> {
         screen: naturae_app::app::Screen::Now,
         records: Vec::new(),
         open: None,
+        layout: naturae_app::settings::Layout::default(),
         panel: None,
     }))
 }

@@ -6,7 +6,8 @@
 //! Forward to a page held for more than a minute), and the figures of that
 //! page. Never a page a link points to before it is clicked. A page that
 //! came is held for the session ([`Reader`], the last [`PAGES_KEPT`]);
-//! nothing is written to disk in this version.
+//! nothing is written to disk but the pages the person saves
+//! ([`crate::wiki::saved`]).
 //!
 //! The view model is made once when a page arrives ([`Doc`]): its blocks
 //! as [`Part`]s, each run of text a [`Content`]. Links are classified by
@@ -464,6 +465,36 @@ impl Reader {
                 .any(|figure| matches!(figure, Figure::Loading))
     }
 
+    /// A page the person had saved, read from this computer: shown until
+    /// the site answers, and when it does not. A page already there stays.
+    pub fn kept(&mut self, id: &str, opened: super::saved::Opened) {
+        let super::saved::Opened { arrived, figures } = opened;
+        if self.doc(id).is_some() {
+            return;
+        }
+        for (tex, display, done) in &arrived.formulas {
+            if self.pictures.get(tex, *display).is_none() {
+                self.pictures.insert(tex, *display, done.clone());
+            }
+        }
+        let doc = Doc::new(
+            arrived.page.clone(),
+            arrived.blocks.as_deref(),
+            &self.pictures,
+        );
+        let known = |figure: Option<&Figure>| matches!(figure, Some(Figure::Ready(_)));
+        for (src, figure) in figures {
+            if !known(self.figures.get(&src)) {
+                self.figures.insert(src, figure);
+            }
+        }
+        // One that was not kept is asked for with the page, if it can be.
+        for src in &doc.figures {
+            self.figures.entry(src.clone()).or_insert(Figure::Missing);
+        }
+        self.pages.entry(id.to_string()).or_default().value = Some(Some(doc));
+    }
+
     /// The answer for the page opened as `id` came. Gives the figures to
     /// ask the site for: those of the page not asked yet, and those that
     /// could not be had before.
@@ -706,7 +737,21 @@ pub fn view<'a>(app: &'a App, id: &'a str, t: &'static Tokens) -> El<'a> {
     let reader = &app.reading.reader;
     let entry = reader.pages.get(id);
     match entry.and_then(|entry| entry.value.as_ref()) {
-        Some(Some(doc)) => page(reader, doc, t),
+        Some(Some(doc)) => match entry.and_then(|entry| entry.failure) {
+            // What came before, or was saved, is read all the same.
+            Some(failure) => column![
+                inset(
+                    text(crate::text::saved::shown_anyway(failure, app.model.demo))
+                        .size(13)
+                        .line_height(1.4)
+                        .color(t.soft)
+                ),
+                space().height(8),
+                page(reader, doc, t),
+            ]
+            .into(),
+            None => page(reader, doc, t),
+        },
         Some(None) => inset(text(words::NOT_FOUND).size(15).color(t.soft)),
         None => match entry.and_then(|entry| entry.failure) {
             Some(failure) => failure_note(failure, false, app.model.demo, t),
@@ -718,9 +763,10 @@ pub fn view<'a>(app: &'a App, id: &'a str, t: &'static Tokens) -> El<'a> {
 /// A link that leaves the wiki: where it goes, before it is followed.
 pub fn outside_note<'a>(host: &str, t: &'static Tokens) -> El<'a> {
     let choice = |label: &'static str, open: bool| {
-        button(text(label).size(13).color(t.strong))
+        let press = read(Msg::Outside(open));
+        let choice = button(text(label).size(13).color(t.strong))
             .padding([5, 12])
-            .on_press(read(Msg::Outside(open)))
+            .on_press(press.clone())
             .style(move |_, status| button::Style {
                 background: Some(Background::from(
                     if matches!(status, button::Status::Hovered | button::Status::Pressed) {
@@ -732,7 +778,8 @@ pub fn outside_note<'a>(host: &str, t: &'static Tokens) -> El<'a> {
                 text_color: t.strong,
                 border: rounded(999.0),
                 ..button::Style::default()
-            })
+            });
+        crate::keys::focusable(press, 999.0, t, choice)
     };
     row![
         text(words::leaves(host)).size(13).color(t.soft).width(Fill),
@@ -756,12 +803,14 @@ fn page<'a>(reader: &'a Reader, doc: &'a Doc, t: &'static Tokens) -> El<'a> {
     // the subject's list.
     let mut crumbs: Vec<El<'a>> = Vec::new();
     if let Some(subject) = &p.subject {
-        crumbs.push(
+        crumbs.push(crate::keys::focusable(
+            read(Msg::Go(Place::Subject(subject.slug.clone()))),
+            4.0,
+            t,
             mouse_area(eyebrow(&subject.name, t.accent))
                 .on_press(read(Msg::Go(Place::Subject(subject.slug.clone()))))
-                .interaction(iced::mouse::Interaction::Pointer)
-                .into(),
-        );
+                .interaction(iced::mouse::Interaction::Pointer),
+        ));
     }
     for crumb in &p.crumbs {
         if !crumbs.is_empty() {
@@ -859,11 +908,14 @@ fn line<'a>(t: &'static Tokens) -> El<'a> {
 fn related_list<'a>(name: &'static str, pages: &'a [PageRef], t: &'static Tokens) -> El<'a> {
     let mut list = column![eyebrow(name, t.faint), space().height(2)].spacing(8);
     for page in pages {
-        list = list.push(
+        list = list.push(crate::keys::focusable(
+            read(Msg::Open(page.id.clone())),
+            4.0,
+            t,
             mouse_area(text(&page.title).font(SERIF).size(19).color(t.accent))
                 .on_press(read(Msg::Open(page.id.clone())))
                 .interaction(iced::mouse::Interaction::Pointer),
-        );
+        ));
     }
     container(list).width(Fill).into()
 }
@@ -1223,7 +1275,10 @@ pub fn contents_list<'a>(doc: &'a Doc, t: &'static Tokens) -> Option<El<'a>> {
     .spacing(1);
     for entry in &doc.contents {
         let left = if entry.level > 2 { 24.0 } else { 12.0 };
-        list = list.push(
+        list = list.push(crate::keys::focusable(
+            read(Msg::Anchor(entry.id.clone())),
+            10.0,
+            t,
             button(
                 text(&entry.text)
                     .size(13)
@@ -1246,7 +1301,7 @@ pub fn contents_list<'a>(doc: &'a Doc, t: &'static Tokens) -> Option<El<'a>> {
                 border: rounded(10.0),
                 ..button::Style::default()
             }),
-        );
+        ));
     }
     Some(list.width(Length::Fill).into())
 }

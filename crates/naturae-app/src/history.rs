@@ -20,6 +20,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use naturae_client::events::{DropCause, Event, GiveBackCause, ReceiptKind};
+use naturae_client::searches;
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime, UtcOffset};
 use transit_core::{Flag, Report};
@@ -119,6 +120,11 @@ pub struct SectorPreview {
 pub struct Record {
     pub id: Uuid,
     pub tic: u64,
+    /// The search the star was for (`naturae_client::searches`, by its
+    /// id). `None`: a record from before there could be more than one, so
+    /// the search of TESS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
     /// The campaign's name, as the site sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub campaign: Option<String>,
@@ -188,6 +194,7 @@ impl Record {
         Self {
             id,
             tic,
+            search: None,
             campaign: None,
             sectors: Vec::new(),
             claimed_at: None,
@@ -213,6 +220,7 @@ impl Record {
                 *old = new;
             }
         }
+        put(&mut self.search, later.search);
         put(&mut self.campaign, later.campaign);
         if !later.sectors.is_empty() {
             self.sectors = later.sectors;
@@ -314,6 +322,7 @@ pub fn preview_of(curves: &StarCurves) -> Vec<SectorPreview> {
 #[derive(Debug, Clone)]
 struct Pending {
     id: Uuid,
+    search: Option<String>,
     campaign: Option<String>,
     sectors: Vec<u16>,
     claimed_at: Option<OffsetDateTime>,
@@ -512,6 +521,7 @@ impl History {
         match event {
             Event::Claimed { id, task, .. } => {
                 let star = self.pending(*id);
+                star.search = searches::of_family(&task.engine).map(|s| s.id.to_string());
                 star.campaign = Some(task.campaign.clone());
                 star.sectors = task.sectors.clone();
                 star.claimed_at = Some(at);
@@ -535,7 +545,7 @@ impl History {
                 experimental,
                 ..
             } => {
-                let report: Option<Report> = serde_json::from_str(report).ok();
+                let report: Option<Report> = crate::searches::tess_report(report);
                 let mut line = self.claimed(*id, *tic);
                 if line.sectors.is_empty() {
                     line.sectors = report
@@ -679,6 +689,7 @@ impl History {
     fn claimed(&self, id: Uuid, tic: u64) -> Record {
         let mut line = Record::new(id, tic);
         if let Some(star) = self.pending.iter().find(|p| p.id == id) {
+            line.search = star.search.clone();
             line.campaign = star.campaign.clone();
             line.sectors = star.sectors.clone();
             line.claimed_at = star.claimed_at;
@@ -697,6 +708,7 @@ impl History {
         }
         self.pending.push(Pending {
             id,
+            search: None,
             campaign: None,
             sectors: Vec::new(),
             claimed_at: None,

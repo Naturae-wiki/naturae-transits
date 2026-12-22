@@ -41,7 +41,6 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// `1 star`, `2 stars`.
 /// A size in round words: "0 MB", "38 MB", "500 MB", "1.2 GB".
 pub fn megabytes(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
@@ -59,6 +58,7 @@ pub fn megabytes(bytes: u64) -> String {
     }
 }
 
+/// `1 star`, `2 stars`.
 pub fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -203,7 +203,7 @@ pub fn status_detail(model: &Model) -> Option<String> {
         // The loop's text speaks of the command line; the app's own words.
         Status::UpdateNeeded(_) => Some(format!(
             "This version of {PRODUCT_NAME} searches with {}.",
-            transit_core::ALGORITHM
+            naturae_client::searches::engines()
         )),
         Status::Error(text) => Some(text.clone()),
         Status::SlowedDown { .. } => Some(format!(
@@ -681,8 +681,84 @@ pub fn day_time(at: OffsetDateTime, offset: UtcOffset) -> String {
     )
 }
 
-/// The words of My stars and of Signals: what this computer's history
-/// holds.
+/// The words for each search of `crate::searches`.
+pub mod searches {
+    pub const TESS_NAME: &str = "Dips in starlight, from TESS";
+    pub const TESS_WHAT: &str = "Looks for small dips that repeat in the brightness of stars, \
+                                 as measured by the TESS space telescope.";
+}
+
+/// Under a long list: the button for the rows after those shown.
+pub fn show_more(left: usize) -> String {
+    format!("Show more ({} left)", thousands(left as u64))
+}
+
+/// The simple view of the Now screen.
+pub mod simple {
+    use crate::model::Status;
+
+    /// Followed by the star in hand.
+    pub const LOOKING_AT: &str = "Now this computer is looking at ";
+
+    /// The heading when no star is in hand. The sentence under it says why.
+    pub fn heading(status: &Status) -> &'static str {
+        match status {
+            Status::Starting | Status::Working => "This computer is about to look at a star.",
+            Status::Pausing
+            | Status::Paused
+            | Status::Rule(_)
+            | Status::DailyLimit { .. }
+            | Status::ComputeOff => "This computer is resting.",
+            Status::WaitingForStar { .. }
+            | Status::Offline { .. }
+            | Status::SlowedDown { .. }
+            | Status::Held { .. } => "This computer is waiting for a star.",
+            _ => "This computer is not looking at stars.",
+        }
+    }
+
+    /// What the search does, with the days of the star in hand once its
+    /// measurements are here.
+    pub fn reads(days: Option<f64>) -> String {
+        let what = match days {
+            Some(days) => format!("{days:.1} days of brightness"),
+            None => "the brightness".into(),
+        };
+        format!(
+            "It reads {what} measured by the TESS telescope, and looks for small dips that \
+             come back at a steady pace."
+        )
+    }
+
+    /// "Brightness of TIC 261136679 in sector 1. The marks show where a
+    /// 6.27-day pattern would dip."
+    pub fn caption(tic: u64, sector: Option<u16>, period_days: Option<f64>) -> String {
+        let mut line = format!("Last searched: the brightness of TIC {tic}");
+        if let Some(sector) = sector {
+            line.push_str(&format!(" in sector {sector}"));
+        }
+        line.push('.');
+        if let Some(days) = period_days {
+            line.push_str(&format!(
+                " The marks show where a {days:.2}-day pattern would dip."
+            ));
+        }
+        line
+    }
+
+    pub const CONTRIBUTION: &str = "Your contribution";
+    pub const TODAY: &str = "sent by this computer today";
+    pub const ALL_ACCOUNT: &str = "stars searched by your account";
+    pub const ALL_HERE: &str = "stars searched here since the app opened";
+    pub const EARLIER: &str = "Earlier today";
+    pub const EARLIER_NONE: &str = "No star finished today yet.";
+
+    /// The button to the account's page.
+    pub fn open_on(demo: bool) -> String {
+        format!("Open on {}", super::site(demo))
+    }
+}
+
 /// "This computer".
 pub mod computer {
     use time::{Duration, OffsetDateTime, UtcOffset};
@@ -690,7 +766,7 @@ pub mod computer {
 
     use super::{MONTHS, megabytes, plural};
     use crate::rules::Thermal;
-    use crate::settings::Appearance;
+    use crate::settings::{Appearance, Layout};
 
     pub const ABOUT: &str = "How much of this computer the work may use. Every choice here \
                              is kept on this computer only.";
@@ -923,6 +999,26 @@ pub mod computer {
         }
     }
 
+    pub const SEARCHES: &str = "Searches";
+    /// Beside a search this computer takes part in.
+    pub const SEARCH_ON: &str = "on";
+
+    pub const LAYOUT: &str = "The Now screen";
+
+    pub fn layout(l: Layout) -> &'static str {
+        match l {
+            Layout::Observatory => "Full",
+            Layout::Simple => "Simple",
+        }
+    }
+
+    pub fn layout_note(l: Layout) -> &'static str {
+        match l {
+            Layout::Observatory => "Every number of the last star, with its chart.",
+            Layout::Simple => "What this computer is doing, in plain sentences.",
+        }
+    }
+
     pub fn appearance(a: Appearance) -> &'static str {
         match a {
             Appearance::System => "Follow the system",
@@ -987,6 +1083,8 @@ pub mod computer {
                                    under the SIL Open Font License 1.1";
 }
 
+/// The words of My stars and of Signals: what this computer's history
+/// holds.
 pub mod history {
     use naturae_client::events::{DropCause, GiveBackCause};
 
@@ -1201,17 +1299,40 @@ pub fn place(place: &Place) -> &'static str {
 pub const BACK: &str = "Back";
 pub const FORWARD: &str = "Forward";
 
-/// What a Read screen that a later version fills will hold.
-pub fn read_later(place: &Place) -> &'static str {
-    match place {
-        Place::Home | Place::Subject(_) => "The subjects of the wiki and its most read pages.",
-        Place::Search => "Search the pages of the wiki.",
-        Place::Saved => "The pages you keep to read offline, and your saved papers.",
-        Place::Page(_) => "A page of the wiki.",
+/// The pages kept on this computer.
+pub mod saved {
+    use time::{OffsetDateTime, UtcOffset};
+
+    use super::site_first;
+    use crate::wiki::Failure;
+
+    pub const ABOUT: &str = "Pages of the wiki kept on this computer, to read without a \
+                             network. Each is brought up to date when you read it online.";
+    pub const EMPTY: &str = "No page yet. Open a page and choose Save to keep it here.";
+    pub const SAVE: &str = "Save";
+    /// On the page itself, where it takes the place of "Save".
+    pub const UNSAVE: &str = "Remove from Saved";
+    /// Beside a page of the list.
+    pub const REMOVE: &str = "Remove";
+    pub const FAILED: &str = "The saved pages could not be written on this computer. The disk \
+                              may be full.";
+
+    /// "saved 22 Dec 2026, 10:49".
+    pub fn on(at: OffsetDateTime, offset: UtcOffset) -> String {
+        format!("saved {}", super::day_time(at, offset))
+    }
+
+    /// Over a page that is shown although the site gave no new answer.
+    pub fn shown_anyway(failure: Failure, demo: bool) -> String {
+        let site = site_first(demo);
+        match failure {
+            Failure::Offline => {
+                format!("{site} cannot be reached. This is the page as it was last read.")
+            }
+            _ => format!("{site} gave no new answer. This is the page as it was last read."),
+        }
     }
 }
-
-pub const LATER: &str = "This screen comes in a later version of the app.";
 
 /// The words of the Read screens.
 pub mod read {
@@ -1229,13 +1350,9 @@ pub mod read {
         "Type a word or a name. Results come as you type; Enter opens the first.";
     pub const SEARCHING: &str = "Searching…";
 
-    /// Under "Most read": what the list counts, and that a page opens in
-    /// the browser in this version.
+    /// Under "Most read": what the list counts.
     pub fn most_read_about(demo: bool) -> String {
-        format!(
-            "The pages read most on {} in the last 30 days. A page opens in your browser.",
-            site(demo)
-        )
+        format!("The pages read most on {} in the last 30 days.", site(demo))
     }
 
     /// "10 pages", "1 page", "No pages yet".
@@ -1301,6 +1418,7 @@ pub mod reader {
 
     /// The page on screen, on the website.
     pub const OPEN_IN_BROWSER: &str = "Open in browser";
+    pub const COPY_LINK: &str = "Copy link";
     /// The answer to a link that leaves the wiki, beside the one above.
     pub const STAY: &str = "Stay here";
     /// Above the headings of the page, in the side bar.

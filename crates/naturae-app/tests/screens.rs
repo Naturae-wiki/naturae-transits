@@ -20,7 +20,7 @@ use naturae_app::style::Mode;
 
 /// The computing states with a picture: the plan's list, by the names of
 /// `fixtures::STATES`.
-const COMPUTE: [&str; 19] = [
+const COMPUTE: [&str; 22] = [
     "not-connected",
     "connect-code",
     "first-star",
@@ -32,6 +32,9 @@ const COMPUTE: [&str; 19] = [
     "compute-off",
     "update-needed",
     "disconnected",
+    "simple",
+    "simple-first",
+    "simple-paused",
     "my-stars-empty",
     "my-stars",
     "my-star",
@@ -43,15 +46,17 @@ const COMPUTE: [&str; 19] = [
 ];
 
 /// The Read screens (W5).
-const READ: [&str; 4] = [
+const READ: [&str; 6] = [
     "read-home",
     "read-subject",
     "read-search",
     "read-search-none",
+    "read-saved",
+    "read-saved-empty",
 ];
 
 /// The reader: four pages, each from its top and at a heading (W12).
-const READER: [&str; 8] = [
+const READER: [&str; 9] = [
     "page-clausius",
     "page-clausius-middle",
     "page-ideal-gas",
@@ -60,6 +65,7 @@ const READER: [&str; 8] = [
     "page-kepler-middle",
     "page-noether",
     "page-noether-middle",
+    "page-saved-offline",
 ];
 
 /// The folders of goldens (`true`: the wiki's) and the states of each.
@@ -242,6 +248,31 @@ fn the_ring_is_drawn_on_its_action_and_moves_nothing() {
     let blue = naturae_app::style::DAY.blue.into_rgba8();
     assert!(ringed.rgba.as_chunks::<4>().0.contains(&blue));
     assert!(!plain.rgba.as_chunks::<4>().0.contains(&blue));
+}
+
+#[test]
+fn the_ring_is_in_sight_wherever_it_goes() {
+    // This computer and a page are higher than the window: every action of
+    // theirs, and of the side bar, is scrolled to.
+    let blue = naturae_app::style::DAY.blue.into_rgba8();
+    for state in ["this-computer", "page-kepler", "read-home"] {
+        let mut app = shot::fixture_app(state, Mode::Day).unwrap();
+        app.reading.reader.anchor = None;
+        let size = shot::size_of(state);
+        let ringed = |app: &naturae_app::app::App| {
+            let picture = shot::render(app, size, 1.0, None).unwrap();
+            let ring = picture.rgba.as_chunks::<4>().0;
+            ring.iter().filter(|p| **p == blue).count()
+        };
+        let none = ringed(&app);
+        let actions = naturae_app::keys::count(false);
+        assert!(actions > 8, "{state}: {actions}");
+        for at in 0..actions {
+            app.ring = Some(at);
+            let drawn = ringed(&app);
+            assert!(drawn > none + 20, "{state}: action {at} is out of sight");
+        }
+    }
 }
 
 #[test]

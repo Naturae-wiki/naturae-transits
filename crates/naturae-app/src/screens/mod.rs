@@ -1,5 +1,5 @@
-//! The screens of the window. `now` is the main one; the others are filled
-//! by later versions of the app (plan, Tasks 7 to 15).
+//! The screens of the window. `now` is the main one, and `simple` is the
+//! other way to show it.
 
 pub mod computer;
 pub mod first_run;

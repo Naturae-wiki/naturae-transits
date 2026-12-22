@@ -7,8 +7,11 @@
 use std::time::Instant;
 
 use naturae_wiki::types::{Page, Popular, SearchResults, Status, SubjectOutline, Subjects};
+use time::OffsetDateTime;
+use time::macros::datetime;
 
 use super::page::{self, Figure};
+use super::saved::Kept;
 use super::search::Search;
 use super::{Failure, Loaded, Place, Reading};
 
@@ -51,7 +54,7 @@ const FIGURES: [(&str, &[u8]); 1] = [(
 )];
 
 /// The states of the Read screens a screenshot can show.
-pub const STATES: [(&str, &str); 16] = [
+pub const STATES: [(&str, &str); 18] = [
     ("page-clausius", "Read: a short page, from its top"),
     (
         "page-clausius-middle",
@@ -88,7 +91,12 @@ pub const STATES: [(&str, &str); 16] = [
     ),
     ("read-loading", "Read: Home before the site answered"),
     ("read-offline", "Read: Home when the site cannot be reached"),
-    ("read-saved", "Read: Saved, which a later version fills"),
+    ("read-saved", "Read: Saved, with two pages"),
+    ("read-saved-empty", "Read: Saved, before the first page"),
+    (
+        "page-saved-offline",
+        "Read: a saved page while the site cannot be reached",
+    ),
 ];
 
 fn broken(e: serde_json::Error) -> String {
@@ -137,6 +145,23 @@ fn page_state(reading: &mut Reading, name: &str, now: Instant) -> Result<(), Str
     Ok(())
 }
 
+/// Opens a page of [`PAGES`] and keeps it: in the list only, no file is
+/// written.
+fn keep(
+    reading: &mut Reading,
+    name: &str,
+    at: OffsetDateTime,
+    now: Instant,
+) -> Result<String, String> {
+    page_state(reading, name, now)?;
+    let Place::Page(id) = reading.history.current().clone() else {
+        return Err(format!("no page '{name}'"));
+    };
+    let kept = Kept::of(&reading.reader, &id, at).ok_or("the page is not in hand")?;
+    drop(reading.saved.keep(kept));
+    Ok(id)
+}
+
 fn build(state: &str) -> Result<Reading, String> {
     let now = Instant::now();
     let subjects: Subjects = serde_json::from_str(SUBJECTS).map_err(broken)?;
@@ -146,6 +171,7 @@ fn build(state: &str) -> Result<Reading, String> {
         popular: Loaded::ready(popular, now),
         ..Reading::default()
     };
+    reading.saved.listed(Vec::new());
     match state {
         "read-home" => {}
         "read-subject" | "read-tags" => {
@@ -204,7 +230,27 @@ fn build(state: &str) -> Result<Reading, String> {
                 ..Loaded::default()
             };
         }
-        "read-saved" => reading.history.go(Place::Saved),
+        "read-saved" => {
+            for (page, at) in [
+                ("kepler", datetime!(2026-12-08 18:20 UTC)),
+                ("ideal-gas", datetime!(2026-12-09 9:05 UTC)),
+            ] {
+                keep(&mut reading, page, at, now)?;
+            }
+            reading.history.go(Place::Saved);
+        }
+        "read-saved-empty" => reading.history.go(Place::Saved),
+        "page-saved-offline" => {
+            let id = keep(
+                &mut reading,
+                "clausius",
+                datetime!(2026-12-09 9:05 UTC),
+                now,
+            )?;
+            if let Some(page) = reading.reader.pages.get_mut(&id) {
+                page.arrived(Err(Failure::Offline), now);
+            }
+        }
         other => match other.strip_prefix("page-") {
             Some(name) => page_state(&mut reading, name, now)?,
             None => return Err(format!("no Read state '{other}'")),

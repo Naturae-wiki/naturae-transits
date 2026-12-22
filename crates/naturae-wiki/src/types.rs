@@ -1,16 +1,17 @@
 //! What the site's reading API sends, field for field. Unknown fields are
 //! ignored and optional ones may be missing, so a site that adds a field
-//! does not break an installed app.
+//! does not break an installed app. A page can be written too: the app keeps
+//! those the person saves.
 //!
 //! Sources (the site, `src/web/reader_api.rs` and `src/web/api.rs`):
 //! `/api/v1/subjects`, `/api/v1/subjects/{slug}`, `/api/v1/pages/{id}`,
 //! `/api/v1/popular?subject=`, `/api/v1/papers`,
 //! `/api/v1/papers/{slug}?page=` and `/api/search?q=&limit=`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Where a page stands with its reviewers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     AiDraft,
@@ -103,7 +104,7 @@ pub struct GroupOutline {
 
 /// A page as lists name it. The site sends no status here today; the two
 /// last fields are read when it does.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageRef {
     pub id: String,
     pub title: String,
@@ -116,7 +117,7 @@ pub struct PageRef {
 }
 
 /// `GET /api/v1/pages/{id}`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub id: String,
     pub title: String,
@@ -167,27 +168,27 @@ impl Page {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubjectRef {
     pub slug: String,
     pub name: String,
 }
 
 /// A folder of the wiki: an area or a group under it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Heading {
     pub level: u8,
     pub id: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Views {
     #[serde(default)]
     pub total: u64,

@@ -14,5 +14,6 @@ mod http_stub;
 pub mod link;
 pub mod mast;
 pub mod record;
+pub mod searches;
 pub mod token;
 pub mod work;

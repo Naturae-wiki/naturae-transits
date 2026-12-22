@@ -69,8 +69,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use transit_core::Params;
-use transit_core::analyze::analyze;
 use transit_protocol::{
     ClaimRequest, ErrorCode, FileDigest, ReceiptStatus, Refusal, ReleaseReason, ResultSubmission,
     Task, TaskSpec, check_submission, parse_envelope, sha256_hex, valid_light_curve_key,
@@ -83,6 +81,7 @@ use crate::events::{
     plural, star,
 };
 use crate::fetch::{self, Bucket, Limits};
+use crate::searches::{self, Input};
 
 /// Version of `state.json`.
 pub const STATE_VERSION: u32 = 1;
@@ -394,11 +393,10 @@ fn unix_now() -> i64 {
 fn check_task(task: &Task, fresh: bool) -> Result<(), Refused> {
     task.validate()
         .map_err(|e| Refused::Other(format!("not a valid task: {e}")))?;
-    if task.engine != transit_core::ALGORITHM {
+    let Some(search) = searches::for_engine(&task.engine) else {
         return Err(Refused::Engine(plain(&task.engine)));
-    }
-    let own = serde_json::to_string(&Params::default()).unwrap_or_default();
-    if task.params != own {
+    };
+    if task.params != (search.params)() {
         return Err(Refused::Other(
             "its parameters are not this program's own".into(),
         ));
@@ -413,16 +411,16 @@ fn check_task(task: &Task, fresh: bool) -> Result<(), Refused> {
     Ok(())
 }
 
-/// A task is run only if it is valid, for this build's engine, with this
-/// build's own default parameters (byte for byte, decision D5) and a
-/// plausible deadline.
+/// A task is run only if it is valid, for the engine of one of this
+/// build's searches, with that search's own default parameters (byte for
+/// byte, decision D5) and a plausible deadline.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn accept_task(task: &Task) -> Result<(), String> {
     check_task(task, true).map_err(|r| match r {
         Refused::Engine(engine) => {
             format!(
                 "it needs engine {engine}, this program has {}",
-                transit_core::ALGORITHM
+                searches::engines()
             )
         }
         Refused::Other(why) => why,
@@ -793,25 +791,24 @@ enum Failure {
 /// The submission and its number of signals, or why there is none.
 type Analysed = Result<(ResultSubmission, usize), Failure>;
 
-/// The engine as the loop calls it: the light curves of one star in, the
-/// canonical report out (or why there is none).
+/// An engine put in place of the searches' own ([`Hooks::engine`]): the
+/// files of one task in, the canonical report out (or why there is none).
 pub type Engine = Arc<dyn Fn(&[&[u8]]) -> Result<String, String> + Send + Sync>;
 
-/// This build's engine with its default parameters.
-pub fn default_engine() -> Engine {
-    Arc::new(|files: &[&[u8]]| {
-        analyze(files, &Params::default())
-            .map(|report| report.canonical_json())
-            .map_err(|e| e.to_string())
-    })
-}
-
-/// Runs `engine` on `loaded` and builds the submission, checked against
-/// the task the way the server will check it.
-fn analyse(engine: &Engine, task: &Task, missing: &[u16], loaded: &[Loaded]) -> Analysed {
+/// Runs the engine of the task's search (or `engine`, when one is given)
+/// on `loaded` and builds the submission, checked against the task the way
+/// the server will check it.
+fn analyse(engine: Option<&Engine>, task: &Task, missing: &[u16], loaded: &[Loaded]) -> Analysed {
     let slices: Vec<&[u8]> = loaded.iter().map(|l| &*l.data).collect();
     let started = Instant::now();
-    let json = engine(&slices).map_err(Failure::Engine)?;
+    let json = match (engine, searches::for_engine(&task.engine)) {
+        (Some(engine), _) => engine(&slices),
+        (None, Some(search)) => (search.run)(&slices),
+        // Tasks are checked when they are taken and when they are read
+        // back, so this one was accepted by a search that is here.
+        (None, None) => Err(format!("no engine {} here", plain(&task.engine))),
+    }
+    .map_err(Failure::Engine)?;
     let sub = ResultSubmission {
         client: client_info(),
         report_sha256: sha256_hex(json.as_bytes()),
@@ -960,7 +957,9 @@ pub struct Hooks<'a> {
     pub jitter: &'a dyn Fn(u64) -> u64,
     /// The time, as the sleeper moves it.
     pub now: &'a dyn Fn() -> Instant,
-    pub engine: Engine,
+    /// An engine to run in place of the one of each task's search (tests);
+    /// `None` in the programs.
+    pub engine: Option<Engine>,
     /// See [`ANALYSIS_LIMIT`].
     pub analysis_limit: Duration,
     /// Told everything the loop does, on the loop's own thread, in order.
@@ -993,7 +992,7 @@ pub fn run(
         sleeper,
         jitter: &random_upto,
         now: &Instant::now,
-        engine: default_engine(),
+        engine: None,
         analysis_limit: ANALYSIS_LIMIT,
         observer: &print_line,
         thread_start: None,
@@ -1895,7 +1894,7 @@ impl Worker<'_> {
                 Refused::Engine(engine) => Err(anyhow::Error::new(UpdateRequired(format!(
                     "This server sent a star for engine {engine}; this program has {}. \
                      Update naturae.",
-                    transit_core::ALGORITHM
+                    searches::engines()
                 )))),
                 Refused::Other(why) => {
                     self.tell(Event::GaveBack {
@@ -1934,6 +1933,7 @@ impl Worker<'_> {
             id,
             tic: task.tic,
             task: TaskBrief {
+                engine: plain(&task.engine),
                 campaign: plain(&task.campaign),
                 sectors: task.sectors.clone(),
                 deadline: task.deadline,
@@ -2121,10 +2121,10 @@ impl Worker<'_> {
         let (tx, rx) = std::sync::mpsc::channel();
         for (id, task, missing, loaded) in inputs {
             let tx = tx.clone();
-            let engine = Arc::clone(&self.hooks.engine);
+            let engine = self.hooks.engine.clone();
             self.pool.spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    analyse(&engine, &task, &missing, &loaded)
+                    analyse(engine.as_ref(), &task, &missing, &loaded)
                 }))
                 .unwrap_or(Err(Failure::Panic));
                 let _ = tx.send((id, outcome));
@@ -2217,6 +2217,9 @@ impl Worker<'_> {
             return Ok(());
         };
         let task = self.state.entries[i].task.clone();
+        let input = searches::for_engine(&task.engine)
+            .ok_or_else(|| anyhow!("no engine {} here", plain(&task.engine)))?
+            .input;
         let dir = self.dirs.cache_of(id);
         let mut last = String::new();
         for _ in 0..DOWNLOAD_ATTEMPTS {
@@ -2227,7 +2230,13 @@ impl Worker<'_> {
                 tic: task.tic,
                 sectors: task.sectors.clone(),
             });
-            match fetch::light_curves(self.bucket, task.tic, &task.sectors, &dir, &self.s.limits) {
+            // What each kind of search needs is fetched here.
+            let fetched = match input {
+                Input::TessLightCurves => {
+                    fetch::light_curves(self.bucket, task.tic, &task.sectors, &dir, &self.s.limits)
+                }
+            };
+            match fetched {
                 Ok(found) if found.found.is_empty() => {
                     self.tell(Event::GaveBack {
                         id,
@@ -2429,6 +2438,8 @@ mod tests {
 
     use super::*;
     use crate::http_stub::{Reply, Stub};
+    use transit_core::Params;
+    use transit_core::analyze::analyze;
 
     const TIC: u64 = 261136679;
     const NAME: &str = "tess2018206045859-s0001-0000000261136679-0120-s_lc.fits";
@@ -2854,7 +2865,7 @@ mod tests {
         s: &Settings,
         stop_after: usize,
         during: &dyn Fn(),
-        engine: Engine,
+        engine: impl Into<Option<Engine>>,
     ) -> (Result<Summary>, Vec<Duration>) {
         run_limited(api, bucket, s, stop_after, during, engine, ANALYSIS_LIMIT)
     }
@@ -2865,7 +2876,7 @@ mod tests {
         s: &Settings,
         stop_after: usize,
         during: &dyn Fn(),
-        engine: Engine,
+        engine: impl Into<Option<Engine>>,
         analysis_limit: Duration,
     ) -> (Result<Summary>, Vec<Duration>) {
         let stop = AtomicBool::new(false);
@@ -2884,7 +2895,7 @@ mod tests {
             sleeper: &sleeper,
             jitter: &|d| d,
             now: &now,
-            engine,
+            engine: engine.into(),
             analysis_limit,
             observer: &print_line,
             thread_start: None,
@@ -2901,7 +2912,7 @@ mod tests {
         stop_after: usize,
         during: &dyn Fn(),
     ) -> (Result<Summary>, Vec<Duration>) {
-        run_engine(api, bucket, s, stop_after, during, default_engine())
+        run_engine(api, bucket, s, stop_after, during, None)
     }
 
     /// Hooks with the real clock and engine and `sleeper`.
@@ -2910,7 +2921,7 @@ mod tests {
             sleeper,
             jitter,
             now: &Instant::now,
-            engine: default_engine(),
+            engine: None,
             analysis_limit: ANALYSIS_LIMIT,
             observer: &print_line,
             thread_start: None,
@@ -3874,7 +3885,7 @@ mod tests {
         bucket: &Stub,
         s: &Settings,
         seconds: u64,
-        engine: Engine,
+        engine: impl Into<Option<Engine>>,
     ) -> (Result<Summary>, Vec<Duration>) {
         let stop = AtomicBool::new(false);
         let waits = RefCell::new(Vec::new());
@@ -3891,7 +3902,7 @@ mod tests {
             sleeper: &sleeper,
             jitter: &|d| d,
             now: &now,
-            engine,
+            engine: engine.into(),
             analysis_limit: ANALYSIS_LIMIT,
             observer: &print_line,
             thread_start: None,
@@ -3914,7 +3925,7 @@ mod tests {
         };
         let mut s = settings(&dir);
         s.once = false;
-        let (result, waits) = run_for(&api, &stub, &s, 3600, default_engine());
+        let (result, waits) = run_for(&api, &stub, &s, 3600, None);
         let claims = api.fake.claim_count();
         assert!(result.is_ok(), "{claims} claims in an hour: {result:?}");
         // Back-off and the floor between claims: a handful per simulated hour.
@@ -3995,7 +4006,7 @@ mod tests {
             Arc::new(move |files: &[&[u8]]| {
                 let state: State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 seen.lock().unwrap().push(state.entries[0].attempts);
-                default_engine()(files)
+                (searches::TESS.run)(files)
             })
         };
         let (result, _) = run_engine(&fake, &stub, &settings(&dir), 1, &|| {}, engine);
@@ -4035,11 +4046,11 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 seen.lock().unwrap().push(on_disk());
-                default_engine()(files)
+                (searches::TESS.run)(files)
             })
         };
         let hooks = Hooks {
-            engine,
+            engine: Some(engine),
             ..plain_hooks(&|_| {}, &|d| d)
         };
         let summary = run_with(
@@ -4127,7 +4138,7 @@ mod tests {
             // Every field kept as written (the parameters byte for byte),
             // with no sector and no signal.
             use serde_json::value::RawValue;
-            let json = default_engine()(files)?;
+            let json = (searches::TESS.run)(files)?;
             let mut fields: std::collections::BTreeMap<String, Box<RawValue>> =
                 serde_json::from_str(&json).unwrap();
             for name in ["sectors", "periodic", "dips"] {
@@ -5098,7 +5109,7 @@ mod tests {
                 let root = root.clone();
                 Arc::new(move |files: &[&[u8]]| {
                     scan_private(&root, &seen);
-                    default_engine()(files)
+                    (searches::TESS.run)(files)
                 })
             };
             // While a result waits, everything on disk is scanned again.
@@ -5395,6 +5406,7 @@ mod tests {
                 id: t.id,
                 tic: TIC,
                 task: TaskBrief {
+                    engine: t.engine.clone(),
                     campaign: t.campaign.clone(),
                     sectors: vec![1],
                     deadline: t.deadline,
@@ -5507,13 +5519,13 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 seen.lock().unwrap().push(on_disk());
-                default_engine()(files)
+                (searches::TESS.run)(files)
             })
         };
         let events = RefCell::new(Vec::new());
         let observer = |e: &Event| events.borrow_mut().push(e.clone());
         let hooks = Hooks {
-            engine,
+            engine: Some(engine),
             observer: &observer,
             ..plain_hooks(&|_| {}, &|d| d)
         };
