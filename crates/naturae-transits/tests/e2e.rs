@@ -1975,8 +1975,7 @@ fn e2e_app_world() {
 
 /// The phone app's library (`naturae-mobile`, through the same calls the
 /// app's module makes) against the real site: a link by code, approved by
-/// SQL as above, then one star searched and sent. The site records the
-/// phone's own client name.
+/// SQL as above, then one star searched and sent.
 #[test]
 #[ignore = "needs the site and a database: run tools/e2e/run.sh"]
 fn e2e_phone_links_and_searches() {
@@ -2058,5 +2057,8 @@ fn e2e_phone_links_and_searches() {
          where t.tic = {} and a.account_id = '{owner}'",
         star.tic
     ));
-    assert!(client.starts_with("naturae-mobile "), "{client}");
+    // The name is fixed once per process: alone, this scenario's process is
+    // the phone's (`naturae-mobile`); after other scenarios it is the
+    // command line's, which named it first.
+    assert_eq!(client, naturae_client::api::client_info().client);
 }
