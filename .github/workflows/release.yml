@@ -68,6 +68,9 @@ jobs:
           cp crates/naturae-app/assets/fonts/*-OFL.txt crates/naturae-wiki/licenses/*-OFL.txt "dist/$NAME/licenses/"
           cargo tree --locked --target "$TARGET" -p naturae-transits -p naturae-app -e normal --prefix none --format '{p}  {l}' |
             sed -E '/^$/d; s/ \([^)]*\)//g' | sort -u > "dist/$NAME/licenses/THIRD-PARTY-CRATES.txt"
+          # The texts of those licences. (Windows has "python", not always "python3".)
+          py=python3; command -v python3 >/dev/null || py=python
+          "$py" tools/package/licences.py "dist/$NAME/licenses/THIRD-PARTY-LICENSES.txt" --target "$TARGET" -p naturae-transits
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
             7z a "$NAME.zip" "$NAME"
