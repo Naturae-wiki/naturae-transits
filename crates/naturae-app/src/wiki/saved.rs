@@ -49,6 +49,10 @@ pub struct Kept {
     /// Its figures, by the address the page gives them: SVG texts.
     #[serde(default)]
     pub figures: BTreeMap<String, String>,
+    /// The figures of the page that could not be had this time: they stay
+    /// as the copy had them.
+    #[serde(skip)]
+    missing: Vec<String>,
 }
 
 impl Kept {
@@ -56,19 +60,24 @@ impl Kept {
     /// when it is not there.
     pub fn of(reader: &Reader, id: &str, now: OffsetDateTime) -> Option<Self> {
         let doc = reader.doc(id)?;
-        let figures = doc
-            .figures
-            .iter()
-            .filter_map(|src| match reader.figures.get(src)? {
-                Figure::Ready(checked) => Some((src.clone(), checked.source()?.to_string())),
+        let mut figures = BTreeMap::new();
+        let mut missing = Vec::new();
+        for src in &doc.figures {
+            let ready = match reader.figures.get(src) {
+                Some(Figure::Ready(checked)) => checked.source(),
                 _ => None,
-            })
-            .collect();
+            };
+            match ready {
+                Some(svg) => drop(figures.insert(src.clone(), svg.to_string())),
+                None => missing.push(src.clone()),
+            }
+        }
         Some(Self {
             version: VERSION,
             saved_at: now,
             page: doc.page.clone(),
             figures,
+            missing,
         })
     }
 
@@ -187,14 +196,23 @@ fn folder(app_dir: &Path) -> PathBuf {
 impl Change {
     /// Writes or removes the file, unless a later change of the same page
     /// was made already.
-    pub fn apply(self, app_dir: &Path) -> std::io::Result<()> {
+    pub fn apply(mut self, app_dir: &Path) -> std::io::Result<()> {
         let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         if done.get(&self.id).is_some_and(|at| *at > self.asked) {
             return Ok(());
         }
         let (dir, name) = (folder(app_dir), file_name(&self.id));
-        match &self.kept {
+        match &mut self.kept {
             Some(kept) => {
+                if !kept.missing.is_empty()
+                    && let Some(mut old) = read(&dir.join(&name))
+                {
+                    for src in std::mem::take(&mut kept.missing) {
+                        if let Some(svg) = old.figures.remove(&src) {
+                            kept.figures.insert(src, svg);
+                        }
+                    }
+                }
                 let bytes = serde_json::to_vec(kept).map_err(std::io::Error::other)?;
                 if bytes.len() as u64 > MAX_BYTES {
                     return Err(std::io::Error::other("the page is too large to keep"));
@@ -373,6 +391,16 @@ mod tests {
         saved.keep(again).apply(&dir.0).unwrap();
         let kept = list(&dir.0);
         assert_eq!((kept.len(), kept[0].saved_at), (1, AT));
+
+        // Read again when its figure could not be had: the copy's stays.
+        let mut without = reader.clone();
+        for figure in without.figures.values_mut() {
+            *figure = Figure::Missing;
+        }
+        let again = Kept::of(&without, &id, AT).unwrap();
+        assert!(again.figures.is_empty());
+        saved.keep(again).apply(&dir.0).unwrap();
+        assert_eq!(open(&dir.0, &id).unwrap().figures.len(), 1);
 
         saved.remove(&id).apply(&dir.0).unwrap();
         assert!(!saved.has(&id));

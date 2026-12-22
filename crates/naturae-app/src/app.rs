@@ -1527,18 +1527,18 @@ impl App {
         }
     }
 
-    /// A page that is saved was read anew: once it and its figures are
-    /// here, they take the place of the copy.
+    /// A page that is saved was read anew: once it is here and no figure of
+    /// it is awaited, it takes the place of the copy.
     fn refresh_kept(&mut self, id: &str) -> Task<Message> {
         use wiki::page::Figure;
         let reader = &self.reading.reader;
         let Some(doc) = reader.doc(id) else {
             return Task::none();
         };
-        let whole = doc
+        let whole = !doc
             .figures
             .iter()
-            .all(|src| matches!(reader.figures.get(src), Some(Figure::Ready(_))));
+            .any(|src| matches!(reader.figures.get(src), Some(Figure::Loading)));
         if whole && self.reading.saved.has(&doc.page.id) {
             self.keep_page(id)
         } else {
