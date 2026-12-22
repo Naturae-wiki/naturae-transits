@@ -29,13 +29,9 @@ jobs:
     strategy:
       matrix:
         include:
-          # Both on Intel (see ci.yml); the Apple silicon build is cross-compiled.
-          - name: macos-aarch64
-            os: macos-15-intel
-            target: aarch64-apple-darwin
-          - name: macos-x86_64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
+          # No macOS here: GitHub's macOS runners are seldom given to this
+          # organisation (see ci.yml). The Mac app is built and signed on a
+          # Mac with tools/package/macos.sh, and added to the draft by hand.
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -49,8 +45,6 @@ jobs:
     env:
       # ureq's TLS backend builds aws-lc-sys, which needs NASM on x86_64 Windows unless prebuilt objects are used.
       AWS_LC_SYS_PREBUILT_NASM: "1"
-      # The minimum system of crates/naturae-app/Packager.toml.
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
       NAME: naturae-transits-${{ matrix.name }}
       TARGET: ${{ matrix.target }}
     steps:
