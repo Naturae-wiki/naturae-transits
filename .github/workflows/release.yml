@@ -133,7 +133,7 @@ jobs:
           # A star with a known planet (Pi Mensae c), as the README's first example.
           $n fetch --tic 261136679 --sectors 1 --dir stars
           $n analyze stars/261136679/*.fits --out report.json
-          grep -q '"algorithm":"transit-core' report.json
+          grep -Eq '"algorithm": *"transit-core' report.json
           # Not linked: it must say so and stop, not wait.
           set +e
           timeout 60 $n status > status.txt 2>&1
