@@ -473,13 +473,18 @@ fn load_params(path: Option<&Path>) -> anyhow::Result<Params> {
 fn token_store(conn: &ConnectionArgs) -> Box<dyn token::TokenStore> {
     match token_path(conn) {
         Some(path) => Box::new(token::TokenFile(path)),
-        None => Box::new(token::Keychain),
+        // The keychain, or the data folder's file where it cannot be used.
+        None => match token::KeychainOrFile::default_for(conn.verifier) {
+            Ok(store) => Box::new(store),
+            Err(_) => Box::new(token::Keychain),
+        },
     }
 }
 
 /// The token file of a connection: the one named, or, in a build without
 /// the keychain, `token` (`verifier-token`) in the program's data folder,
-/// which is created. `None` means the keychain.
+/// which is created. `None` means the keychain (and that same file where
+/// the keychain cannot be used).
 fn token_path(conn: &ConnectionArgs) -> Option<PathBuf> {
     if let Some(path) = &conn.token_file {
         return Some(path.clone());
@@ -487,15 +492,12 @@ fn token_path(conn: &ConnectionArgs) -> Option<PathBuf> {
     if cfg!(feature = "keychain") {
         return None;
     }
-    let base = work::default_state_dir(conn.verifier).ok()?;
-    let dir = base.parent()?.to_path_buf();
+    let path = token::default_token_file(conn.verifier).ok()?;
     // Errors show up when the file is written, with its name.
-    let _ = std::fs::create_dir_all(&dir);
-    Some(dir.join(if conn.verifier {
-        "verifier-token"
-    } else {
-        "token"
-    }))
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    Some(path)
 }
 
 /// The coordinator's address: the compiled constant, or the loopback test

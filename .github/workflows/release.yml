@@ -67,6 +67,7 @@ jobs:
           cp "target/$TARGET/release/naturae$exe" "target/$TARGET/release/naturae-app$exe" "dist/$NAME/"
           # The licences of what the programs carry inside (as in Packager.toml and macos.sh).
           cp LICENSE "dist/$NAME/licenses/LICENSE.txt"
+          cp packaging/README-desktop.txt "dist/$NAME/README.txt"
           cp crates/naturae-app/assets/fonts/*-OFL.txt crates/naturae-wiki/licenses/*-OFL.txt "dist/$NAME/licenses/"
           cargo tree --locked --target "$TARGET" -p naturae-transits -p naturae-app -e normal --prefix none --format '{p}  {l}' |
             sed -E '/^$/d; s/ \([^)]*\)//g' | sort -u > "dist/$NAME/licenses/THIRD-PARTY-CRATES.txt"
@@ -120,6 +121,7 @@ jobs:
             tar -xzf "$NAME.tar.gz"
           fi
           ls -R "$NAME"
+          test -s "$NAME/README.txt"
           test -s "$NAME/licenses/THIRD-PARTY-LICENSES.txt"
       - name: Command line
         working-directory: ${{ env.NAME }}
@@ -141,6 +143,8 @@ jobs:
           set -e
           cat status.txt
           if [ "$code" = 124 ]; then echo "::error::naturae status waited for 60 s"; exit 1; fi
+          # Also where there is no keychain (the Linux runners have none).
+          grep -q "not linked" status.txt
       - name: Desktop app starts and stays open
         working-directory: ${{ env.NAME }}
         run: |
