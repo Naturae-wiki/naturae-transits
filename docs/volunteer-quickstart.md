@@ -98,7 +98,8 @@ the computer's name. No file from your disk, no path, no user name.
 
 ## Where it keeps files
 
-- The token: the system keychain (or the `--token-file`, below).
+- The token: the system keychain (or the `--token-file`, below). Where the
+  keychain cannot be used, `token` in the program's data folder, created private.
 - The work in progress (downloads not yet searched, finished results not
   yet sent, `state.json`): a private folder,
   - macOS: `~/Library/Application Support/wiki.Naturae.naturae-transits/work`
@@ -146,8 +147,9 @@ also remove the computer from your account page at any time.
 
 ## A Linux machine without a desktop
 
-A headless machine has no keychain to talk to. Keep the token in a file
-instead, and name the same file every time:
+A headless machine has no keychain to talk to. Without `--token-file` the
+token goes to `token` in the program's data folder; to choose the file,
+name the same one every time:
 
 ```sh
 naturae link --no-browser --token-file ~/.config/naturae-token

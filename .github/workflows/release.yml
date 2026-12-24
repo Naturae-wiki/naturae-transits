@@ -67,6 +67,7 @@ jobs:
           cp "target/$TARGET/release/naturae$exe" "target/$TARGET/release/naturae-app$exe" "dist/$NAME/"
           # The licences of what the programs carry inside (as in Packager.toml and macos.sh).
           cp LICENSE "dist/$NAME/licenses/LICENSE.txt"
+          cp packaging/README-desktop.txt "dist/$NAME/README.txt"
           cp crates/naturae-app/assets/fonts/*-OFL.txt crates/naturae-wiki/licenses/*-OFL.txt "dist/$NAME/licenses/"
           cargo tree --locked --target "$TARGET" -p naturae-transits -p naturae-app -e normal --prefix none --format '{p}  {l}' |
             sed -E '/^$/d; s/ \([^)]*\)//g' | sort -u > "dist/$NAME/licenses/THIRD-PARTY-CRATES.txt"
@@ -87,9 +88,85 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
 
+  # The packages as a new user gets them: a clean machine with no Rust,
+  # the archive unpacked, the first steps of the README. Nothing is signed
+  # in, so no account and no secret are needed.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64
+            os: windows-latest
+          - name: linux-x86_64
+            os: ubuntu-22.04
+          - name: linux-x86_64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: naturae-transits-${{ matrix.name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+      - name: Unpack
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x "$NAME.zip" > /dev/null
+          else
+            tar -xzf "$NAME.tar.gz"
+          fi
+          ls -R "$NAME"
+          test -s "$NAME/README.txt"
+          test -s "$NAME/licenses/THIRD-PARTY-LICENSES.txt"
+      - name: Command line
+        working-directory: ${{ env.NAME }}
+        run: |
+          set -x
+          n=./naturae; [ "$RUNNER_OS" = Windows ] && n=./naturae.exe
+          $n --version
+          $n --help > help.txt
+          $n search orbit > search.txt; head -20 search.txt; test -s search.txt
+          $n popular > popular.txt; head -20 popular.txt; test -s popular.txt
+          # A star with a known planet (Pi Mensae c), as the README's first example.
+          $n fetch --tic 261136679 --sectors 1 --dir stars
+          $n analyze stars/261136679/*.fits --out report.json
+          grep -Eq '"algorithm": *"transit-core' report.json
+          # Not linked: it must say so and stop, not wait.
+          set +e
+          timeout 60 $n status > status.txt 2>&1
+          code=$?
+          set -e
+          cat status.txt
+          if [ "$code" = 124 ]; then echo "::error::naturae status waited for 60 s"; exit 1; fi
+          # Also where there is no keychain (the Linux runners have none).
+          grep -q "not linked" status.txt
+      - name: Desktop app starts and stays open
+        working-directory: ${{ env.NAME }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -Command '
+              $p = Start-Process -FilePath .\naturae-app.exe -PassThru
+              Start-Sleep -Seconds 20
+              if ($p.HasExited) { Write-Error "naturae-app exited with $($p.ExitCode)"; exit 1 }
+              Stop-Process -Id $p.Id
+            '
+          else
+            sudo apt-get install -y xvfb libxkbcommon-x11-0 > /dev/null || true
+            set +e
+            timeout 20 xvfb-run -a ./naturae-app
+            code=$?
+            set -e
+            if [ "$code" != 124 ]; then echo "::error::naturae-app exited with $code"; exit 1; fi
+          fi
+
   release:
     if: github.event_name != 'pull_request'
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     env:
       # The releases live in another repository, which this workflow's own

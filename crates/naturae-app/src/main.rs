@@ -230,7 +230,11 @@ fn live_setup(_args: &Args) -> Result<naturae_app::runner::Setup, String> {
     Ok(naturae_app::runner::Setup {
         server: naturae_client::api::COORDINATOR.to_string(),
         bucket: None,
-        store: Arc::new(naturae_client::token::Keychain),
+        // Where the keychain cannot be used, the command line's token file.
+        store: Arc::new(
+            naturae_client::token::KeychainOrFile::default_for(false)
+                .map_err(|e| format!("{e:#}"))?,
+        ),
         state_dir: naturae_client::work::default_state_dir(false).map_err(|e| format!("{e:#}"))?,
     })
 }
