@@ -16,8 +16,8 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
   5. **Instrumental artefacts still get through.** By eye, the one unflagged periodic signal and the three unmatched dips on the sector-40 field are all instrumental (a one-day background pattern, a momentum-dump step). They are within the criteria, and none is astrophysical.
   6. **Platforms.** Bit-identical results are verified on Apple silicon, on x86_64 under emulation, and on the Linux and Windows machines of GitHub Actions, where the packaged program gives the pinned digest of the test file.
   7. **Known weakness of the noise mask.** The masked noise factor stays well above 1 on clean stars with short-period deep signals (about 1.9 at 1.7 d in a synthetic test), because detrending lifts the flux around each transit beyond the mask. The binary checks are less sensitive than intended; widening the mask is left for a later version.
-- **The volunteer side is in a closed test.** The commands `link`, `work`, `status`, `unlink` and `campaign` (volunteers lend their computer; the site coordinator hands out stars and compares the reports) and the desktop app are on this branch; the site coordinator is in the site's own repository. Every campaign is experimental. A signal in a report is not a planet, and nobody calls it one on the strength of this program. See [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md), [`docs/desktop-app.md`](docs/desktop-app.md) and [`docs/compute-runbook.md`](docs/compute-runbook.md).
-- Nothing has been distributed. The packages of version 0.1.0 are drafts, not published, and no candidate from this engine has been checked or published.
+- **The volunteer side is running.** The commands `link`, `work`, `status`, `unlink` and `campaign` (volunteers lend their computer; the site coordinator hands out stars and compares the reports), the desktop app and the phone library are in this repository; the site coordinator is in the site's own repository. The first public campaign, `tess-s80-bright-1`, was loaded on 2026-12-24; the next ones come from the queue in [`campaigns/queue/`](campaigns/queue/INDEX) ([`docs/campaign-feed.md`](docs/campaign-feed.md)). Taking part still needs an account the site lets in. A signal in a report is not a planet, and nobody calls it one on the strength of this program. See [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md), [`docs/desktop-app.md`](docs/desktop-app.md) and [`docs/compute-runbook.md`](docs/compute-runbook.md).
+- The packages of version 0.1.0 are drafts, not yet published, and unsigned (see `docs/volunteer-quickstart.md`). No candidate from this engine has been checked or published.
 
 ## Layout
 
@@ -32,9 +32,9 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 | `docs/engine.md` | How the engine works, step by step. |
 | `docs/validation.md` | How the engine is judged, the data each version used, the verdicts. |
 | `docs/cli.md` | Every command and option of the program. |
-| `docs/volunteer-quickstart.md` | How a volunteer links a computer and runs `work` (closed test). |
+| `docs/volunteer-quickstart.md` | How a volunteer links a computer and runs `work`. |
 | `docs/desktop-app.md` | The desktop app. |
-| `docs/compute-runbook.md` | How the site owner and the verifier run the closed test and its campaigns. |
+| `docs/compute-runbook.md` | How the site owner and the verifier run the campaigns, and what was done of the closed-test plan. |
 | `docs/superpowers/specs/` | Design notes. The overall design and one note per engine version (0.2, 0.3, 0.4, 0.5) with the pass thresholds written before the data was analysed. |
 | `validation/` | Reports (`REPORT.md` for 0.5, `REPORT-0.3.md`, `REPORT-0.2.md`, `REPORT-0.1.md`), target lists (`targets/`), result files (`results/`) and diagnosis notes and scripts (`diagnosis/`). `validation/data/` holds downloaded light curves and is not tracked. |
 | `tools/reference/make_golden.py` | Python script that makes the reference values from astropy used to check the box search. Python is only for the references, not part of the pipeline. |
@@ -74,7 +74,7 @@ All options are in [`docs/cli.md`](docs/cli.md). What the fields of the report m
 - [`docs/engine.md`](docs/engine.md): how a signal is found and vetted.
 - [`docs/validation.md`](docs/validation.md): why the numbers can be trusted, and what they say.
 - [`validation/REPORT.md`](validation/REPORT.md): the full report of the validated version (0.5).
-- [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md): the volunteer commands, for the closed test.
+- [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md): the volunteer commands.
 
 ## Licence
 

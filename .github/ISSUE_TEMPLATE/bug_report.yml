@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in the app, the command-line program or the engine does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. A security problem does not go here: see SECURITY.md and report it privately.
+        Never paste a token, a link code or the contents of your keychain.
+  - type: dropdown
+    id: program
+    attributes:
+      label: Program
+      options:
+        - Desktop app
+        - Command line (naturae)
+        - Phone app
+        - Engine (a result looks wrong)
+        - Packages or installer
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and platform
+      description: "`naturae --version`, or About in the app; and the system, e.g. macOS 15 on Apple silicon, Windows 11, Ubuntu 24.04."
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The steps, and for a result the TIC number, the sector and the campaign.
+  - type: textarea
+    id: log
+    attributes:
+      label: Output or screenshot
+      description: What the command line printed, or a screenshot of the app.
+      render: text

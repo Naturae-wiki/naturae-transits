@@ -398,6 +398,8 @@ Checklist:
 
 Move on (to the report, not to stage 4) when all are true.
 
+**What actually happened (recorded 2026-12-24).** This stage was not run as written. There was no test with five testers on three platforms, the 500 results were not reached, and `validation/COMPUTE-TEST.md` was never written: there is no closed-test report, and no agreement rate measured across platforms. The site was tried end to end with one account on one Mac, against the test campaign (100 stars, all confirmed). The owner then chose to go to stage 4 with that. The cross-platform agreement of copies is therefore measured on the public campaigns, by the verifier, as results come in: the pair-by-pair query of section 5 gives it at any time.
+
 ### Stage 4. Wider
 
 Not in phase 2. To open beyond the closed list, all of these are needed:
@@ -406,6 +408,8 @@ Not in phase 2. To open beyond the closed list, all of these are needed:
 - [ ] A campaign that is not experimental (below).
 - [ ] Signed installers (phase 3). `.github/workflows/release.yml` builds the programs for macOS, Windows and Linux into a draft release of `Naturae-wiki/naturae-downloads`, but **unsigned**: that does not tick this box.
 - [ ] The owner's decision.
+
+**What was decided instead (recorded 2026-12-24).** The owner chose on 2026-12-16 to ship **unsigned** builds first and buy the signing certificates later. The programs are signed only ad hoc on macOS and not at all on Windows. `docs/volunteer-quickstart.md` and the release notes say how to open them, and to check each file against `SHA256SUMS` first. The box above stays unticked. The other three were done: engine cleared, public campaign, owner's decision.
 
 For engine `transit-core 0.5.0`, `validation/REPORT.md` (2026-12-10) says all twelve criteria pass. Read its limits too.
 
@@ -426,7 +430,7 @@ From then on the campaign is in the public statistics (section 4). A signal is s
 
 #### The first public campaign, ready: `tess-s80-bright-1`
 
-The file is built and checked, and **not uploaded**: `campaigns/tess-s80-bright/tess-s80-bright.json`. 200 bright stars of sector 80 that are not in the TOI table, chosen by a method written before the list was built (`campaigns/tess-s80-bright/README.md`). Engine `transit-core 0.5.0`, `"experimental": false`, `copies` 2, `verify_permille` 100, `deadline_hours` 48. Every star has its sector-80 2-minute light curve in the bucket: each one was downloaded and read when the list was made.
+The file is built and checked: `campaigns/tess-s80-bright/tess-s80-bright.json`. It was **uploaded on 2026-12-24** as `tess-s80-bright-1`, after the owner's go. The campaigns after it come from the queue (`docs/campaign-feed.md`). 200 bright stars of sector 80 that are not in the TOI table, chosen by a method written before the list was built (`campaigns/tess-s80-bright/README.md`). Engine `transit-core 0.5.0`, `"experimental": false`, `copies` 2, `verify_permille` 100, `deadline_hours` 48. Every star has its sector-80 2-minute light curve in the bucket: each one was downloaded and read when the list was made.
 
 The steps, in this order, once the owner has decided to open stage 4:
 
