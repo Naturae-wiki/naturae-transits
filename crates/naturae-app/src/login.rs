@@ -385,12 +385,23 @@ fn write_entry(file: &Path, contents: &str) -> std::io::Result<()> {
 /// full path under `%SystemRoot%` is for the Windows work to settle).
 #[cfg(windows)]
 mod run_key {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     use super::{BUNDLE_ID, RUN_KEY};
 
+    /// The app has no console, so `reg` would open one of its own, seen
+    /// for a moment, without this.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn reg() -> Command {
+        let mut reg = Command::new("reg");
+        reg.creation_flags(CREATE_NO_WINDOW);
+        reg
+    }
+
     pub fn read() -> Option<String> {
-        let output = Command::new("reg")
+        let output = reg()
             .args(["query", RUN_KEY, "/v", BUNDLE_ID])
             .output()
             .ok()?;
@@ -404,7 +415,7 @@ mod run_key {
     }
 
     pub fn write(value: Option<&str>) -> Result<(), String> {
-        let mut reg = Command::new("reg");
+        let mut reg = reg();
         match value {
             Some(value) => reg.args([
                 "add", RUN_KEY, "/v", BUNDLE_ID, "/t", "REG_SZ", "/d", value, "/f",

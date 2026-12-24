@@ -53,12 +53,17 @@ fi
 
 tar -C "$tmp" -xzf "$tmp/$name.tar.gz"
 mkdir -p "$dir"
-cp "$tmp/$name/naturae" "$dir/naturae"
-chmod 755 "$dir/naturae"
+# Beside the old one, then renamed over it: a `naturae` that is running keeps
+# its own file, and there is never half a program in its place.
+new="$dir/.naturae.new.$$"
+trap 'rm -rf "$tmp"; rm -f "$new"' EXIT
+cp "$tmp/$name/naturae" "$new"
+chmod 755 "$new"
 if [ "$os" = apple-darwin ]; then
   # Not signed yet: let macOS run it.
-  xattr -d com.apple.quarantine "$dir/naturae" 2>/dev/null || true
+  xattr -d com.apple.quarantine "$new" 2>/dev/null || true
 fi
+mv -f "$new" "$dir/naturae"
 
 echo "Installed $dir/naturae ($("$dir/naturae" --version))."
 case ":$PATH:" in

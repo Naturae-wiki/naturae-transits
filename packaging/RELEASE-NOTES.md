@@ -10,4 +10,4 @@ Or download the archive for your system below, unpack it and put `naturae` on yo
 
 Then `naturae link` and `naturae work`. On a server: `naturae link --no-browser --token-file ~/.config/naturae/token`, then `naturae service install --token-file ~/.config/naturae/token`.
 
-The macOS and Windows programs are not signed yet: on macOS run `xattr -d com.apple.quarantine naturae` once; on Windows choose "Run anyway".
+The macOS and Windows programs are not signed yet: on macOS run `xattr -d com.apple.quarantine naturae` once; on Windows choose "Run anyway" (Smart App Control, where it is on, can block them: use the Linux build inside WSL).

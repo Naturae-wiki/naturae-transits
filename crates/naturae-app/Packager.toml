@@ -10,7 +10,7 @@
 name = "naturae-app"
 product-name = "Naturae"
 identifier = "wiki.naturae.desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lends this computer to the search for transits in TESS light curves, for naturae.wiki."
 category = "Education"
 formats = ["app"]

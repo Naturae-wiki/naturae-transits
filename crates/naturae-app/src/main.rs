@@ -45,6 +45,9 @@
 //! (Pause or Resume in the icon's menu), `show` (a second launch), `quit`
 //! (Quit in the menu), `terminate` (what Cmd-Q does on macOS).
 
+// No console window behind the app on Windows. A debug build keeps it, for its messages.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::time::Instant;
 
