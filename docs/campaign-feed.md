@@ -235,8 +235,8 @@ Unit tests:
 - the address join (`…/queue/INDEX` + `a/b.json` gives `…/queue/a/b.json`).
 
 Settings tests in `tests/compute_settings.rs`:
-- feed unset gives `None`; URL only gives `below` 500;
-- `http://`, blank and `https://` alone are rejected;
+- feed unset or blank gives `None`; URL only gives `below` 500;
+- `http://…` and `https://` alone are rejected;
 - `FEED_BELOW` of `0`, `-1`, `abc` and `100001` is rejected;
 - `FEED_BELOW` without the URL is a warning in `startup_lines`, not an error.
 
