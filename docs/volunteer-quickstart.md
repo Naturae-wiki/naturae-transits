@@ -32,7 +32,23 @@ curl -fsSL https://github.com/Naturae-wiki/naturae-downloads/releases/latest/dow
 ```
 
 It puts `naturae` in `~/.local/bin`. On Windows, download the `.zip` from
-the releases page. The macOS and Windows programs are not signed yet.
+the releases page.
+
+### Programs that are not signed yet
+
+The macOS and Windows programs carry no developer signature yet, so the
+system warns before their first start. Check the download against
+`SHA256SUMS` first, then:
+
+- **macOS, the app** (`.dmg`): drag Naturae to Applications and open it.
+  When macOS says it cannot check it, open System Settings → Privacy &
+  Security, and choose "Open Anyway" next to Naturae; confirm once. Or, in
+  Terminal: `xattr -d com.apple.quarantine /Applications/Naturae.app`.
+- **macOS, the command line**: `install.sh` needs nothing more. A `naturae`
+  downloaded with a browser: `xattr -d com.apple.quarantine naturae` once.
+- **Windows**: when SmartScreen says it protected your PC, choose "More
+  info", then "Run anyway". It asks once for each program.
+- **Linux**: no warning.
 
 From source, with Git and a recent stable Rust toolchain
 (<https://rustup.rs>):
@@ -98,7 +114,8 @@ the computer's name. No file from your disk, no path, no user name.
 
 ## Where it keeps files
 
-- The token: the system keychain (or the `--token-file`, below).
+- The token: the system keychain (or the `--token-file`, below). Where the
+  keychain cannot be used, `token` in the program's data folder, created private.
 - The work in progress (downloads not yet searched, finished results not
   yet sent, `state.json`): a private folder,
   - macOS: `~/Library/Application Support/wiki.Naturae.naturae-transits/work`
@@ -146,8 +163,9 @@ also remove the computer from your account page at any time.
 
 ## A Linux machine without a desktop
 
-A headless machine has no keychain to talk to. Keep the token in a file
-instead, and name the same file every time:
+A headless machine has no keychain to talk to. Without `--token-file` the
+token goes to `token` in the program's data folder; to choose the file,
+name the same one every time:
 
 ```sh
 naturae link --no-browser --token-file ~/.config/naturae-token

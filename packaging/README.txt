@@ -22,6 +22,10 @@ Read the wiki
   naturae subjects [<slug>]    the subjects, or the pages of one
   naturae popular              the most read pages of the last 30 days
 
+Not signed yet: on macOS, a `naturae` downloaded with a browser needs
+`xattr -d com.apple.quarantine naturae` once; on Windows choose "More info",
+then "Run anyway".
+
 Every command has --help. Exit code 3 means the site needs a newer
 version of the program.
 

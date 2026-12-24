@@ -29,6 +29,7 @@ use crate::app::Screen;
 use crate::history::{self, History};
 use crate::model::{LinkFailure, Model};
 use crate::preview::{self, StarCurves};
+use crate::settings::Layout;
 
 /// The recorded run, as the repository holds it, from this crate's folder.
 pub const EVENTS: &str = "tests/fixtures/events/three-stars.jsonl";
@@ -45,7 +46,7 @@ pub fn repo_file(from_crate: &str) -> std::path::PathBuf {
 }
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 38] = [
+pub const STATES: [(&str, &str); 41] = [
     (
         "not-connected",
         "no token on this computer: the first run's welcome",
@@ -130,6 +131,12 @@ pub const STATES: [(&str, &str); 38] = [
         "the account is blocked from computing: the account page is offered",
     ),
     ("demo", "as searching, in the demo build"),
+    (
+        "simple",
+        "the simple view: a star in hand, others finished today",
+    ),
+    ("simple-first", "the simple view: the first star is in hand"),
+    ("simple-paused", "the simple view: paused by the person"),
     (
         "my-stars",
         "My stars: the recorded run, and stars given back, dropped and waiting",
@@ -460,6 +467,8 @@ pub struct Scene {
     pub records: Vec<history::Record>,
     /// The star opened on My stars.
     pub open: Option<Uuid>,
+    /// The layout of the Now screen.
+    pub layout: Layout,
 }
 
 /// The TIC of the star of two sectors in the history of the pictures.
@@ -551,6 +560,7 @@ fn history_of(recording: &Recording, previews: usize) -> Result<(History, Vec<Uu
         id: id(n),
         tic,
         task: TaskBrief {
+            engine: transit_core::ALGORITHM.into(),
             campaign: "e2e-library".into(),
             sectors: vec![sector],
             deadline: end + Duration::days(2),
@@ -672,6 +682,9 @@ fn base_of(state: &str) -> &str {
     match state {
         "my-stars" | "my-star" | "my-star-sectors" | "my-star-numbers" | "signals-screen"
         | "this-computer" => "no-signal",
+        "simple" => "searching",
+        "simple-first" => "first-star",
+        "simple-paused" => "paused",
         "my-stars-empty" | "signals-screen-empty" => "first-star",
         other => other,
     }
@@ -695,7 +708,9 @@ pub fn scene(state: &str, recording: &Recording) -> Result<Scene, String> {
         "this-computer" => (Screen::Computer, 0, None),
         _ => (Screen::Now, 0, None),
     };
-    let (records, open) = if base_of(state) == "no-signal" && state != "no-signal" {
+    let (records, open) = if (base_of(state) == "no-signal" && state != "no-signal")
+        || matches!(state, "simple" | "simple-paused")
+    {
         let (history, stars) = history_of(recording, previews)?;
         (history.into_records(), open.map(|n: usize| stars[n]))
     } else {
@@ -706,6 +721,11 @@ pub fn scene(state: &str, recording: &Recording) -> Result<Scene, String> {
         screen,
         records,
         open,
+        layout: if state.starts_with("simple") {
+            Layout::Simple
+        } else {
+            Layout::Observatory
+        },
     })
 }
 

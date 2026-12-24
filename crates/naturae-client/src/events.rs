@@ -104,6 +104,9 @@ pub enum Event {
 /// What a front end needs to know of the task in hand.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskBrief {
+    /// The engine the task is for: which search it belongs to
+    /// ([`crate::searches::of_family`]). Empty in an old recording.
+    pub engine: String,
     /// The campaign's name, as the site sent it.
     pub campaign: String,
     pub sectors: Vec<u16>,
@@ -432,6 +435,7 @@ mod tests {
 
     fn brief(sectors: &[u16], campaign: &str) -> TaskBrief {
         TaskBrief {
+            engine: transit_core::ALGORITHM.into(),
             campaign: campaign.into(),
             sectors: sectors.to_vec(),
             deadline: OffsetDateTime::UNIX_EPOCH,

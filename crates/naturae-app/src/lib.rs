@@ -24,6 +24,7 @@ pub mod report_view;
 pub mod rules;
 pub mod runner;
 pub mod screens;
+pub mod searches;
 pub mod settings;
 pub mod shot;
 pub mod star_icon;

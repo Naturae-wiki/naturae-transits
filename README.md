@@ -14,10 +14,10 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
   3. **Margin on binaries.** 42 against a threshold of 40, with 4 depending on rules written while looking at the previous list. The result is a pass on unseen data, with a small margin.
   4. **One sector, short periods.** All four missed planets have periods above 5 d. The tests say little about periods beyond 12 d.
   5. **Instrumental artefacts still get through.** By eye, the one unflagged periodic signal and the three unmatched dips on the sector-40 field are all instrumental (a one-day background pattern, a momentum-dump step). They are within the criteria, and none is astrophysical.
-  6. **Platforms.** Bit-identical results are verified on Apple silicon and on x86_64 under emulation. The pinned digests have not been checked on Linux or Windows hardware.
+  6. **Platforms.** Bit-identical results are verified on Apple silicon, on x86_64 under emulation, and on the Linux and Windows machines of GitHub Actions, where the packaged program gives the pinned digest of the test file.
   7. **Known weakness of the noise mask.** The masked noise factor stays well above 1 on clean stars with short-period deep signals (about 1.9 at 1.7 d in a synthetic test), because detrending lifts the flux around each transit beyond the mask. The binary checks are less sensitive than intended; widening the mask is left for a later version.
-- **The volunteer side is not published.** The commands `link`, `work`, `status`, `unlink` and `campaign` (volunteers lend their computer; the site coordinator hands out stars and compares the reports) exist on local branches only. This branch holds the program side; the site coordinator is in the site's own repository. Neither is published, and there is no installer. Every campaign is experimental. A signal in a report is not a planet, and nobody calls it one on the strength of this program. See [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md) and [`docs/compute-runbook.md`](docs/compute-runbook.md).
-- Nothing has been distributed. There is no public release and no candidate from this engine has been checked or published.
+- **The volunteer side is in a closed test.** The commands `link`, `work`, `status`, `unlink` and `campaign` (volunteers lend their computer; the site coordinator hands out stars and compares the reports) and the desktop app are on this branch; the site coordinator is in the site's own repository. Every campaign is experimental. A signal in a report is not a planet, and nobody calls it one on the strength of this program. See [`docs/volunteer-quickstart.md`](docs/volunteer-quickstart.md), [`docs/desktop-app.md`](docs/desktop-app.md) and [`docs/compute-runbook.md`](docs/compute-runbook.md).
+- Nothing has been distributed. The packages of version 0.1.0 are drafts, not published, and no candidate from this engine has been checked or published.
 
 ## Layout
 
@@ -25,15 +25,20 @@ The project is a research tool first. Its design is in [`docs/superpowers/specs/
 | --- | --- |
 | `crates/transit-core/` | The engine library: FITS reading, cleaning, box search, vetting, single dips, report. No network, no threads, no files except the bytes you give it. |
 | `crates/naturae-transits/` | The command-line program, `naturae`. It reads files, downloads light curves from the public TESS bucket, runs the engine over many stars and runs the validation. On this branch it also holds the volunteer commands (`link`, `work`, `status`, `unlink`, `campaign`, `service`) and reads the wiki in a terminal (`search`, `read`, `subjects`, `popular`). |
+| `crates/naturae-app/` | The desktop app: the same volunteer work and the wiki, in a window. |
+| `crates/naturae-client/`, `crates/transit-protocol/` | What the program and the app share: the connection to the site, the keychain, the messages. |
+| `crates/naturae-wiki/` | Reading the wiki's pages, for the terminal and the app. |
+| `packaging/` | The installer script and the texts that go in the packages. |
 | `docs/engine.md` | How the engine works, step by step. |
 | `docs/validation.md` | How the engine is judged, the data each version used, the verdicts. |
 | `docs/cli.md` | Every command and option of the program. |
 | `docs/volunteer-quickstart.md` | How a volunteer links a computer and runs `work` (closed test). |
+| `docs/desktop-app.md` | The desktop app. |
 | `docs/compute-runbook.md` | How the site owner and the verifier run the closed test and its campaigns. |
 | `docs/superpowers/specs/` | Design notes. The overall design and one note per engine version (0.2, 0.3, 0.4, 0.5) with the pass thresholds written before the data was analysed. |
 | `validation/` | Reports (`REPORT.md` for 0.5, `REPORT-0.3.md`, `REPORT-0.2.md`, `REPORT-0.1.md`), target lists (`targets/`), result files (`results/`) and diagnosis notes and scripts (`diagnosis/`). `validation/data/` holds downloaded light curves and is not tracked. |
 | `tools/reference/make_golden.py` | Python script that makes the reference values from astropy used to check the box search. Python is only for the references, not part of the pipeline. |
-| `.github/workflows/ci.yml` | CI: format check, clippy and `cargo test` on Linux, macOS and Windows. |
+| `.github/workflows/` | CI (`ci.yml`: format check, clippy and `cargo test` on Linux and Windows; `macos.yml`: the same on macOS, weekly), and the packages (`release.yml`, `release-cli.yml`), tried on clean machines before a draft release. |
 
 ## Build and test
 

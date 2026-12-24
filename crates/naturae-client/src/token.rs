@@ -1,5 +1,6 @@
-//! Where the API token is kept: the OS keychain by default, a file only when
-//! the volunteer names one with `--token-file` (decision D14). A build
+//! Where the API token is kept: the OS keychain by default, a file when the
+//! volunteer names one with `--token-file` (decision D14) or when the
+//! computer's keychain cannot be used ([`KeychainOrFile`]). A build
 //! without the `keychain` feature (no system library needed on Linux) has
 //! only token files.
 //!
@@ -129,6 +130,66 @@ impl TokenStore for Keychain {
         match Self::entry(slot)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(anyhow!("could not delete from the OS keychain: {e}")),
+        }
+    }
+}
+
+/// The token file of the program's data folder: `token` (`verifier-token`)
+/// beside the state folders. A build without the keychain always keeps the
+/// token there; the others only on a computer whose keychain cannot be used.
+pub fn default_token_file(verifier: bool) -> Result<PathBuf> {
+    let state = crate::work::default_state_dir(verifier)?;
+    let dir = state
+        .parent()
+        .ok_or_else(|| anyhow!("could not find a data directory; use --token-file <path>"))?;
+    Ok(dir.join(if verifier { "verifier-token" } else { "token" }))
+}
+
+/// The keychain first, and the data folder's token file where the keychain
+/// cannot be used (a Linux computer without a Secret Service, for one), so
+/// that such a computer can still be linked. A token is written to the file
+/// only when the keychain refuses it.
+pub struct KeychainOrFile<K: TokenStore = Keychain> {
+    pub keychain: K,
+    pub file: TokenFile,
+}
+
+impl KeychainOrFile {
+    /// The keychain and the default token file of the slot.
+    pub fn default_for(verifier: bool) -> Result<Self> {
+        Ok(Self {
+            keychain: Keychain,
+            file: TokenFile(default_token_file(verifier)?),
+        })
+    }
+}
+
+impl<K: TokenStore> TokenStore for KeychainOrFile<K> {
+    fn load(&self, slot: Slot) -> Result<Option<String>> {
+        match self.keychain.load(slot) {
+            Ok(Some(token)) => Ok(Some(token)),
+            Ok(None) | Err(_) => self.file.load(slot),
+        }
+    }
+
+    fn save(&self, slot: Slot, token: &str) -> Result<()> {
+        if self.keychain.save(slot, token).is_ok() {
+            return Ok(());
+        }
+        if let Some(dir) = self.file.0.parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("could not create {}", dir.display()))?;
+        }
+        self.file.save(slot, token)
+    }
+
+    fn delete(&self, slot: Slot) -> Result<()> {
+        let keychain = self.keychain.delete(slot);
+        let file = self.file.delete(slot);
+        match (keychain, file) {
+            (Ok(()), file) => file,
+            (Err(_), Ok(())) => Ok(()),
+            (Err(e), Err(_)) => Err(e),
         }
     }
 }
@@ -367,6 +428,51 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A keychain that is not there, as on a Linux computer without a
+    /// Secret Service.
+    struct NoKeychain;
+    impl TokenStore for NoKeychain {
+        fn load(&self, _: Slot) -> Result<Option<String>> {
+            bail!("no keychain")
+        }
+        fn save(&self, _: Slot, _: &str) -> Result<()> {
+            bail!("no keychain")
+        }
+        fn delete(&self, _: Slot) -> Result<()> {
+            bail!("no keychain")
+        }
+    }
+
+    #[test]
+    fn without_a_keychain_the_token_goes_to_the_data_folder_file() {
+        let dir = temp_dir("fallback");
+        let store = KeychainOrFile {
+            keychain: NoKeychain,
+            file: TokenFile(dir.join("sub").join("token")),
+        };
+        // Not linked yet: nothing, and no error.
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+        store.save(Slot::Volunteer, TOKEN).unwrap();
+        assert_eq!(store.load(Slot::Volunteer).unwrap().as_deref(), Some(TOKEN));
+        store.delete(Slot::Volunteer).unwrap();
+        assert_eq!(store.load(Slot::Volunteer).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_working_keychain_is_used_and_the_file_never_written() {
+        let dir = temp_dir("keychain-first");
+        let keychain = TokenFile(dir.join("keychain"));
+        let store = KeychainOrFile {
+            keychain,
+            file: TokenFile(dir.join("token")),
+        };
+        store.save(Slot::Volunteer, TOKEN).unwrap();
+        assert!(!dir.join("token").exists());
+        assert_eq!(store.load(Slot::Volunteer).unwrap().as_deref(), Some(TOKEN));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

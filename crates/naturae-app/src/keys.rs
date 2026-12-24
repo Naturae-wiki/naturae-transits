@@ -2,7 +2,9 @@
 //! app keeps its own: the views name the actions a key can reach
 //! ([`focusable`]) in the order they draw them, Tab and Shift-Tab walk
 //! that list, a ring shows where the walk is, and Enter does what a click
-//! there would do. The shortcuts are read here too ([`shortcut`]).
+//! there would do. When the ring goes to an action out of sight, the list
+//! it is in scrolls to it ([`bring_into_view`]). The shortcuts are read here
+//! too ([`shortcut`]).
 //!
 //! The list is the one of the last drawing of each window (the main
 //! window, the panel), kept for the thread that draws: `view` has the app
@@ -10,13 +12,52 @@
 
 use std::cell::{Cell, RefCell};
 
+use iced::advanced::widget::operation::{Outcome, Scrollable};
+use iced::advanced::widget::{Id, Operation, operate};
 use iced::keyboard::{Key, Modifiers, key::Named};
-use iced::widget::{container, space, stack};
-use iced::{Border, Fill};
+use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
+use iced::widget::{container, operation, space, stack};
+use iced::{Border, Fill, Rectangle, Task, Vector};
 
 use crate::app::{Message, Screen};
 use crate::style::Tokens;
 use crate::view::El;
+
+/// The scrolling part of the screens (a page of the wiki has its own).
+pub const MAIN: &str = "main-scroll";
+/// The scrolling part of the side bar.
+pub const SIDE: &str = "side-scroll";
+/// The container of the ring.
+const RING: &str = "ring";
+/// How much room is left around an action scrolled to.
+const ROOM: f32 = 16.0;
+/// One press of an arrow, and of Page Up and Page Down, in points.
+const LINE: f32 = 60.0;
+const PAGE: f32 = 420.0;
+
+/// A move of the scrolling part of a screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scroll {
+    LineUp,
+    LineDown,
+    PageUp,
+    PageDown,
+    Top,
+    End,
+}
+
+/// Moves the scrolling part `id`.
+pub fn scroll<T: 'static>(id: &'static str, how: Scroll) -> Task<T> {
+    let by = |y| operation::scroll_by(id, AbsoluteOffset { x: 0.0, y });
+    match how {
+        Scroll::LineUp => by(-LINE),
+        Scroll::LineDown => by(LINE),
+        Scroll::PageUp => by(-PAGE),
+        Scroll::PageDown => by(PAGE),
+        Scroll::Top => operation::snap_to(id, RelativeOffset { x: 0.0, y: 0.0 }),
+        Scroll::End => operation::snap_to(id, RelativeOffset { x: 0.0, y: 1.0 }),
+    }
+}
 
 /// What a key asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +73,8 @@ pub enum Shortcut {
     Previous,
     /// Enter: the action in the ring.
     Activate,
+    /// The arrows, Page Up, Page Down, Home and End.
+    Scroll(Scroll),
 }
 
 /// The shortcut of a key no field took, if it is one.
@@ -58,6 +101,12 @@ pub fn shortcut(key: &Key, modifiers: Modifiers) -> Option<Shortcut> {
         Key::Named(Named::Space) => Some(Shortcut::Pause),
         Key::Named(Named::Escape) => Some(Shortcut::Escape),
         Key::Named(Named::Enter) => Some(Shortcut::Activate),
+        Key::Named(Named::ArrowUp) => Some(Shortcut::Scroll(Scroll::LineUp)),
+        Key::Named(Named::ArrowDown) => Some(Shortcut::Scroll(Scroll::LineDown)),
+        Key::Named(Named::PageUp) => Some(Shortcut::Scroll(Scroll::PageUp)),
+        Key::Named(Named::PageDown) => Some(Shortcut::Scroll(Scroll::PageDown)),
+        Key::Named(Named::Home) => Some(Shortcut::Scroll(Scroll::Top)),
+        Key::Named(Named::End) => Some(Shortcut::Scroll(Scroll::End)),
         _ => None,
     }
 }
@@ -134,6 +183,7 @@ pub fn focusable<'a>(
     stack![
         content,
         container(space())
+            .id(RING)
             .width(Fill)
             .height(Fill)
             .style(move |_| container::Style {
@@ -146,6 +196,105 @@ pub fn focusable<'a>(
             })
     ]
     .into()
+}
+
+/// Looks for the ring and for the scrolling part it is in.
+#[derive(Default)]
+struct FindRing {
+    /// The scrolling part being gone through, and the one whose content
+    /// comes next: its name, how far it may show and how far it is.
+    inside: Option<Part>,
+    entering: Option<Part>,
+    found: Option<(Id, f32)>,
+}
+
+#[derive(Clone)]
+struct Part {
+    id: Option<Id>,
+    height: f32,
+    content_top: f32,
+    offset: f32,
+}
+
+/// Where a part `height` high at `offset` must go to show what is between
+/// `top` and `bottom` of its content; `None` when it is in sight.
+fn offset_for(top: f32, bottom: f32, height: f32, offset: f32) -> Option<f32> {
+    if top < offset + ROOM {
+        let to = (top - ROOM).max(0.0);
+        (to != offset).then_some(to)
+    } else if bottom > offset + height - ROOM {
+        // What is higher than the part is shown from its top.
+        Some((bottom - height + ROOM).min(top - ROOM).max(0.0))
+    } else {
+        None
+    }
+}
+
+impl Operation<(Id, f32)> for FindRing {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<(Id, f32)>)) {
+        let outer = self.inside.clone();
+        if let Some(part) = self.entering.take() {
+            self.inside = Some(part);
+        }
+        operate(self);
+        self.inside = outer;
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&Id::new(RING))
+            && let Some(Part {
+                id: Some(part),
+                height,
+                content_top,
+                offset,
+            }) = &self.inside
+        {
+            let top = bounds.y - content_top;
+            self.found =
+                offset_for(top, top + bounds.height, *height, *offset).map(|to| (part.clone(), to));
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.entering = Some(Part {
+            id: id.cloned(),
+            height: bounds.height,
+            content_top: content.y,
+            offset: translation.y,
+        });
+    }
+
+    fn finish(&self) -> Outcome<(Id, f32)> {
+        match &self.found {
+            Some(found) => Outcome::Some(found.clone()),
+            None => Outcome::None,
+        }
+    }
+}
+
+/// Finds the part to scroll and where to, when the ring is out of sight.
+pub fn find_ring() -> impl Operation<(Id, f32)> {
+    FindRing::default()
+}
+
+/// Scrolls the part the ring is in, when the ring is out of its sight.
+pub fn bring_into_view<T: Send + 'static>() -> Task<T> {
+    operate(find_ring()).then(|(id, y)| {
+        operation::scroll_to(
+            id,
+            AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
+        )
+    })
 }
 
 #[cfg(test)]
@@ -182,6 +331,19 @@ mod tests {
         // Cmd-Space and Alt-Tab are the system's.
         assert_eq!(shortcut(&Key::Named(Named::Space), cmd), None);
         assert_eq!(shortcut(&Key::Named(Named::Tab), Modifiers::ALT), None);
+    }
+
+    #[test]
+    fn an_action_out_of_sight_is_scrolled_to() {
+        // In sight: nothing moves.
+        assert_eq!(offset_for(100.0, 140.0, 500.0, 0.0), None);
+        // Below, above, and at the very top.
+        assert_eq!(offset_for(600.0, 640.0, 500.0, 0.0), Some(156.0));
+        assert_eq!(offset_for(100.0, 140.0, 500.0, 300.0), Some(84.0));
+        assert_eq!(offset_for(4.0, 40.0, 500.0, 300.0), Some(0.0));
+        assert_eq!(offset_for(4.0, 40.0, 500.0, 0.0), None);
+        // Higher than the part: from its top.
+        assert_eq!(offset_for(600.0, 1400.0, 500.0, 0.0), Some(584.0));
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub struct Parts {
     pub api: Box<dyn Coordinator + Send>,
     pub bucket: Bucket,
     pub settings: Settings,
-    pub engine: Engine,
+    pub engine: Option<Engine>,
     /// Run at the start of each analysis thread (background priority comes
     /// with the settings of "This computer").
     pub thread_start: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -242,7 +242,7 @@ impl Setup {
             api: Box::new(api),
             bucket: self.bucket(),
             settings,
-            engine: work::default_engine(),
+            engine: None,
             // Each analysis thread, and only those: the lowest priority.
             thread_start: Some(Arc::new(crate::platform::lower_priority)),
         })

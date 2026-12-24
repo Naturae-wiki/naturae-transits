@@ -12,7 +12,7 @@ use crate::app::{App, Disconnect, Message, RuleChange};
 use crate::brand::PRODUCT_NAME;
 use crate::screens::signals::rule;
 use crate::screens::stars::{clear, quiet_button};
-use crate::settings::{self, Appearance};
+use crate::settings::{self, Appearance, Layout};
 use crate::style::{MONO, Tokens};
 use crate::text as words;
 use crate::text::computer as c;
@@ -280,6 +280,25 @@ fn hour<'a>(
     .into()
 }
 
+/// The searches this computer takes part in. With one there is nothing to
+/// choose, so it is said and not offered.
+fn searches<'a>(t: &'static Tokens) -> El<'a> {
+    let rows = crate::searches::all()
+        .map(|about| {
+            row![
+                column![label(about.name, t), note(about.what, t)]
+                    .spacing(3)
+                    .width(Fill),
+                tag(c::SEARCH_ON.into(), t),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+        })
+        .collect();
+    group(c::SEARCHES, rows, t)
+}
+
 fn when<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let rules = app.settings().rules;
     let machine = app.machine();
@@ -411,6 +430,22 @@ fn appearance<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         })
         .collect();
     let settings = app.settings();
+    let layouts = Layout::ALL
+        .into_iter()
+        .map(|l| {
+            quiet_button(
+                c::layout(l).into(),
+                l == settings.layout,
+                Message::SetLayout(l),
+                t,
+            )
+        })
+        .collect();
+    let layout = column![
+        choice(c::LAYOUT, layouts, t),
+        note(c::layout_note(settings.layout), t)
+    ]
+    .spacing(8);
     let switch = |on: bool, message: fn(bool) -> Message| {
         vec![
             quiet_button(c::ON.into(), on, message(true), t),
@@ -437,7 +472,12 @@ fn appearance<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     .spacing(8);
     group(
         c::APPEARANCE,
-        vec![choice(c::PALETTE, chips, t), larger.into(), motion.into()],
+        vec![
+            choice(c::PALETTE, chips, t),
+            layout.into(),
+            larger.into(),
+            motion.into(),
+        ],
         t,
     )
 }
@@ -613,17 +653,18 @@ fn data<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
 
 /// "Show": the folder, in the system's file manager.
 fn show<'a>(folder: usize, t: &'static Tokens) -> El<'a> {
-    button(text(c::SHOW).size(12.5).color(t.soft))
+    let press = Message::ShowFolder(folder);
+    let show = button(text(c::SHOW).size(12.5).color(t.soft))
         .padding([4, 12])
-        .on_press(Message::ShowFolder(folder))
+        .on_press(press.clone())
         .style(move |_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then(|| Background::from(t.pill)),
             text_color: t.soft,
             border: rounded(999.0),
             ..button::Style::default()
-        })
-        .into()
+        });
+    crate::keys::focusable(press, 999.0, t, show)
 }
 
 fn about<'a>(t: &'static Tokens) -> El<'a> {
@@ -633,7 +674,7 @@ fn about<'a>(t: &'static Tokens) -> El<'a> {
             format!("{PRODUCT_NAME} {}", env!("CARGO_PKG_VERSION")),
             t
         ),
-        fact(c::ENGINE, transit_core::ALGORITHM.into(), t),
+        fact(c::ENGINE, naturae_client::searches::engines(), t),
         fact(
             c::PROTOCOL,
             transit_protocol::PROTOCOL_VERSION.to_string(),
@@ -653,6 +694,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         text(c::ABOUT).size(15).line_height(1.5).color(t.strong),
         space().height(22),
         work(app, t),
+        searches(t),
         when(app, t),
         network(app, t),
         appearance(app, t),

@@ -51,6 +51,8 @@ pub enum Recorded {
     Claimed {
         id: Uuid,
         tic: u64,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        engine: String,
         campaign: String,
         sectors: Vec<u16>,
         #[serde(with = "time::serde::rfc3339")]
@@ -172,6 +174,7 @@ impl Recorded {
             Event::Claimed { id, tic, task } => Recorded::Claimed {
                 id,
                 tic,
+                engine: task.engine,
                 campaign: task.campaign,
                 sectors: task.sectors,
                 deadline: task.deadline,
@@ -255,6 +258,7 @@ impl Recorded {
             Recorded::Claimed {
                 id,
                 tic,
+                engine,
                 campaign,
                 sectors,
                 deadline,
@@ -264,6 +268,7 @@ impl Recorded {
                 id,
                 tic,
                 task: TaskBrief {
+                    engine,
                     campaign,
                     sectors,
                     deadline,
@@ -356,6 +361,7 @@ mod tests {
                 id: id(),
                 tic: 261136679,
                 task: TaskBrief {
+                    engine: transit_core::ALGORITHM.into(),
                     campaign: "known-planets-test-1".into(),
                     sectors: vec![1, 2],
                     deadline: OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
