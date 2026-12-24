@@ -1,4 +1,4 @@
-# Volunteer quick start (closed test)
+# Volunteer quick start
 
 `naturae` lends your computer to naturae.wiki: it takes a star,
 downloads that star's public TESS light curves, searches them for transits
@@ -10,7 +10,8 @@ compares their reports.
 
 - **The results are not discoveries.** A signal in a report is not a
   planet, and nobody will call it one on the strength of this program.
-  Every campaign of the closed test is marked experimental.
+  The test campaigns were marked experimental; the public campaigns, from
+  `tess-s80-bright-1` on, are not, and every signal in them goes to a person.
 - **The engine is under validation.** Engine 0.5 passed all of its
   pre-registered criteria on data it had never seen, on 2026-12-10. That
   test has limits, listed in `validation/REPORT.md` (section "Limits"):
