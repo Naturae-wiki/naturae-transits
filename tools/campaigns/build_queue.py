@@ -10,6 +10,8 @@ Recipe (the one of campaigns/tess-s80-bright, on a whole sector instead of the f
 3. Rejected when TESSMAG (primary FITS header of the light curve) is missing or > 10. The header is read
    with HTTP Range requests only, never the whole file. A header that cannot be read after retries is
    left out and counted.
+   A TIC above 9999999999 is left out and counted too: the volunteer protocol does not take it (MAX_TIC in
+   crates/transit-protocol). Such ids are added targets, not always stars: 10005000001 is the core of M31.
 4. No filter on any engine result; no engine is run here.
 
 Writes campaigns/queue/tess-sNN-bright/{stars.csv,README.md,tess-sNN-bright-1.json} and adds the batch to
@@ -46,6 +48,7 @@ BUCKET = "https://stpubdata.s3.amazonaws.com"
 TOI_URL = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query=select+tid+from+toi&format=csv"
 RESERVED = {1, 14, 27, 40} | set(range(90, 100))
 TMAG_MAX = 10.0
+MAX_TIC = 9_999_999_999  # transit-protocol's MAX_TIC
 ENGINE = "transit-core 0.5.0"
 BLOCK = 2880
 FIRST_RANGE = 3 * BLOCK  # bytes=0-8639
@@ -201,6 +204,8 @@ def tmag_text(v):
 
 def write_stars(path, sector, kept, n):
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    big = (f"# Left out, TIC above {MAX_TIC} (outside the volunteer protocol): {', '.join(map(str, n['out_of_range']))}.\n"
+           if n["out_of_range"] else "")
     with open(path, "w") as f:
         f.write(
             f"# Unfiltered bright stars without a TOI, whole sector {sector}. Built by tools/campaigns/build_queue.py on {now} (UTC).\n"
@@ -211,6 +216,7 @@ def write_stars(path, sector, kept, n):
             f"#   TESSMAG (primary header keyword of the file, read with HTTP Range requests) is missing or > 10.\n"
             f"# No filter on any engine result; no engine was run. A file whose header could not be read: left out, counted.\n"
             f"# Candidates: {n['candidates']}. Rejected: in TOI table {n['rej_toi']}, TESSMAG > 10 {n['rej_faint']}, no TESSMAG {n['rej_missing']}. Unreadable: {n['unreadable']}.\n"
+            f"{big}"
             f"# Kept: {n['kept']} stars. Rows in listing order. Column tmag: TESSMAG parsed as f64.\n"
         )
         f.write("tic,sector,tmag\n")
@@ -249,7 +255,7 @@ Then `naturae campaign build --public --copies 2 --verify-permille 100 --deadlin
 - **Rejected, in TOI table**: {rej_toi} (`select tid from toi`: {toi_rows} rows, {toi_distinct} distinct TIC, fetched {toi_date}).
 - **Rejected, TESSMAG above 10**: {rej_faint}. **No TESSMAG**: {rej_missing}.
 - **Unreadable** (header not read after retries): {unreadable}{unreadable_list}.
-- **Kept: {kept} stars**, each with its sector-{sector} 2-minute light curve; the campaign file names sector {sector} for each.
+{big}- **Kept: {kept} stars**, each with its sector-{sector} 2-minute light curve; the campaign file names sector {sector} for each.
 - Campaign file: `transit-core 0.5.0`, default parameters, copies 2, `verify_permille` 100, 48 hours, public (`experimental: false`), {kept} tasks, {size} bytes, SHA-256 `{sha}`.
 
 What to expect: in proportion to the 200 stars of sector 80 (17 periodic signals, 9 without a binary flag), roughly {exp_sig} periodic signals, most of them binaries, variables or instrumental. Each needs a person; the verifier's load scales with the batch.
@@ -303,7 +309,7 @@ def main():
             for t, r in ex.map(one, failed):
                 results[t] = r
 
-    kept, faint, missing, unread = [], 0, 0, []
+    kept, faint, missing, unread, big = [], 0, 0, [], []
     for t, _ in todo:
         st, v = results[t]
         if st == "err":
@@ -312,10 +318,12 @@ def main():
             missing += 1
         elif v > TMAG_MAX:
             faint += 1
+        elif t > MAX_TIC:
+            big.append(t)
         else:
             kept.append((t, v))
     n = dict(candidates=len(cands), rej_toi=len(rej_toi), rej_faint=faint, rej_missing=missing,
-             unreadable=len(unread), kept=len(kept), toi_rows=toi_rows, toi_distinct=len(tids), toi_date=toi_date)
+             unreadable=len(unread), out_of_range=big, kept=len(kept), toi_rows=toi_rows, toi_distinct=len(tids), toi_date=toi_date)
     log(json.dumps(n))
     for t, e in unread:
         log(f"  unreadable TIC {t}: {e}")
@@ -348,10 +356,12 @@ def main():
     ul = ""
     if unread:
         ul = " (TIC " + ", ".join(str(t) for t, _ in unread[:30]) + (", ..." if len(unread) > 30 else "") + ")"
+    big_line = (f"- **Left out, TIC above {MAX_TIC}** (outside the volunteer protocol; not always a star): "
+                f"{len(big)} (TIC {', '.join(map(str, big))}).\n" if big else "")
     with open(os.path.join(out, "README.md"), "w") as f:
         f.write(README.format(sector=s, sector04=f"{s:04d}", bucket=BUCKET,
                               date=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
-                              size=len(body), sha=sha, unreadable_list=ul,
+                              size=len(body), sha=sha, unreadable_list=ul, big=big_line,
                               exp_sig=int(round(len(kept) * 17 / 200, -1)), **n))
 
     update_index(name, os.path.relpath(jpath, os.path.join(REPO, "campaigns", "queue")), sha)
