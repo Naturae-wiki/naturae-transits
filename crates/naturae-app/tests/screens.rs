@@ -20,12 +20,13 @@ use naturae_app::style::Mode;
 
 /// The computing states with a picture: the plan's list, by the names of
 /// `fixtures::STATES`.
-const COMPUTE: [&str; 22] = [
+const COMPUTE: [&str; 23] = [
     "not-connected",
     "connect-code",
     "first-star",
     "signals",
     "waiting",
+    "waiting-reopened",
     "paused",
     "on-battery",
     "offline",

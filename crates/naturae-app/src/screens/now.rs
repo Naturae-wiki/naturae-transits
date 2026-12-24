@@ -16,6 +16,7 @@ use iced::{Alignment, Background, Color, Fill, FillPortion, Length, Padding};
 
 use crate::app::{App, Message};
 use crate::chart::{FoldChart, Glyph, GlyphMark, Guide, LightChart, Plot};
+use crate::history::Record;
 use crate::model::{Count, Curves, Finished, InHand, Model, Status, Step};
 use crate::preview::{self, Preview, SectorCurve};
 use crate::report_view::{self, Marks, Strongest};
@@ -40,7 +41,7 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     responsive(move |size| {
         let narrow = size.width < NARROW;
         let short = size.height < SHORT;
-        let mut parts = column![head(model, t), now_line(model, t)];
+        let mut parts = column![head(app, t), now_line(model, t)];
         if let Some(card) = how_this_works(app, short, t) {
             parts = parts.push(card);
         }
@@ -63,11 +64,26 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
 
 // ---------------------------------------------------------------- head
 
-fn head<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
+/// The newest star this computer searched and sent, from the app's
+/// history: what the screen shows while no star is finished in this run.
+pub(crate) fn last_searched(app: &App) -> Option<&Record> {
+    app.history
+        .records()
+        .filter(|r| r.is_sent() && r.preview.as_ref().is_some_and(|p| !p.is_empty()))
+        .max_by_key(|r| r.finished_at())
+}
+
+fn head<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    let model = &app.model;
     let shown = model.shown();
-    let title = match shown {
-        Some(star) => format!("TIC {}", star.tic),
-        None => "No star searched yet".to_string(),
+    let last = shown.is_none().then(|| last_searched(app)).flatten();
+    let title = match (shown, last) {
+        (Some(star), _) => format!("TIC {}", star.tic),
+        (None, Some(record)) => format!("TIC {}", record.tic),
+        (None, None) if model.account_stars().is_some_and(|n| n > 0) => {
+            "Waiting for a star".to_string()
+        }
+        (None, None) => "No star searched yet".to_string(),
     };
     let heading: text::Rich<'a, (), Message> = rich_text![span(title)]
         .font(SERIF)
@@ -77,16 +93,24 @@ fn head<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
         // made 10 px shorter here and the 10 px go into the gap below.
         .line_height(iced::Pixels(34.0))
         .color(t.strong);
-    let subtitle = text(match shown {
-        Some(star) => subtitle(star, model.sector_shown()),
-        None => "No star has been searched on this computer since the app opened.".into(),
+    let subtitle = text(match (shown, last) {
+        (Some(star), _) => subtitle(star, model.sector_shown()),
+        (None, Some(record)) => super::stars::about(record, model.me.as_ref(), model.offset, true),
+        (None, None) => "No star has been searched on this computer yet.".into(),
     })
     .size(15)
     .color(t.soft);
 
     row![
         column![
-            eyebrow(&words::searched_ago(model), t.faint),
+            eyebrow(
+                &if last.is_some() {
+                    words::LAST_SEARCHED_HERE.to_string()
+                } else {
+                    words::searched_ago(model)
+                },
+                t.faint
+            ),
             // The serif's capitals and digits rise above its short line box.
             space().height(8),
             heading,
@@ -446,11 +470,14 @@ fn star_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
             })
             .into()
         }
-        None => column![
-            title(),
-            container(text(words::chart::NOTHING_YET).size(15).color(t.soft)).center(Fill)
-        ]
-        .into(),
+        None => match last_searched(app) {
+            Some(record) => record_chart(app, record, t),
+            None => column![
+                title(),
+                container(text(words::chart::NOTHING_YET).size(15).color(t.soft)).center(Fill)
+            ]
+            .into(),
+        },
     };
     card(t, content)
         .padding(Padding {
@@ -462,6 +489,60 @@ fn star_card<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
         .width(Fill)
         .height(Fill)
         .into()
+}
+
+/// The kept curve of a star of the history, with the marks of its report,
+/// in the sector of its strongest signal.
+fn record_chart<'a>(app: &'a App, record: &'a Record, t: &'static Tokens) -> El<'a> {
+    let sector = super::stars::sector_of(record, None);
+    let Some(preview) =
+        sector.and_then(|s| record.preview.iter().flatten().find(|p| p.sector == s))
+    else {
+        return column![eyebrow("Brightness of the star", t.faint)].into();
+    };
+    let marks = super::stars::marks(record, preview);
+    let guide = match &marks.pattern {
+        Some(p) => Guide::depth(p.depth),
+        None => Guide::level(&preview.bins),
+    };
+    let plot = Plot {
+        bins: preview.bins.clone(),
+        span: preview.span_days as f32,
+        dips: marks
+            .pattern
+            .iter()
+            .flat_map(|p| p.days.iter().map(|d| *d as f32))
+            .collect(),
+        single: marks.single.iter().map(|d| *d as f32).collect(),
+        guide,
+    };
+    column![
+        row![
+            eyebrow("Brightness of the star", t.faint),
+            space().width(Fill),
+            legend(record.signals.is_some(), &marks, t)
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+        space().height(10),
+        canvas(LightChart {
+            plot,
+            tokens: t,
+            caches: &app.caches,
+        })
+        .width(Fill)
+        .height(Fill),
+        space().height(6),
+        text(format!(
+            "Sector {}: {} measurements over {:.1} days.",
+            preview.sector,
+            words::thousands(preview.n_points as u64),
+            preview.span_days
+        ))
+        .size(12.5)
+        .color(t.faint),
+    ]
+    .into()
 }
 
 /// The curve of `sector` and the report's marks on it; or, when there is
@@ -805,13 +886,37 @@ fn signal_card<'a>(app: &'a App, narrow: bool, t: &'static Tokens) -> El<'a> {
     // card says that a signal is not a planet.
     let mut right: Option<El<'a>> = None;
     match model.shown() {
-        None => {
-            left = left.push(
-                text("Shown once the report of a star is finished.")
-                    .size(14)
-                    .color(t.soft),
-            );
-        }
+        None => match last_searched(app) {
+            Some(record) => match record.periodic().max_by(|a, b| a.snr.total_cmp(&b.snr)) {
+                Some(signal) => {
+                    if let Some(period) = signal.period_days {
+                        left = left.push(big(format!("{period:.2} days")));
+                    }
+                    let mut line = vec![format!("{} deep", words::percent(signal.depth))];
+                    if let Some(n) = signal.n_transits {
+                        line.push(words::plural(u64::from(n), "dip", "dips"));
+                    }
+                    line.push(format!("SNR {:.1}", signal.snr));
+                    left = left.push(space().height(6)).push(note(line.join(" · "), t));
+                    if let Some(flags) = words::flags_line(&signal.flags) {
+                        left = left.push(small(flags));
+                    }
+                }
+                None => {
+                    left = left
+                        .push(big("No repeating dip".into()))
+                        .push(space().height(6))
+                        .push(note("in this star.", t));
+                }
+            },
+            None => {
+                left = left.push(
+                    text("Shown once the report of a star is finished.")
+                        .size(14)
+                        .color(t.soft),
+                );
+            }
+        },
         Some(
             star @ Finished {
                 report: Some(report),
