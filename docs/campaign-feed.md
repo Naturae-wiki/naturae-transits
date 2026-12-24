@@ -34,8 +34,8 @@ The one change from `tess-s80-bright-1` is that the engine is not run before the
 
 **Supply:**
 - a sector has about 13,000 two-minute light curves (bucket listing on 2026-12-24: 12,998 in sector 80, 12,996 in 81, 12,988 in 100, 12,996 in 105);
-- in sector 80, 200 of the first 312 candidates passed the recipe (64 %);
-- so a sector gives very roughly 8,000 stars. The exact number for each batch is in its README.
+- about 37 % of a whole sector passes the recipe: 4,840 stars in sector 81, 4,688 in 82, 4,365 in 83 (the first 312 candidates of sector 80 passed at 64 %, because the low TIC numbers at the start of the listing are brighter stars);
+- so a batch is about 4,500 stars. The exact number for each batch is in its README.
 
 **Order: sector by sector, forward from 81.**
 - Every sector after 81 comes next (82, 83 and so on, up to the newest one in the bucket), skipping the reserved sectors 90 to 99.
@@ -70,7 +70,7 @@ campaigns/queue/<batch>/<name>.json   the campaign file the site loads
 
 ```
 # name             path (relative to this folder)        sha256 of the file
-tess-s81-bright    tess-s81-bright/tess-s81-bright.json   3f5c…(64 hex digits)
+tess-s81-bright-1 tess-s81-bright/tess-s81-bright-1.json 1ec71908…(64 hex digits)
 ```
 
 - Fields are separated by spaces or tabs.
@@ -163,7 +163,7 @@ pub enum Polled {
    - Any bad line rejects the whole INDEX, with an error naming the line number. Nothing is loaded from a half-understood queue.
 6. **Pick.** Read which INDEX names already exist in `compute_campaigns` in any state, closed included (`select name from compute_campaigns where name = any($1)`). Take the first line, in file order, whose name is not there. Loading is idempotent by name: a batch loaded once, then closed by a verifier, is never loaded again. If there is none, return `NothingNew`. Log `compute: feed has no new batch` only when the previous poll's result was not already `NothingNew`, so an empty queue does not log every 10 minutes.
 7. **Fetch the file.**
-   - Its address is `feed.url` up to and including its last `/`, followed by `path`. For the production URL that is `https://raw.githubusercontent.com/Naturae-wiki/naturae-transits/main/campaigns/queue/` + `tess-s81-bright/tess-s81-bright.json`.
+   - Its address is `feed.url` up to and including its last `/`, followed by `path`. For the production URL that is `https://raw.githubusercontent.com/Naturae-wiki/naturae-transits/main/campaigns/queue/` + `tess-s81-bright/tess-s81-bright-1.json`.
    - Status 200 only.
    - At most `MAX_CAMPAIGN_BODY_BYTES` (32 MiB), the upload endpoint's limit, enforced the same way as for INDEX.
 8. **Digest.** Compute the SHA-256 of the bytes as received (`sha2` is already a dependency), as lowercase hex. It must equal the INDEX field, otherwise error `feed: <name>: sha256 mismatch`. Nothing is parsed before this check.
@@ -187,7 +187,7 @@ pub enum Polled {
     - If the insert reports `NameTaken` (the other server slot loaded it a moment earlier), roll back and return `NothingNew`.
 11. **Log** one line on success:
     `tracing::info!(target: "compute", "compute: feed loaded {name} ({tasks} tasks)")`
-    For example: `compute: feed loaded tess-s81-bright (7912 tasks)`. Return `Loaded`.
+    For example: `compute: feed loaded tess-s81-bright-1 (4840 tasks)`. Return `Loaded`.
 
 **At most one batch per poll.** After a load, the next poll counts again. If one sector is still below the threshold (a tiny sector), the next batch follows 10 minutes later, not at once.
 
@@ -249,8 +249,8 @@ A loaded batch is an ordinary active, non-experimental campaign. `/api/v1/comput
 The verifier loads the queue by hand, in INDEX order, from the Mac, as the runbook says (`docs/compute-runbook.md`, stage 4):
 
 ```bash
-shasum -a 256 campaigns/queue/tess-s81-bright/tess-s81-bright.json   # must equal INDEX
-naturae campaign upload campaigns/queue/tess-s81-bright/tess-s81-bright.json --confirm-public
+shasum -a 256 campaigns/queue/tess-s81-bright/tess-s81-bright-1.json   # must equal INDEX
+naturae campaign upload campaigns/queue/tess-s81-bright/tess-s81-bright-1.json --confirm-public
 ```
 
 The campaign name is the same either way. A batch loaded by hand is therefore skipped by the feed once it runs: idempotency by name.
