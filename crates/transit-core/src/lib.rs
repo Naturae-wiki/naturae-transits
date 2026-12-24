@@ -7,6 +7,7 @@ pub mod dips;
 pub mod edges;
 pub mod events;
 pub mod fits;
+pub mod joint;
 pub mod noise;
 pub mod phase_locked;
 pub mod prepare;
