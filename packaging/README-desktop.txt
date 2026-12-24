@@ -9,8 +9,8 @@ Two programs for the planet search of naturae.wiki:
 
 Start naturae-app and follow its first screen. Nothing needs installing.
 
-Windows: the programs are not signed yet; choose "More info", then
-"Run anyway".
+Windows: the programs are not signed yet. When SmartScreen says it
+protected your PC, choose "More info", then "Run anyway" (once for each).
 
 Linux: the app needs the X11 libraries a desktop already has. On a minimal
 system, install them first (Ubuntu and Debian:
