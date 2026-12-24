@@ -188,7 +188,11 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum -- *.zip *.tar.gz > SHA256SUMS
+          # The Mac disk image is built on a Mac and added afterwards: after
+          # adding it, run tools/package/checksums.sh, which writes this file
+          # again with the .dmg in it.
+          shopt -s nullglob
+          sha256sum -- *.zip *.tar.gz *.dmg > SHA256SUMS
           cat SHA256SUMS
           # The address of the installer is in the newest release, whichever program that is of.
           cp ../packaging/install.sh .
