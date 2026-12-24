@@ -1972,3 +1972,93 @@ fn e2e_app_world() {
     drop(busy);
     note("demo world: stop asked; cleaning up");
 }
+
+/// The phone app's library (`naturae-mobile`, through the same calls the
+/// app's module makes) against the real site: a link by code, approved by
+/// SQL as above, then one star searched and sent.
+#[test]
+#[ignore = "needs the site and a database: run tools/e2e/run.sh"]
+fn e2e_phone_links_and_searches() {
+    use naturae_mobile::{Compute, Config, Ended, LinkState, Phase, Share};
+
+    let w = World::start("phone");
+    let star = pi_men();
+    w.bucket.put(&star);
+    let verifier = w.verifier();
+    w.upload_campaign(&verifier, "e2e-phone", &[&star], 1, 0);
+    let owner = w.account();
+
+    let app_dir = w.dir.join("phone");
+    let phone = Compute::new(Config {
+        app_dir: app_dir.display().to_string(),
+        server: Some(w.server()),
+        bucket: Some(w.bucket.base()),
+    })
+    .expect("the phone's library");
+    assert!(!phone.is_linked().unwrap());
+
+    let deadline = || Instant::now() + Duration::from_secs(60);
+    phone.link_begin("e2e phone".into());
+    let until = deadline();
+    let code = loop {
+        match phone.link_state() {
+            LinkState::Code {
+                user_code, page, ..
+            } => break (user_code, page),
+            LinkState::Asking | LinkState::Idle => {}
+            other => panic!("unexpected link state {other:?}"),
+        }
+        assert!(Instant::now() < until, "no code came");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(code.1, format!("{}link", w.server()));
+    approve_link("e2e phone", owner);
+    let until = deadline();
+    loop {
+        match phone.link_state() {
+            LinkState::Linked { label } => {
+                assert_eq!(label, "e2e phone");
+                break;
+            }
+            LinkState::Code { .. } => {}
+            other => panic!("unexpected link state {other:?}"),
+        }
+        assert!(Instant::now() < until, "the link was never confirmed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(phone.is_linked().unwrap());
+
+    phone
+        .start(Share {
+            jobs: 1,
+            max_mbps: None,
+            max_seconds: Some(300),
+            max_stars: Some(1),
+            daily_bytes: Some(1_000_000_000),
+            no_wait: true,
+        })
+        .expect("the search starts");
+    assert!(phone.wait(300_000), "the search did not end");
+    let status = phone.status();
+    note(&format!("phone: {status:?}"));
+    assert_eq!(status.ended, Some(Ended::Stopped));
+    assert_eq!(status.phase, Phase::Idle);
+    assert_eq!((status.analysed, status.sent), (1, 1));
+    assert_eq!(status.tic, Some(star.tic));
+    assert!(status.run_bytes > 0 && status.today_bytes >= status.run_bytes);
+    assert!(!phone.log_since(0).is_empty());
+
+    let rows = copies("e2e-phone", star.tic);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].submitted);
+    assert_eq!(rows[0].account, Some(owner.to_string()));
+    let client = sql_one(&format!(
+        "select client from compute_assignments a join compute_tasks t on t.id = a.task_id \
+         where t.tic = {} and a.account_id = '{owner}'",
+        star.tic
+    ));
+    // The name is fixed once per process: alone, this scenario's process is
+    // the phone's (`naturae-mobile`); after other scenarios it is the
+    // command line's, which named it first.
+    assert_eq!(client, naturae_client::api::client_info().client);
+}

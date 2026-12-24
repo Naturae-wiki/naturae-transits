@@ -1,0 +1,3 @@
+# Names of the generated bindings (the app's modules/naturae-compute).
+[bindings.kotlin]
+package_name = "wiki.naturae.compute.ffi"
