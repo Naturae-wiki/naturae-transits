@@ -578,14 +578,20 @@ fn computers<'a>(app: &'a App, t: &'static Tokens) -> Option<El<'a>> {
             ]
             .spacing(3)
             .width(Fill);
-            let busy = d.holding > 0;
+            // A dot and a word: never the colour alone.
+            let (dot, ring, color) = match c::state(d, now) {
+                c::State::Working => (t.live, t.live_ring, t.live),
+                c::State::Idle => (t.accent, iced::Color::TRANSPARENT, t.soft),
+                c::State::Offline => (t.faint, iced::Color::TRANSPARENT, t.faint),
+            };
             let right = column![
                 text(c::computer_sent(d)).size(13.5).color(t.soft),
-                text(c::computer_seen(d, now)).size(12.5).color(if busy {
-                    t.live
-                } else {
-                    t.faint
-                }),
+                row![
+                    crate::view::ring_dot(7.0, 3.0, dot, ring),
+                    text(c::computer_seen(d, now)).size(12.5).color(color)
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
             ]
             .spacing(3)
             .align_x(Alignment::End);
@@ -595,6 +601,10 @@ fn computers<'a>(app: &'a App, t: &'static Tokens) -> Option<El<'a>> {
                 .into()
         })
         .collect();
+    rows.insert(
+        0,
+        text(c::summary(devices, now)).size(13).color(t.soft).into(),
+    );
     rows.push(
         row![
             text(c::computers_remove(words::site(app.model.demo)))
