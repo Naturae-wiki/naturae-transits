@@ -135,7 +135,7 @@ On macOS, under `~/Library/Application Support/wiki.Naturae.naturae-transits/`:
 | `work/` | the star in hand, results not sent yet, downloaded light curves (deleted after each analysis) | shared with the command line; the app writes nothing of its own here |
 | `app/` | `settings.json`, `history.jsonl`, `saved/` (the pages kept to read offline) | the app's |
 
-The computer's token is in the keychain, service `wiki.naturae.compute`, shared with the command line. The demo build keeps everything in the folders it is given and its token in a file.
+The computer's token is in the keychain, service `wiki.naturae.compute`, shared with the command line. Where the keychain cannot be used (a Linux computer without a Secret Service), it is in `token` in the data folder, the command line's same file. The demo build keeps everything in the folders it is given and its token in a file.
 
 ## Remove everything
 
