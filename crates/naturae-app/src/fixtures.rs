@@ -674,6 +674,18 @@ fn devices_of(model: &Model) -> Vec<transit_protocol::AccountDevice> {
             stars_sent: 12,
             holding: 0,
         },
+        AccountDevice {
+            id: Uuid::from_u128(3),
+            label: "Pixel 8".into(),
+            scope: Scope::Volunteer,
+            platform: "android-aarch64".into(),
+            client: "naturae-mobile 0.1.0".into(),
+            linked_at: model.now - Duration::days(1),
+            last_used_at: model.now - Duration::minutes(8),
+            this: false,
+            stars_sent: 31,
+            holding: 0,
+        },
     ]
 }
 

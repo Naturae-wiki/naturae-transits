@@ -859,11 +859,11 @@ pub mod computer {
     }
 
     pub const APPEARANCE: &str = "Appearance";
-    pub const COMPUTERS: &str = "Your computers";
+    pub const COMPUTERS: &str = "Your devices";
     pub const THIS_ONE: &str = "this one";
     /// Under the list: removing one is done signed in, on the site.
     pub fn computers_remove(site: &str) -> String {
-        format!("To remove a computer, open your account page on {site}.")
+        format!("To rename or remove a device, open your account page on {site}.")
     }
 
     /// "Mac", "Linux", "Windows", from `macos-aarch64` and the like.
@@ -873,6 +873,8 @@ pub mod computer {
             "macos" => "Mac".into(),
             "linux" => "Linux".into(),
             "windows" => "Windows".into(),
+            "android" => "Android".into(),
+            "ios" => "iPhone or iPad".into(),
             _ => platform.to_string(),
         }
     }
@@ -883,6 +885,7 @@ pub mod computer {
         let name = match name {
             "naturae-desktop" => "Naturae app",
             "naturae-transits" => "command line",
+            "naturae-mobile" => "phone app",
             other => other,
         };
         format!("{name} {version}").trim_end().to_string()
@@ -906,13 +909,57 @@ pub mod computer {
         format!("{} sent", plural(d.stars_sent, "star", "stars"))
     }
 
-    /// "searching 2 stars", or when it was last heard of: "seen just now",
-    /// "seen 12 min ago", "seen 3 h ago", "seen 2 days ago".
-    pub fn computer_seen(d: &AccountDevice, now: OffsetDateTime) -> String {
-        if d.holding > 0 {
-            return format!("holding {}", plural(d.holding, "star", "stars"));
+    /// What a device is doing, by the site's rule: heard of in the last 30
+    /// minutes and holding a star, working; heard of, holding none, idle;
+    /// not heard of for longer, offline.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum State {
+        Working,
+        Idle,
+        Offline,
+    }
+
+    pub fn state(d: &AccountDevice, now: OffsetDateTime) -> State {
+        if now - d.last_used_at > Duration::minutes(30) {
+            State::Offline
+        } else if d.holding > 0 {
+            State::Working
+        } else {
+            State::Idle
         }
-        let ago = now - d.last_used_at;
+    }
+
+    /// "2 devices · 1 working now".
+    pub fn summary(devices: &[AccountDevice], now: OffsetDateTime) -> String {
+        let working = devices
+            .iter()
+            .filter(|d| state(d, now) == State::Working)
+            .count() as u64;
+        format!(
+            "{} · {} working now",
+            plural(devices.len() as u64, "device", "devices"),
+            if working == 0 {
+                "none".to_string()
+            } else {
+                working.to_string()
+            }
+        )
+    }
+
+    /// "Working on 2 stars"; or the state and when it was last heard of:
+    /// "Idle · seen just now", "Offline · seen 2 days ago".
+    pub fn computer_seen(d: &AccountDevice, now: OffsetDateTime) -> String {
+        let word = match state(d, now) {
+            State::Working => {
+                return format!("Working on {}", plural(d.holding, "star", "stars"));
+            }
+            State::Idle => "Idle",
+            State::Offline => "Offline",
+        };
+        format!("{word} · {}", seen_ago(now - d.last_used_at))
+    }
+
+    fn seen_ago(ago: Duration) -> String {
         if ago < Duration::minutes(5) {
             "seen just now".into()
         } else if ago < Duration::hours(1) {
@@ -1582,17 +1629,56 @@ mod tests {
             "Mac · Naturae app 0.1.0 · linked 10 Dec 2026"
         );
         assert_eq!(computer::computer_sent(&d), "1 star sent");
-        assert_eq!(computer::computer_seen(&d, now), "holding 2 stars");
-        d.holding = 0;
+        assert_eq!(computer::computer_seen(&d, now), "Working on 2 stars");
+        assert_eq!(computer::state(&d, now), computer::State::Working);
         let seen = |d: &mut transit_protocol::AccountDevice, ago: time::Duration| {
             d.last_used_at = now - ago;
             computer::computer_seen(d, now)
         };
-        assert_eq!(seen(&mut d, time::Duration::minutes(2)), "seen just now");
-        assert_eq!(seen(&mut d, time::Duration::minutes(12)), "seen 12 min ago");
-        assert_eq!(seen(&mut d, time::Duration::hours(3)), "seen 3 h ago");
-        assert_eq!(seen(&mut d, time::Duration::days(1)), "seen 1 day ago");
+        // Holding stars but not heard of for over 30 minutes: offline.
+        assert_eq!(
+            seen(&mut d, time::Duration::minutes(40)),
+            "Offline · seen 40 min ago"
+        );
+        d.holding = 0;
+        assert_eq!(
+            seen(&mut d, time::Duration::minutes(2)),
+            "Idle · seen just now"
+        );
+        assert_eq!(
+            seen(&mut d, time::Duration::minutes(12)),
+            "Idle · seen 12 min ago"
+        );
+        assert_eq!(computer::state(&d, now), computer::State::Idle);
+        assert_eq!(
+            seen(&mut d, time::Duration::minutes(31)),
+            "Offline · seen 31 min ago"
+        );
+        assert_eq!(
+            seen(&mut d, time::Duration::hours(3)),
+            "Offline · seen 3 h ago"
+        );
+        assert_eq!(
+            seen(&mut d, time::Duration::days(1)),
+            "Offline · seen 1 day ago"
+        );
+        assert_eq!(computer::state(&d, now), computer::State::Offline);
         assert_eq!(computer::platform("linux-x86_64"), "Linux");
+        assert_eq!(computer::platform("android-aarch64"), "Android");
+        assert_eq!(computer::platform("ios-aarch64"), "iPhone or iPad");
+        assert_eq!(computer::program("naturae-mobile 0.1.0"), "phone app 0.1.0");
+        let mut phone = d.clone();
+        phone.platform = "android-aarch64".into();
+        phone.last_used_at = now;
+        phone.holding = 1;
+        assert_eq!(
+            computer::summary(&[d.clone(), phone], now),
+            "2 devices · 1 working now"
+        );
+        assert_eq!(
+            computer::summary(std::slice::from_ref(&d), now),
+            "1 device · none working now"
+        );
         assert_eq!(computer::platform("plan9"), "plan9");
         assert_eq!(
             computer::program("naturae-transits 0.2.0"),
