@@ -732,7 +732,7 @@ fn run(
         sleeper: &sleeper,
         jitter: &jitter,
         now: &Instant::now,
-        engine: work::default_engine(),
+        engine: None,
         analysis_limit: work::ANALYSIS_LIMIT,
         observer: &observer,
         thread_start: Some(Arc::new(lower_priority)),
