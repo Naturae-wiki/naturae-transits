@@ -1,0 +1,9 @@
+# Campaign queue. One line per batch, in load order:
+#   <campaign name> <path of the campaign file, relative to this folder> <sha256 of that file>
+# The site reads this file from the main branch when its open stars run low, takes the first batch
+# whose name it has not loaded yet, checks the file's SHA-256 against this line, and loads it.
+# A name it already has is skipped. The "name" inside each campaign file equals the name on its line. Lines starting with # are comments.
+# Built by tools/campaigns/build_queue.py; see docs/campaign-feed.md.
+tess-s81-bright-1 tess-s81-bright/tess-s81-bright-1.json 1ec71908847a2ad010137053bbe8f6f1d307a685da4208c2157ca2494812b849
+tess-s82-bright-1 tess-s82-bright/tess-s82-bright-1.json c6e97be5e28961ee42c0f763db1336cd5856e451bacf56b18413cdde280d4296
+tess-s83-bright-1 tess-s83-bright/tess-s83-bright-1.json ce00dfd4f4b7c05bcdd916f4cdb020f4450468080dc89c7afc9c246a6aaf0e4c
