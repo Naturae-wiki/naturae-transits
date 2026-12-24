@@ -1,0 +1,1413 @@
+{
+  "name": "tess-s80-bright-1",
+  "title": "TESS sector 80: 200 bright stars nobody has flagged",
+  "engine": "transit-core 0.5.0",
+  "params": "{\"min_points\":500,\"detrend_window_days\":1.0,\"clip_sigma\":5.0,\"period_min_days\":0.5,\"bin_minutes\":20.0,\"duration_bins\":[3,4,6,9,12,18],\"max_duty_cycle\":0.15,\"periodic_snr_min\":7.1,\"single_durations_hours\":[1.0,2.0,3.0,4.0,6.0,8.0],\"single_snr_min\":8.0,\"max_single_dips\":5,\"gap_hours\":0.5,\"odd_even_sigma_max\":3.0,\"secondary_snr_max\":5.0,\"shape_ratio_max\":1.3,\"depth_max\":0.05,\"gap_fraction_max\":0.5,\"min_transits\":2,\"event_cover_min\":0.5,\"event_depth_ratio_min\":0.5,\"cadence_minutes\":2.0,\"noise_min_points\":5,\"segment_gap_days\":0.5,\"edge_days\":0.5,\"noise_min_windows\":100,\"detection_noise\":\"Whole\",\"vetting_noise\":\"MaskedBoth\",\"variable_snr_min\":30.0,\"variable_min_events\":5,\"secondary_anywhere\":true,\"phase_locked\":true,\"phase_locked_corr_min\":0.8,\"phase_locked_amp_ratio_min\":0.5,\"phase_locked_min_cycles\":2.0,\"phase_locked_bins\":10,\"phase_locked_min_common_bins\":6}",
+  "copies": 2,
+  "verify_permille": 100,
+  "deadline_hours": 48,
+  "priority": 0,
+  "experimental": false,
+  "tasks": [
+    {
+      "tic": 1296034,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1299270,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1303740,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1378892,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1506919,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1601487,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1603996,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1615151,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1981698,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 1987617,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 2073028,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 2073517,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 2270606,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 2382387,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 2885952,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3073982,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3074122,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3197834,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3396651,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3409107,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3480663,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3564624,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3672093,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 3770318,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 4663902,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 4665760,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 4947157,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5112471,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5112924,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5116006,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5119786,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5204958,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5205367,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5208700,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5211713,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5262805,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5321354,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5351818,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5352828,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5353652,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5355234,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5421862,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5433058,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5494171,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 5555857,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6074508,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6257199,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6259211,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6336219,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6346165,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6348255,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6348560,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6384843,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6455265,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6488530,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6488954,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6537737,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6642604,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6732131,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6737561,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6798785,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6800200,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6808015,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 6820829,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7004136,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7076583,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7078536,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7159137,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7160677,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7189824,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7302777,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7377839,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7377864,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7378003,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7385410,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7386277,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7456158,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7563423,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7566222,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7572103,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7578878,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7584049,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7584971,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7610402,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7617177,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7618785,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7619197,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7620095,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7620704,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7622763,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7678535,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7679045,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7679733,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7686889,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7745505,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7754123,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7757070,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7778831,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7800921,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7802263,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7802513,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7823852,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7849727,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7854182,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7856273,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7857074,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7900693,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7937401,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7939135,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7946005,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7959270,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7961848,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7963939,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 7967445,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8147643,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8148806,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8182781,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8236419,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8237013,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8264993,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8270249,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8275016,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8276065,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8440406,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8443041,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8471283,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8472308,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8472329,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8515082,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8534664,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8561543,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8719504,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8733478,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8838399,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8841544,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8842760,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8923288,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8928777,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8928826,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 8935114,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9022516,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9119358,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9120510,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9128554,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9397556,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9399090,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9400093,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9509645,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9615861,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9714600,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9719248,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9773279,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9781213,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9815387,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9820072,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9864632,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9879461,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9936487,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 9980031,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10129567,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10140847,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10146396,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10147085,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10203873,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10224317,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10236432,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10267410,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10287653,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10290020,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10312166,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10357755,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10359164,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10359202,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10363182,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10363353,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10392744,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10398604,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10407494,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10412594,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10474531,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10489767,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10491567,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10492491,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10513491,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10515510,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10519677,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10523868,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10581417,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10583539,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10588679,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 10589360,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 12886801,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13044689,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13291099,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13299846,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13400361,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13404794,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13409949,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13506141,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    },
+    {
+      "tic": 13512272,
+      "sectors": [
+        80
+      ],
+      "priority": 0
+    }
+  ]
+}
