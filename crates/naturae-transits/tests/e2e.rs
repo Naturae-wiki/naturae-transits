@@ -1598,7 +1598,7 @@ fn e2e_library_drives_the_loop() {
         sleeper: &sleeper,
         jitter: &|d| d / 2,
         now: &Instant::now,
-        engine: work::default_engine(),
+        engine: None,
         analysis_limit: work::ANALYSIS_LIMIT,
         observer: &observer,
         thread_start: None,

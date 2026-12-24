@@ -6,7 +6,9 @@ jobs:
       # Every platform reports, also when another one fails.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS is in macos.yml: its runners are seldom given to this
+        # organisation, and a missing runner would fail every pull request.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       # ureq's TLS backend builds aws-lc-sys, which needs NASM on x86_64 Windows unless prebuilt objects are used.

@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use iced::advanced::svg::Data;
 use iced::widget::svg;
 
 /// The figures of one page that are asked of the site; the rest are shown
@@ -39,6 +40,16 @@ pub struct Checked {
     pub handle: svg::Handle,
     pub width: f32,
     pub height: f32,
+}
+
+impl Checked {
+    /// The SVG as it came, to keep with a saved page.
+    pub fn source(&self) -> Option<&str> {
+        match self.handle.data() {
+            Data::Bytes(bytes) => std::str::from_utf8(bytes).ok(),
+            Data::Path(_) => None,
+        }
+    }
 }
 
 /// Why a figure is not drawn.

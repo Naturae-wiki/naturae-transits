@@ -45,6 +45,8 @@ pub struct Content {
     /// In place of the list, when it is empty.
     pub empty: Option<&'static str>,
     pub rows: Vec<Row>,
+    /// The signals after those of `rows`.
+    pub left: usize,
 }
 
 /// "0.0248 % deep · 5 dips · SNR 26.8".
@@ -78,22 +80,31 @@ pub fn content(
     me: Option<&MeResponse>,
     offset: UtcOffset,
     demo: bool,
+    most: usize,
 ) -> Content {
     let rows: Vec<Row> = history
         .sent_signals()
+        .take(most)
         .map(|(record, signal)| row_of(record, signal, offset))
         .collect();
     Content {
         about: words::history::SIGNALS_ABOUT,
         confirmed: words::history::confirmed(me.map(|me| me.signals), demo),
         empty: rows.is_empty().then_some(words::history::SIGNALS_EMPTY),
+        left: history.sent_signals().count() - rows.len(),
         rows,
     }
 }
 
 pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
     let model = &app.model;
-    let content = content(&app.history, model.me.as_ref(), model.offset, model.demo);
+    let content = content(
+        &app.history,
+        model.me.as_ref(),
+        model.offset,
+        model.demo,
+        app.rows_shown,
+    );
     let mut body = column![
         eyebrow("Signals", t.faint),
         space().height(10),
@@ -133,7 +144,10 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                 // A click opens the star, with a way back here.
                 let open = Message::OpenStarFrom(signal.id, crate::app::Screen::Signals);
                 let line = signal_row(star, !same_sector, signal, t);
-                list = list.push(
+                list = list.push(crate::keys::focusable(
+                    open.clone(),
+                    10.0,
+                    t,
                     button(line)
                         .width(Fill)
                         .padding([0, 10])
@@ -148,9 +162,12 @@ pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                             border: crate::view::rounded(10.0),
                             ..button::Style::default()
                         }),
-                );
+                ));
             }
             body = body.push(card(t, list).padding([6, 8]).width(Fill));
+            if content.left > 0 {
+                body = body.push(super::stars::more(content.left, t));
+            }
         }
     }
     container(scroll(super::stars::clear(body), t))

@@ -681,7 +681,7 @@ impl Model {
                     wall_seconds: *wall_seconds,
                     signals: *signals,
                     experimental: *experimental,
-                    report: serde_json::from_str(report).ok(),
+                    report: crate::searches::tess_report(report),
                     campaign,
                     sent: false,
                     curves,

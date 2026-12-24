@@ -15,6 +15,10 @@ name: Release CLI
 on:
   push:
     tags: ["cli-v*"]
+  # A pull request that changes how the programs are built builds them,
+  # and publishes nothing.
+  pull_request:
+    paths: [".github/workflows/release*.yml", "packaging/**", "Cargo.lock"]
   workflow_dispatch:
 
 permissions:
@@ -26,44 +30,52 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, features: "--no-default-features" }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, features: "--no-default-features" }
-          - { target: aarch64-apple-darwin, os: macos-latest, features: "" }
-          - { target: x86_64-apple-darwin, os: macos-latest, features: "" }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, features: "" }
+          - { name: linux-x86_64, targets: x86_64-unknown-linux-gnu, os: ubuntu-22.04, features: "--no-default-features" }
+          - { name: linux-aarch64, targets: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, features: "--no-default-features" }
+          # Both macOS programs in one job: GitHub seldom gives this
+          # organisation a macOS runner (see ci.yml), so it may need a re-run.
+          # The Apple silicon one is cross-compiled and cannot be started here.
+          - { name: macos, targets: x86_64-apple-darwin aarch64-apple-darwin, toolchain: "x86_64-apple-darwin,aarch64-apple-darwin", os: macos-15-intel, features: "" }
+          - { name: windows-x86_64, targets: x86_64-pc-windows-msvc, os: windows-latest, features: "" }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     env:
       # ureq's TLS backend builds aws-lc-sys, which needs NASM on x86_64 Windows unless prebuilt objects are used.
       AWS_LC_SYS_PREBUILT_NASM: "1"
+      TARGETS: ${{ matrix.targets }}
+      FEATURES: ${{ matrix.features }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      - name: Build
-        shell: bash
-        run: cargo build --release --locked -p naturae-transits --bin naturae --target ${{ matrix.target }} ${{ matrix.features }}
-      - name: Check it starts
-        if: matrix.target != 'x86_64-apple-darwin'
-        shell: bash
-        run: ./target/${{ matrix.target }}/release/naturae --version
-      - name: Package
-        shell: bash
+          targets: ${{ matrix.toolchain || matrix.targets }}
+      - name: Build, check it starts, package
         run: |
-          name="naturae-${{ matrix.target }}"
-          mkdir -p "dist/$name"
-          cp LICENSE packaging/README.txt "dist/$name/"
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/naturae.exe" "dist/$name/"
-            (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
-          else
-            cp "target/${{ matrix.target }}/release/naturae" "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
-          fi
+          for target in $TARGETS; do
+            # shellcheck disable=SC2086 # FEATURES is empty or one flag
+            cargo build --release --locked -p naturae-transits --bin naturae --target "$target" $FEATURES
+            exe=
+            if [[ "$target" == *windows* ]]; then exe=.exe; fi
+            if [ "$target" != aarch64-apple-darwin ]; then
+              "./target/$target/release/naturae$exe" --version
+            fi
+            name="naturae-$target"
+            mkdir -p "dist/$name"
+            cp LICENSE packaging/README.txt "target/$target/release/naturae$exe" "dist/$name/"
+            if [ -n "$exe" ]; then
+              (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+            else
+              tar -C dist -czf "dist/$name.tar.gz" "$name"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: naturae-${{ matrix.target }}
-          path: dist/naturae-${{ matrix.target }}.*
+          name: naturae-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
           if-no-files-found: error
 
   release:

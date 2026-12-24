@@ -239,6 +239,7 @@ fn sidebar<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
                         },
                     }
                 })
+                .id(crate::keys::SIDE)
                 .height(Fill),
             space().height(14),
             row![account(app, t), mode_switch(app.mode, t)].align_y(Alignment::Center),

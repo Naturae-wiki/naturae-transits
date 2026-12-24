@@ -19,6 +19,7 @@ use crate::chart::{FoldChart, Glyph, GlyphMark, Guide, LightChart, Plot};
 use crate::model::{Count, Curves, Finished, InHand, Model, Status, Step};
 use crate::preview::{self, Preview, SectorCurve};
 use crate::report_view::{self, Marks, Strongest};
+use crate::settings::Layout;
 use crate::style::{NOW_RING, SANS_MEDIUM, SERIF, Tokens};
 use crate::text as words;
 use crate::view::{El, card, eyebrow, eyebrow_wrapping, note, ring_dot};
@@ -32,6 +33,9 @@ const NARROW: f32 = 880.0;
 const SHORT: f32 = 620.0;
 
 pub fn view<'a>(app: &'a App, t: &'static Tokens) -> El<'a> {
+    if app.settings().layout == Layout::Simple {
+        return super::simple::view(app, t);
+    }
     let model = &app.model;
     responsive(move |size| {
         let narrow = size.width < NARROW;
@@ -132,7 +136,7 @@ fn subtitle(star: &Finished, shown: Option<u16>) -> String {
 }
 
 /// The status pill: a dot and a word (never the colour alone).
-fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
+pub(crate) fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
     let (dot, ring) = match status {
         Status::Working => (t.live, t.live_ring),
         Status::Starting | Status::Pausing => (t.accent, NOW_RING),
@@ -155,7 +159,7 @@ fn pill<'a>(status: &Status, t: &'static Tokens) -> El<'a> {
     .into()
 }
 
-fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
+pub(crate) fn action<'a>(status: &Status, t: &'static Tokens) -> Option<El<'a>> {
     let label = words::action(status)?;
     let message = if *status == Status::Disconnected {
         Message::ConnectAgain
@@ -207,7 +211,10 @@ fn now_line<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
             // The button beside the status opens the account page; asking
             // the site again is here.
             if words::opens_account_page(&model.status) {
-                line = line.push(space().width(Fill)).push(
+                line = line.push(space().width(Fill)).push(crate::keys::focusable(
+                    Message::TogglePause,
+                    999.0,
+                    t,
                     button(text("Try again").size(13).color(t.strong))
                         .padding([5, 12])
                         .on_press(Message::TogglePause)
@@ -225,7 +232,7 @@ fn now_line<'a>(model: &'a Model, t: &'static Tokens) -> El<'a> {
                             },
                             ..button::Style::default()
                         }),
-                );
+                ));
             }
             line.into()
         }
@@ -345,6 +352,7 @@ fn how_this_works<'a>(app: &'a App, short: bool, t: &'static Tokens) -> Option<E
             .spacing(2)
             .into()
         };
+        let press = Message::Read(crate::wiki::Msg::Open(link.id));
         let open = button(label)
             .padding(if short { [2, 8] } else { [5, 10] })
             .width(if short {
@@ -352,7 +360,7 @@ fn how_this_works<'a>(app: &'a App, short: bool, t: &'static Tokens) -> Option<E
             } else {
                 Length::FillPortion(1)
             })
-            .on_press(Message::Read(crate::wiki::Msg::Open(link.id)))
+            .on_press(press.clone())
             .style(move |_, status| button::Style {
                 background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                     .then(|| Background::from(t.pill)),
@@ -363,7 +371,7 @@ fn how_this_works<'a>(app: &'a App, short: bool, t: &'static Tokens) -> Option<E
                 },
                 ..button::Style::default()
             });
-        line = line.push(open);
+        line = line.push(crate::keys::focusable(press, 10.0, t, open));
     }
     Some(
         container(line)
@@ -571,25 +579,26 @@ fn sector_switcher<'a>(star: &Finished, shown: Option<u16>, t: &'static Tokens) 
     }
     let buttons = sectors.into_iter().map(|sector| {
         let on = Some(sector) == shown;
-        button(
-            text(sector.to_string())
-                .size(12.5)
-                .color(if on { t.strong } else { t.soft }),
-        )
-        .padding([3, 10])
-        .on_press(Message::ShowSector(sector))
-        .style(move |_, status| button::Style {
-            background: (on || matches!(status, button::Status::Hovered))
-                .then(|| Background::from(t.pill)),
-            text_color: t.strong,
-            border: Border {
-                color: t.border,
-                width: 1.0,
-                radius: Radius::from(999.0),
-            },
-            ..button::Style::default()
-        })
-        .into()
+        let choice =
+            button(
+                text(sector.to_string())
+                    .size(12.5)
+                    .color(if on { t.strong } else { t.soft }),
+            )
+            .padding([3, 10])
+            .on_press(Message::ShowSector(sector))
+            .style(move |_, status| button::Style {
+                background: (on || matches!(status, button::Status::Hovered))
+                    .then(|| Background::from(t.pill)),
+                text_color: t.strong,
+                border: Border {
+                    color: t.border,
+                    width: 1.0,
+                    radius: Radius::from(999.0),
+                },
+                ..button::Style::default()
+            });
+        crate::keys::focusable(Message::ShowSector(sector), 999.0, t, choice)
     });
     Some(
         row![text("Sector").size(12.5).color(t.faint)]

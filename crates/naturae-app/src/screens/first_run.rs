@@ -211,6 +211,7 @@ fn done<'a>(
             },
             ..container::Style::default()
         });
+    let turn = refused.is_none().then_some(Message::StartAtLogin(!on));
     let login = button(
         row![
             tick,
@@ -222,8 +223,12 @@ fn done<'a>(
         .align_y(Alignment::Center),
     )
     .padding(0)
-    .on_press_maybe(refused.is_none().then_some(Message::StartAtLogin(!on)))
+    .on_press_maybe(turn.clone())
     .style(|_, _| button::Style::default());
+    let login: El<'a> = match turn {
+        Some(message) => crate::keys::focusable(message, 4.0, t, login),
+        None => login.into(),
+    };
     let mut body = column![
         heading(words::connected(label), t),
         space().height(14),

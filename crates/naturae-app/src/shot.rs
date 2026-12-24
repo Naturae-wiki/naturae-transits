@@ -132,6 +132,7 @@ pub fn start(state: &str, recording: &Recording, path: PathBuf) -> Result<Start,
         screen: scene.screen,
         records: scene.records,
         open: scene.open,
+        layout: scene.layout,
         panel,
     })
 }
@@ -237,6 +238,19 @@ pub fn render(app: &App, size: Size, scale: f32, anchor: Option<&str>) -> Result
             );
         } else {
             return Err(format!("the page has no heading '{anchor}'"));
+        }
+    }
+    if app.ring.is_some() {
+        // As after Tab: what the ring is on is brought into sight.
+        let mut find = crate::keys::find_ring();
+        ui.operate(&renderer, &mut operation::black_box(&mut find));
+        if let Outcome::Some((part, y)) = operation::Operation::finish(&find) {
+            let to = operation::scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            };
+            let mut scroll = operation::scrollable::scroll_to::<()>(part, to);
+            ui.operate(&renderer, &mut operation::black_box(&mut scroll));
         }
     }
     let theme = app.theme(window);

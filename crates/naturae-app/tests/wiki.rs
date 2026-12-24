@@ -548,6 +548,7 @@ fn computing_screens_unchanged() {
                 screen: Screen::Now,
                 records: Vec::new(),
                 open: None,
+                layout: naturae_app::settings::Layout::default(),
                 panel: None,
             },
             mode: None,
@@ -1097,6 +1098,7 @@ fn now_of(state: &str, recording: &Recording) -> App {
             screen: Screen::Now,
             records: Vec::new(),
             open: None,
+            layout: naturae_app::settings::Layout::default(),
             panel: None,
         },
         mode: None,
@@ -1360,4 +1362,128 @@ fn a_figure_is_shown_within_the_column() {
     };
     assert!(checked.width > 100.0 && checked.width <= wiki::page::FIGURE_COLUMN);
     assert!(checked.height > 50.0 && checked.height <= 2.0 * wiki::page::FIGURE_COLUMN);
+}
+
+// ------------------------------------------------------------ saved pages
+
+/// Copies the saved pages of `from` into the folder of a new run.
+fn saved_of(from: &std::path::Path, to: &std::path::Path) {
+    let (from, to) = (from.join("saved"), to.join("app").join("saved"));
+    std::fs::create_dir_all(&to).unwrap();
+    for file in std::fs::read_dir(from).unwrap().flatten() {
+        std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+}
+
+/// Opens the page with a figure in a run and saves it; its folder.
+fn with_a_saved_page() -> Run {
+    let mut run = reading(site());
+    run.read(Msg::Open(GAS.into()));
+    run.until("the page, its figure and the list came", |r| {
+        r.app.reading.reader.doc(GAS).is_some()
+            && !r.app.reading.busy()
+            && r.app.reading.saved.entries.is_some()
+    });
+    let asked = run.wiki_requests().len();
+    run.read(Msg::Save);
+    assert!(run.app.reading.saved.has(GAS));
+    let dir = run.app_dir();
+    run.until("the page was written", |_| {
+        !wiki::saved::list(&dir).is_empty()
+    });
+    assert_eq!(run.wiki_requests().len(), asked, "saving asks for nothing");
+    run
+}
+
+#[test]
+fn a_saved_page_is_read_after_a_restart_without_the_site() {
+    let first = with_a_saved_page();
+    // A new start, against a site that answers nothing but 404.
+    let mut run = Run::boot(vec![], None, |dir| saved_of(&first.app_dir(), dir));
+    run.until("the token was looked for", |r| {
+        r.app.model.connecting.is_some()
+    });
+    run.window();
+    run.read(Msg::Go(Place::Saved));
+    run.until("the list was read", |r| r.app.reading.saved.has(GAS));
+    run.read(Msg::Open(GAS.into()));
+    run.until("the copy is shown and the site was asked", |r| {
+        let page = &r.app.reading.reader.pages[GAS];
+        r.app.reading.reader.doc(GAS).is_some() && page.failure.is_some()
+    });
+    let doc = run.app.reading.reader.doc(GAS).unwrap();
+    assert_eq!(doc.page.title, "Ideal gas processes");
+    assert!(matches!(
+        run.app.reading.reader.figures[FIGURE],
+        wiki::page::Figure::Ready(_)
+    ));
+    assert_eq!(run.app.reading.history.entry(), Some(Place::Saved));
+    // Removed: gone from the list and from the folder.
+    run.read(Msg::Unsave(GAS.into()));
+    assert!(!run.app.reading.saved.has(GAS));
+    let dir = run.app_dir();
+    run.until("the file is gone", |_| wiki::saved::list(&dir).is_empty());
+}
+
+#[test]
+fn a_saved_page_follows_the_site_when_it_is_read_online() {
+    let first = with_a_saved_page();
+    let mut routes = site();
+    let path = format!("/api/v1/pages/{GAS}");
+    routes.retain(|(route, _)| *route != path);
+    let changed = fixture("page-ideal-gas-processes.json")
+        .replace(
+            "\"title\": \"Ideal gas processes\"",
+            "\"title\": \"Gas, anew\"",
+        )
+        .replace(
+            "\"title\":\"Ideal gas processes\"",
+            "\"title\":\"Gas, anew\"",
+        );
+    routes.push((path.as_str(), vec![Reply::ok(changed)]));
+    let mut run = Run::boot(routes, None, |dir| saved_of(&first.app_dir(), dir));
+    run.until("the token was looked for", |r| {
+        r.app.model.connecting.is_some()
+    });
+    run.window();
+    run.read(Msg::Open(GAS.into()));
+    let dir = run.app_dir();
+    run.until("the copy is the new page", |_| {
+        wiki::saved::list(&dir)
+            .first()
+            .is_some_and(|entry| entry.title == "Gas, anew")
+    });
+    assert_eq!(wiki::saved::list(&dir).len(), 1);
+}
+
+#[test]
+fn the_arrows_and_the_ring_are_read_on_a_page() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    use naturae_app::keys::{Scroll, Shortcut, shortcut};
+    let none = Modifiers::empty();
+    assert_eq!(
+        shortcut(&Key::Named(Named::PageDown), none),
+        Some(Shortcut::Scroll(Scroll::PageDown))
+    );
+    let mut run = reading(site());
+    run.read(Msg::Open(GAS.into()));
+    run.until("the page came", |r| {
+        r.app.reading.reader.doc(GAS).is_some() && !r.app.reading.busy()
+    });
+    // What a click on the page can do, Tab reaches: its subject, its
+    // contents, the pages it builds on.
+    let window = run.app.main_window().unwrap();
+    drop(naturae_app::view::view(&run.app, window));
+    let doc = run.app.reading.reader.doc(GAS).unwrap();
+    let actions: Vec<String> = (0..naturae_app::keys::count(false))
+        .filter_map(|at| naturae_app::keys::action(false, at))
+        .map(|message| format!("{message:?}"))
+        .collect();
+    let has = |msg: Msg| actions.contains(&format!("{:?}", Message::Read(msg)));
+    assert!(has(Msg::CopyLink) && has(Msg::Browse) && has(Msg::Back));
+    assert!(has(Msg::Go(Place::Subject("physics".into()))));
+    assert!(has(Msg::Anchor(doc.contents[0].id.clone())));
+    for page in doc.page.prerequisites.iter().chain(&doc.page.leads_to) {
+        assert!(has(Msg::Open(page.id.clone())), "{}", page.id);
+    }
 }

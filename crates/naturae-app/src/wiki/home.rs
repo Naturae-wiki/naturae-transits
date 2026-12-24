@@ -116,12 +116,11 @@ fn subject_card<'a>(subject: &Subject, t: &'static Tokens) -> El<'a> {
             .size(12.5)
             .color(if empty { t.faint } else { t.soft }),
     );
-    button(content.width(Fill))
+    let open = (!empty).then(|| Message::Read(Msg::Go(Place::Subject(subject.slug.clone()))));
+    let card = button(content.width(Fill))
         .width(SUBJECT_CARD)
         .padding([12, 14])
-        .on_press_maybe(
-            (!empty).then(|| Message::Read(Msg::Go(Place::Subject(subject.slug.clone())))),
-        )
+        .on_press_maybe(open.clone())
         .style(move |_, status| button::Style {
             background: Some(Background::from(
                 if !empty && matches!(status, button::Status::Hovered | button::Status::Pressed) {
@@ -137,8 +136,11 @@ fn subject_card<'a>(subject: &Subject, t: &'static Tokens) -> El<'a> {
                 ..rounded(14.0)
             },
             ..button::Style::default()
-        })
-        .into()
+        });
+    match open {
+        Some(message) => crate::keys::focusable(message, 14.0, t, card),
+        None => card.into(),
+    }
 }
 
 /// One subject: its areas, their groups and their pages.

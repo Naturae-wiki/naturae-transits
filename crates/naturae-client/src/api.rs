@@ -11,6 +11,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::searches;
 use anyhow::bail;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -504,7 +505,9 @@ pub fn client_info() -> ClientInfo {
 fn client_info_of(name: ClientName) -> ClientInfo {
     ClientInfo {
         client: format!("{} {}", name.name, name.version),
-        engine: transit_core::ALGORITHM.to_string(),
+        // The protocol names one engine: with a second search this must
+        // name them all (`docs/adding-a-search.md`).
+        engine: searches::TESS.engine.to_string(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
     }
 }
@@ -574,7 +577,7 @@ pub fn user_error(err: ApiError) -> anyhow::Error {
                 } else {
                     String::new()
                 },
-                transit_core::ALGORITHM
+                searches::engines()
             )))
         }
         (426, _) => {

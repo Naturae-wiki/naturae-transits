@@ -18,7 +18,8 @@ binaries = [{ path = "naturae-app", main = true }]
 icons = ["assets/icon/icon.icns"]
 
 # The licences of what the program carries inside it. macos.sh adds
-# licenses/THIRD-PARTY-CRATES.txt, the list of the Rust libraries built in.
+# licenses/THIRD-PARTY-CRATES.txt, the list of the Rust libraries built in,
+# and licenses/THIRD-PARTY-LICENSES.txt, their texts.
 resources = [
     { src = "../../LICENSE", target = "licenses/LICENSE.txt" },
     { src = "assets/fonts/HankenGrotesk-OFL.txt", target = "licenses/HankenGrotesk-OFL.txt" },

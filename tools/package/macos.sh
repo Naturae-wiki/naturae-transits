@@ -2,13 +2,15 @@
 # Builds the desktop app's macOS bundle and disk image on this Mac:
 #
 #   tools/package/macos.sh               the app, for naturae.wiki
+#   tools/package/macos.sh --universal   the same, one program for Apple
+#                                        silicon and Intel Macs (lipo)
 #   tools/package/macos.sh --test-site   the demo build (feature `e2e`),
 #                                        which only works against a test
 #                                        site on this computer
 #
 # It redraws the icon (icon.sh), builds the release program, lets
 # cargo-packager assemble the `.app` from crates/naturae-app/Packager.toml,
-# adds the list of the Rust libraries built in, signs the bundle ad hoc
+# adds the list of the Rust libraries built in and their licence texts, signs the bundle ad hoc
 # (`codesign -s -`: no identity, valid on this computer only), checks the
 # signature, packs a `.dmg` with hdiutil and prints the two paths.
 #
@@ -20,7 +22,7 @@
 #
 # Needs: cargo, cargo-packager 0.11.8
 # (`cargo install cargo-packager --locked --version 0.11.8`), and macOS's
-# codesign, hdiutil, iconutil and plutil.
+# codesign, hdiutil, iconutil, plutil and python3.
 #
 # Two things are done here and not by cargo-packager: its signing step
 # always asks Apple's timestamp server, and its `.dmg` step lays the window
@@ -28,21 +30,24 @@
 set -eu
 
 variant=plain
-case ${1:-} in
-"") ;;
---test-site) variant=test-site ;;
-*)
-    echo "usage: $0 [--test-site]" >&2
-    exit 2
-    ;;
-esac
+universal=
+for arg in "$@"; do
+    case $arg in
+    --test-site) variant=test-site ;;
+    --universal) universal=1 ;;
+    *)
+        echo "usage: $0 [--test-site] [--universal]" >&2
+        exit 2
+        ;;
+    esac
+done
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 config=$root/crates/naturae-app/Packager.toml
 target=$root/target/package/$variant
 out=$target/bundle
 
-for tool in cargo codesign hdiutil iconutil plutil; do
+for tool in cargo codesign hdiutil iconutil plutil python3 ${universal:+lipo}; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "error: $tool is needed" >&2
         exit 1
@@ -83,15 +88,30 @@ echo "== drawing the icon"
 CARGO_TARGET_DIR=$target ICON_FEATURES=$features "$root/tools/package/icon.sh"
 
 echo "== building the program ($variant, in target/package/$variant)"
-(cd "$root" && MACOSX_DEPLOYMENT_TARGET=$minimum CARGO_TARGET_DIR=$target \
-    cargo build --locked --release -p naturae-app ${features:+--features "$features"})
+program=$target/release/naturae-app
+arch=$(uname -m)
+if [ -n "$universal" ]; then
+    # One build per kind of Mac, joined into one program.
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+        (cd "$root" && MACOSX_DEPLOYMENT_TARGET=$minimum CARGO_TARGET_DIR=$target \
+            cargo build --locked --release -p naturae-app --target "$t" ${features:+--features "$features"})
+    done
+    program=$target/universal/naturae-app
+    mkdir -p "$(dirname "$program")"
+    lipo -create -output "$program" \
+        "$target/aarch64-apple-darwin/release/naturae-app" "$target/x86_64-apple-darwin/release/naturae-app"
+    arch=universal
+else
+    (cd "$root" && MACOSX_DEPLOYMENT_TARGET=$minimum CARGO_TARGET_DIR=$target \
+        cargo build --locked --release -p naturae-app ${features:+--features "$features"})
+fi
 
 echo "== assembling the bundle"
 rm -rf "$out"
 mkdir -p "$out"
 # cargo-packager 0.11.8 looks for the program in the output folder (its
 # --binaries-dir is not applied to a config given with --config).
-cp "$target/release/naturae-app" "$out/"
+cp "$program" "$out/"
 (cd "$root" && cargo packager --config "$config" --formats app --out-dir "$out")
 rm "$out/naturae-app"
 app=$out/$name.app
@@ -102,6 +122,9 @@ plist=$app/Contents/Info.plist
 (cd "$root" && CARGO_TARGET_DIR=$target cargo tree --locked -p naturae-app \
     ${features:+--features "$features"} -e normal --prefix none --format '{p}  {l}') |
     sed -E 's/ \([^)]*\)//g' | sort -u >"$app/Contents/Resources/licenses/THIRD-PARTY-CRATES.txt"
+# And the texts themselves, which most of those licences ask to pass on.
+(cd "$root" && python3 tools/package/licences.py \
+    "$app/Contents/Resources/licenses/THIRD-PARTY-LICENSES.txt" ${features:+--features "$features"})
 
 dmg_name=$name
 if [ "$variant" = test-site ]; then
@@ -124,7 +147,7 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 echo "== packing the disk image"
-dmg=$out/$dmg_name-$version-$(uname -m).dmg
+dmg=$out/$dmg_name-$version-$arch.dmg
 stage=$out/dmg
 mkdir "$stage"
 cp -R "$app" "$stage/"
