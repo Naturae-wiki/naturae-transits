@@ -46,7 +46,7 @@ pub fn repo_file(from_crate: &str) -> std::path::PathBuf {
 }
 
 /// The states a screenshot can show, with what each one is.
-pub const STATES: [(&str, &str); 41] = [
+pub const STATES: [(&str, &str); 42] = [
     (
         "not-connected",
         "no token on this computer: the first run's welcome",
@@ -104,6 +104,10 @@ pub const STATES: [(&str, &str); 41] = [
     (
         "resumed",
         "the last star was picked up from an earlier run: no curve",
+    ),
+    (
+        "waiting-reopened",
+        "the app was opened again, every campaign is done: the last star of the history",
     ),
     (
         "waiting",
@@ -706,10 +710,11 @@ pub fn scene(state: &str, recording: &Recording) -> Result<Scene, String> {
         "my-stars-empty" => (Screen::Stars, 0, None),
         "signals-screen-empty" => (Screen::Signals, 0, None),
         "this-computer" => (Screen::Computer, 0, None),
+        "waiting-reopened" => (Screen::Now, history::MAX_PREVIEWS, None),
         _ => (Screen::Now, 0, None),
     };
     let (records, open) = if (base_of(state) == "no-signal" && state != "no-signal")
-        || matches!(state, "simple" | "simple-paused")
+        || matches!(state, "simple" | "simple-paused" | "waiting-reopened")
     {
         let (history, stars) = history_of(recording, previews)?;
         (history.into_records(), open.map(|n: usize| stars[n]))
@@ -836,6 +841,19 @@ pub fn model(state: &str, recording: &Recording) -> Result<Model, String> {
             replay(&mut model, whole);
             model.me_arrived(me());
             later(&mut model, end);
+        }
+        "waiting-reopened" => {
+            // A new run: nothing finished in it, the history holds the rest.
+            model.me_arrived(me());
+            later(&mut model, end);
+            let at = model.now;
+            model.apply(
+                &Event::NoStar {
+                    retry_in: std::time::Duration::from_secs(14 * 60),
+                    ending: false,
+                },
+                at,
+            );
         }
         "waiting" => {
             replay(&mut model, whole);

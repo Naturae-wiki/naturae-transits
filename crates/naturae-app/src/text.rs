@@ -328,6 +328,10 @@ pub fn sectors(list: &[u16]) -> Option<String> {
 }
 
 /// The label over the heading: how long ago the star shown was searched.
+/// The eyebrow over a star of the history, shown while none is finished in
+/// this run.
+pub const LAST_SEARCHED_HERE: &str = "Last star searched here";
+
 pub fn searched_ago(model: &Model) -> String {
     let Some(star) = model.shown() else {
         return "Now".into();
