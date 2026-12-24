@@ -213,10 +213,12 @@ fn inject(dir: &Path, tic: u64) -> Value {
             .iter()
             .filter(|s| ((s.period_days - period) / period).abs() <= 0.01)
             .collect::<Vec<_>>();
-        trials.push(json!({"kind": "periodic", "index": index, "depth_ppm": depth_ppm,
+        trials.push(
+            json!({"kind": "periodic", "index": index, "depth_ppm": depth_ppm,
             "period": period, "recovered": !found.is_empty(),
             "flagged": !found.is_empty() && found.iter().all(|s| s.likely_eclipsing_binary()),
-            "periodic": periodic.iter().map(sig).collect::<Vec<_>>()}));
+            "periodic": periodic.iter().map(sig).collect::<Vec<_>>()}),
+        );
     }
     // Single dips in the second sector, by the 0.5 rule on its cleaned curve.
     let Some(last) = raws.last() else {
@@ -252,9 +254,11 @@ fn inject(dir: &Path, tic: u64) -> Value {
         let recovered = dips.iter().any(|d| {
             d.sector == sector && (d.t0_btjd - c).abs() <= DIP_TIME_TOL_DAYS && !d.near_gap
         });
-        trials.push(json!({"kind": "single", "index": index, "depth_ppm": depth_ppm,
+        trials.push(
+            json!({"kind": "single", "index": index, "depth_ppm": depth_ppm,
             "status": "analysed", "centre": c, "recovered": recovered,
-            "turned_periodic": !periodic.is_empty()}));
+            "turned_periodic": !periodic.is_empty()}),
+        );
     }
     json!({"tic": tic, "sectors": raws.iter().map(|r| r.sector).collect::<Vec<_>>(), "trials": trials})
 }
