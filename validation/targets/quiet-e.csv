@@ -1,0 +1,17 @@
+# Quiet stars E, for the injection test of engine 0.6, sectors 90 and 91. Built 2026-12-23 23:17 UTC from the 76 stars of field-s90-91.csv.
+# Recipe of the 0.6 note: the first 20 stars, in the order of field-s90-91.csv, on which engine 0.5 (Params::default(), each sector alone) reports
+#   no periodic signal, no dip and no periodic-variable label in either sector, with both sectors analysed and the sector noise factor <= 2 in both.
+# 52 of the 76 have nothing reported in both sectors; 11 of them are quiet. Fewer than 20: the list has them all (design note, "Liste corte").
+# Selection by validation/scripts/v06_report.py quiet, from the per-sector 0.5 results recorded in the run of engine 0.6 on the field list.
+tic,sectors
+144299262,90 91
+152823977,90 91
+176878268,90 91
+181861865,90 91
+181877779,90 91
+181915915,90 91
+183648137,90 91
+290023243,90 91
+297140643,90 91
+347715888,90 91
+405662503,90 91

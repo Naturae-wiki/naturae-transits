@@ -2,7 +2,7 @@
 
 This page explains how the engine is judged, what each version was judged on, and what the verdicts were. The full reports are in [`validation/`](../validation/): [`REPORT.md`](../validation/REPORT.md) (version 0.5), [`REPORT-0.3.md`](../validation/REPORT-0.3.md), [`REPORT-0.2.md`](../validation/REPORT-0.2.md) and [`REPORT-0.1.md`](../validation/REPORT-0.1.md). How the engine works is in [engine](engine.md); the commands are in [cli](cli.md).
 
-**Current state.** Version 0.5 is the validated version. Verdict: **all twelve criteria pass**, the first version to do so, and so the first not held back by the rule below. The report lists limits the criteria do not cover (section "Version 0.5.0" below). Version 0.4 was never sent to the held-out test; 0.3 and earlier missed criteria.
+**Current state.** Version 0.5 is the validated version. Verdict: **all twelve criteria pass**, the first version to do so, and so the first not held back by the rule below. The report lists limits the criteria do not cover (section "Version 0.5.0" below). Version 0.4 was never sent to the held-out test; 0.3 and earlier missed criteria. Version 0.6 (the joint search of consecutive sectors, behind `joint_consecutive`) missed one criterion of fifteen on 2026-12-23 ([`REPORT-0.6.md`](../validation/REPORT-0.6.md)) and is not used.
 
 ## The discipline
 
@@ -26,6 +26,7 @@ Names: A is the first set (no letter in file names), then B, C, D. "Planets" are
 | 0.3.0 | Planets A and B, quiet stars A and B, sectors 1 and 14 (for choosing `edge_days`, and with labels of the sector-14 signals from the 0.2 inspection). | Planets C (`planets-c.csv`, 100); unfiltered sector 27 (`field-s27.csv`, 100); quiet stars C (`quiet-c.csv`, 20); astropy reference C (`reference-c.csv`, 10); binaries (`binaries.csv`, 50; first time measured for any version). | Not cleared. 9 pass, 2 missed. |
 | 0.4.0 | Planets A, B and C; sectors 1, 14 and 27; binaries (`binaries.csv`). | None: on the already-used binaries it identified 36 of 50 (the criterion asks 40), so it was not sent to the test. | Not judged. |
 | 0.5.0 | As 0.4; the two new rules were designed on the 14 binaries 0.4 missed, and whether each is on was chosen on the same already-used data. | Planets D (`planets-d.csv`, 100); unfiltered sector 40 (`field-s40.csv`, 100); quiet stars D (`quiet-d.csv`, 20); astropy reference D (`reference-d.csv`, 10); binaries B (`binaries-b.csv`, 50). Criteria and thresholds of the 0.4 design note, unchanged. | All twelve pass. |
+| 0.6.0 | The joint search was measured on stars already used (prototype notes in `validation/diagnosis/joint-sectors-prototype/`). | Planets E (`planets-e.csv`, 42); unfiltered sectors 90 + 91 (`field-s90-91.csv`, 76); quiet stars E (`quiet-e.csv`, 11); binaries C (`binaries-c.csv`, 50); astropy set D with the parameter off. Short lists: thresholds in proportion. | 14 of 15 pass; missed: 4 unflagged periodic signals on 76 field stars (limit 3.8). Not used. |
 
 ## Verdicts
 

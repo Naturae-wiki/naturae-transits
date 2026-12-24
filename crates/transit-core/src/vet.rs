@@ -140,6 +140,7 @@ pub fn vet_periodic(
         phase_locked_corr: locked.map(|l| l.corr),
         phase_locked_amplitude: locked.map(|l| l.amplitude),
         flags,
+        joint_sectors: Vec::new(),
     }
 }
 

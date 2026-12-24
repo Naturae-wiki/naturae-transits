@@ -1,0 +1,33 @@
+stars 106 pairs Counter({(27, 28): 53, (14, 15): 46, (40, 41): 7})
+quiet in all sectors 27
+inject 300 ppm 7 d: single 8/27 joint 13/27
+inject 300 ppm 12 d: single 1/27 joint 8/27
+inject 500 ppm 7 d: single 19/27 joint 25/27
+inject 500 ppm 12 d: single 2/27 joint 23/27
+500 ppm 7+12: single 21/54 (39%) joint 48/54 (89%)
+uninjected: single-sector periodic signals 21 (unflagged 5) over 212 star-sectors; joint 20 (unflagged 3) over 106 stars
+   30631031 [27, 28] single: [(0.589, True), (0.589, True)] joint: (0.5891, True, '[SecondaryEclipse, VShaped]')
+   7854182 [40, 41] single: [(0.866, True), (0.866, True)] joint: (0.8661, True, '[SecondaryEclipse, TooDeep]')
+   30113151 [27, 28] single: [(1.371, False), None] joint: None
+   30110465 [27, 28] single: [None, (9.639, False)] joint: None
+   29778225 [27, 28] single: [(1.41, False), None] joint: (1.4085, True, '[SecondaryEclipse]')
+   25132314 [27, 28] single: [None, None] joint: (1.049, True, '[SecondaryEclipse]')
+   25117273 [27, 28] single: [None, None] joint: (1.057, True, '[SecondaryEclipse, VShaped]')
+   25195623 [27, 28] single: [None, None] joint: (0.6489, False, '[]')
+   24694579 [27, 28] single: [(9.415, False), None] joint: None
+   14207118 [14, 15] single: [(2.706, True), (2.704, True)] joint: (2.7046, True, '[SecondaryEclipse, TooDeep]')
+   13973539 [14, 15] single: [None, None] joint: (0.5709, True, '[SecondaryEclipse]')
+   13968858 [14, 15] single: [(1.744, True), (1.743, True)] joint: (1.7431, True, '[OddEvenMismatch, SecondaryEclipse, TooDeep]')
+   13332837 [14, 15] single: [None, None] joint: (0.5818, True, '[SecondaryEclipse]')
+   13123877 [14, 15] single: [(2.514, True), (2.511, True)] joint: (2.5156, True, '[SecondaryEclipse]')
+   12672792 [14, 15] single: [(2.109, True), (2.106, True)] joint: (2.1056, True, '[OddEvenMismatch, SecondaryEclipse, TooDeep]')
+   12494582 [14, 15] single: [(0.831, True), (0.831, True)] joint: (0.8309, True, '[SecondaryEclipse, TooDeep]')
+   12486276 [14, 15] single: [None, None] joint: (1.1546, False, '[]')
+   12249164 [14, 15] single: [None, None] joint: (0.608, True, '[SecondaryEclipse]')
+   12149245 [14, 15] single: [None, (8.776, False)] joint: None
+   12145778 [14, 15] single: [None, None] joint: (0.6878, False, '[]')
+   12029932 [14, 15] single: [(5.277, True), (5.226, True)] joint: (5.2491, True, '[OddEvenMismatch, SecondaryEclipse, TooDeep]')
+   11698190 [14, 15] single: [None, None] joint: (0.5109, True, '[SecondaryEclipse]')
+   11696250 [14, 15] single: [None, None] joint: (0.7564, True, '[SecondaryEclipse]')
+   10988057 [14, 15] single: [None, None] joint: (1.2559, True, '[SecondaryEclipse]')
+time per star, joint: median 9 s, max 15 s; one sector alone: median 3.1 s
