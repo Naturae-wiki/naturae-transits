@@ -442,7 +442,7 @@ The steps, in this order, once the owner has decided to open stage 4:
    naturae campaign upload campaigns/tess-s80-bright/tess-s80-bright.json --confirm-public
    ```
 
-4. When the release is published (`v0.1.0` on `Naturae-wiki/naturae-downloads`; publishing alone does not show the download links on the site), set `NATURAE_COMPUTE_DOWNLOAD_URL` on the server to the release's address, `https://github.com/Naturae-wiki/naturae-downloads/releases/tag/v0.1.0`, and restart as in section 1. Until it is set the site shows no download link (see the website's `deploy/README.md`).
+4. When the release is published (`v0.1.1` on `Naturae-wiki/naturae-downloads`; publishing alone does not show the download links on the site), set `NATURAE_COMPUTE_DOWNLOAD_URL=https://github.com/Naturae-wiki/naturae-downloads/releases/latest` on the server and restart as in section 1. That address always leads to the newest app release, so keep `v*` marked as Latest, never `cli-v*`. Until it is set the site shows no download link (see the website's `deploy/README.md`).
 5. Watch the first results with the queries of section 5. If something is wrong, `naturae campaign pause tess-s80-bright-1` (not `close`, which is final).
 
 When the agreed results are in, compare them with the records made when the list was built (`campaigns/tess-s80-bright/records.json`): a star whose agreed result differs from its record is a reproducibility problem to look into.

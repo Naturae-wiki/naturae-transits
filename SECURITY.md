@@ -18,5 +18,5 @@ The site (naturae.wiki) has its own repository; problems with the site itself go
 
 ## What to know
 
-- The 0.1.0 packages are **not signed** with a developer certificate: signed ad hoc on macOS, not signed on Windows. Check every file against `SHA256SUMS` from the release before you open it. A file that does not match is not ours.
+- The 0.1.1 packages are **not signed** with a developer certificate: signed ad hoc on macOS, not signed on Windows. Check every file against `SHA256SUMS` from the release before you open it. A file that does not match is not ours.
 - The programs read only public TESS data and send only the reports, their file digests, the program's version and the platform (`docs/volunteer-quickstart.md`).
