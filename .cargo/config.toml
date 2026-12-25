@@ -1,0 +1,5 @@
+# The Windows programs carry the C runtime inside: without this they need
+# VCRUNTIME140.dll, which a clean Windows may not have (GitHub's runners do,
+# so nothing there would show it). `tools/package/windows-imports.ps1` checks.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

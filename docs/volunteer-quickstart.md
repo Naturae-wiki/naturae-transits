@@ -26,29 +26,40 @@ compares their reports.
 
 ## Install
 
-On Linux and macOS, once a `cli-v*` release is published:
+The desktop app is on the [releases page](https://github.com/Naturae-wiki/naturae-downloads/releases/latest): the `.dmg` for macOS (Apple silicon and Intel), the `windows` `.zip`, the `linux` `.tar.gz`.
+
+The command line, on Linux and macOS:
 
 ```sh
 curl -fsSL https://github.com/Naturae-wiki/naturae-downloads/releases/latest/download/install.sh | sh
 ```
 
 It puts `naturae` in `~/.local/bin`. On Windows, download the `.zip` from
-the releases page.
+the releases page of the command line (the newest `cli-v*`).
 
 ### Programs that are not signed yet
 
 The macOS and Windows programs carry no developer signature yet, so the
-system warns before their first start. Check the download against
-`SHA256SUMS` first, then:
+system warns before their first start. First check the download: its
+SHA-256 must be the one on its line in `SHA256SUMS`, on the same page
+(`shasum -a 256 FILE` on macOS, `sha256sum FILE` on Linux,
+`Get-FileHash FILE` in PowerShell). A file that does not match is not ours.
+Then:
 
 - **macOS, the app** (`.dmg`): drag Naturae to Applications and open it.
-  When macOS says it cannot check it, open System Settings → Privacy &
-  Security, and choose "Open Anyway" next to Naturae; confirm once. Or, in
+  macOS says "“Naturae” Not Opened. Apple could not verify “Naturae” is
+  free of malware that may harm your Mac or compromise your privacy."
+  Choose **Done**, not "Move to Trash". Then open System Settings → Privacy
+  & Security, choose "Open Anyway" next to Naturae, and confirm with your
+  password; macOS asks once. Or, in
   Terminal: `xattr -d com.apple.quarantine /Applications/Naturae.app`.
 - **macOS, the command line**: `install.sh` needs nothing more. A `naturae`
   downloaded with a browser: `xattr -d com.apple.quarantine naturae` once.
 - **Windows**: when SmartScreen says it protected your PC, choose "More
-  info", then "Run anyway". It asks once for each program.
+  info", then "Run anyway". It asks once for each program. On Windows 11,
+  **Smart App Control**, where it is on, can block an unsigned program with
+  no "Run anyway". Do not turn it off for this: use the command line inside
+  WSL (the Linux one), or wait for the signed programs.
 - **Linux**: no warning.
 
 From source, with Git and a recent stable Rust toolchain

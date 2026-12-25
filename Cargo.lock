@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "naturae-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "iced",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "naturae-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "directories",
@@ -2571,7 +2571,7 @@ dependencies = [
 
 [[package]]
 name = "naturae-mobile"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -2586,7 +2586,7 @@ dependencies = [
 
 [[package]]
 name = "naturae-transits"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "naturae-wiki"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "html5gum",
  "mathra",
@@ -4551,7 +4551,7 @@ dependencies = [
 
 [[package]]
 name = "transit-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4561,7 +4561,7 @@ dependencies = [
 
 [[package]]
 name = "transit-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",

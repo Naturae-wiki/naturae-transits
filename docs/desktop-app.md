@@ -78,7 +78,8 @@ The tests use no network, no keychain and no window.
 
 ```sh
 cargo install cargo-packager --locked --version 0.11.8   # once
-tools/package/macos.sh               # target/package/plain/bundle/
+tools/package/macos.sh               # target/package/plain/bundle/, for this Mac's processor
+tools/package/macos.sh --universal   # the same, for Apple silicon and Intel: the published one
 tools/package/macos.sh --test-site   # target/package/test-site/bundle/
 ```
 
@@ -88,14 +89,14 @@ The script redraws the icon, builds the release program in a target folder of it
 | --- | --- | --- |
 | Bundle | `Naturae.app` | `Naturae (test site).app` |
 | Identifier | `wiki.naturae.desktop` | `wiki.naturae.desktop.e2e` |
-| Disk image | `Naturae-<version>-arm64.dmg` | `Naturae-test-site-<version>-arm64.dmg` |
+| Disk image | `Naturae-<version>-universal.dmg` (published as `naturae-transits-macos-universal.dmg`); `-arm64` without `--universal` | `Naturae-test-site-<version>-arm64.dmg` |
 
 What is in the bundle: the program (`Contents/MacOS/naturae-app`; fonts and the brand mark are inside it), the icon, and `Contents/Resources/licenses/` with the project's licence, the licence of each font (Newsreader, Hanken Grotesk, JetBrains Mono, STIX Two Math) `THIRD-PARTY-CRATES.txt`, the name, version and licence of every Rust library built in, and `THIRD-PARTY-LICENSES.txt`, their texts (`tools/package/licences.py`).
 
 Things to know:
 
-- **The signature is ad hoc** (`codesign -s -`). It carries no identity: the bundle runs on the Mac that built it, and another Mac's Gatekeeper refuses it. A Developer ID signature and notarisation wait for the owner (plan, D11).
-- **Apple silicon only.** The program is built for the Mac it is built on; there is no universal build yet. The minimum system is macOS 11.
+- **The signature is ad hoc** (`codesign -s -`). It carries no identity. The bundle opens without a word on the Mac that built it; one that was downloaded is stopped by Gatekeeper the first time. Tried on 2026-12-25 on macOS 27.3 with the published 0.1.0 `.dmg`, marked as a browser download: "“Naturae” Not Opened. Apple could not verify “Naturae” is free of malware that may harm your Mac or compromise your privacy.", with the buttons Move to Trash and Done. It is not the "is damaged" message, which has no way past it. The way past this one is System Settings → Privacy & Security → Open Anyway, which asks for the password (that last step was not tried). `docs/volunteer-quickstart.md` tells volunteers so. A Developer ID signature and notarisation wait for the owner (plan, D11).
+- **The published build is universal**, one program for Apple silicon and Intel (`--universal`). Without that option it is built only for the kind of Mac it is built on. The minimum system is macOS 11.
 - **The name, identifier and version** in `Packager.toml` are checked against the program's own constants by `crates/naturae-app/tests/packaging.rs`. The identifier does not follow the name: macOS ties the keychain's permission and login items to it.
 - **Two steps are the script's, not cargo-packager's.** Its signing step always asks Apple's timestamp server, and its `.dmg` step arranges the window by scripting Finder; the script signs with `codesign` and packs with `hdiutil` instead, so the disk image has the app and a link to Applications but no arranged background.
 - **The program should not name this computer's folders.** The script replaces the home folder and the checkout in every path the compiler records. Two paths are still inside: `crates/naturae-app/src/fixtures.rs` compiles in where the checkout's light-curve fixture is (for `--screenshot`), which also means that option only works where the program was built.

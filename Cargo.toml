@@ -5,7 +5,7 @@ members = ["crates/transit-core", "crates/naturae-transits", "crates/naturae-cli
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.1.0"
+version = "0.1.1"
 
 # The BLS tests run full period searches; unoptimised they take about a minute.
 [profile.test]

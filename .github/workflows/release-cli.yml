@@ -18,7 +18,7 @@ on:
   # A pull request that changes how the programs are built builds them,
   # and publishes nothing.
   pull_request:
-    paths: [".github/workflows/release*.yml", "packaging/**", "Cargo.lock"]
+    paths: [".github/workflows/release*.yml", ".cargo/**", "packaging/**", "tools/package/**", "Cargo.lock"]
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,9 @@ jobs:
             if [[ "$target" == *windows* ]]; then exe=.exe; fi
             if [ "$target" != aarch64-apple-darwin ]; then
               "./target/$target/release/naturae$exe" --version
+            fi
+            if [ -n "$exe" ]; then
+              pwsh tools/package/windows-imports.ps1 "target/$target/release/naturae$exe"
             fi
             name="naturae-$target"
             mkdir -p "dist/$name"

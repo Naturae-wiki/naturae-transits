@@ -13,7 +13,7 @@ on:
   # A pull request that changes how the programs are built builds them,
   # and publishes nothing.
   pull_request:
-    paths: [".github/workflows/release*.yml", "packaging/**", "Cargo.lock"]
+    paths: [".github/workflows/release*.yml", ".cargo/**", "packaging/**", "tools/package/**", "Cargo.lock"]
   # From a branch: a draft named after the version and the commit. The tag
   # itself is only made if a person publishes that draft.
   workflow_dispatch:
@@ -59,6 +59,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Build
         run: cargo build --locked --release --target "$TARGET" -p naturae-transits -p naturae-app
+      - name: No Visual C++ runtime needed
+        if: runner.os == 'Windows'
+        run: pwsh tools/package/windows-imports.ps1 "target/$TARGET/release/naturae.exe" "target/$TARGET/release/naturae-app.exe"
       - name: Package
         run: |
           exe=
